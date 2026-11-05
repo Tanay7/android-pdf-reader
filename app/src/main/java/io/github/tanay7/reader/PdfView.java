@@ -137,7 +137,7 @@ public final class PdfView extends View {
                 postInvalidateOnAnimation(); return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e) { zoomTo(zoom > 1.2f ? 1 : 2.5f, e.getX(), e.getY()); return true; }
-            @Override public boolean onSingleTapConfirmed(MotionEvent e) { tap(e.getX(), e.getY()); return true; }
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) { performClick(); tap(e.getX(), e.getY()); return true; }
             @Override public void onLongPress(MotionEvent e) { if (tool == PAN) startSel(e.getX(), e.getY()); }
         });
         sd = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -464,6 +464,7 @@ public final class PdfView extends View {
         else if (act == MotionEvent.ACTION_CANCEL) { cur = null; invalidate(); }
         return true;
     }
+    @Override public boolean performClick() { return super.performClick(); } // accessibility: taps are reported as clicks
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
         if (e.getAction() != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e);
         float v = e.getAxisValue(MotionEvent.AXIS_VSCROLL);

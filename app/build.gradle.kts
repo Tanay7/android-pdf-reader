@@ -9,7 +9,7 @@ android {
         targetSdk = 37   // Android 17
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "3").toInt() + 2 // grows every CI build, so updates install in place
         versionName = "2.2"
-        ndk { abiFilters += listOf("arm64-v8a") } // OCR engine ABI: Android 16/17 phones & tablets are arm64 (x86_64 emulators translate it)
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") } // OCR engine: ARM phones/tablets plus Intel/AMD ChromeOS and emulators
     }
     // One stable key for every build (CI included), so new APKs update over old ones and keep your data.
     signingConfigs { create("lean") { storeFile = file("lean-reader.keystore"); storePassword = "leanreader"; keyAlias = "lean"; keyPassword = "leanreader" } }

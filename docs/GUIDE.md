@@ -170,7 +170,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 ## Privacy & where your data lives
 - **No internet:** the app's manifest removes the network permissions, so Android blocks every connection from the app. The OCR engine and language model are bundled inside the APK.
 - **Annotations, bookmarks and reading positions** are stored privately inside the app, one small file per document. Your documents are not modified unless you *Save*, *Save as* or *Save copy*.
-- **Recent files and settings** are also stored privately. **Cloud backup is disabled**, so this data stays on the device.
+- **Recent files and settings** are also stored privately. Cloud backup and phone-to-phone transfer of app data are both switched off, so this data stays on the device.
 - Annotations belong to a file's location. If you move or rename a file, or open it through a different route (picker vs browser), it starts without them. Embed them with *Save copy with annotations* to keep them with the file.
 - Uninstalling removes all of the app's private data.
 

@@ -65,9 +65,18 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Resolve the emulator image (package names vary, e.g. android-37 vs android-37.0)
+        id: img
+        run: |
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | tail -1)
+          "$SDKM" --list > sdk.txt 2>/dev/null || true
+          grep -oE "(platforms|system-images);android-${{ matrix.api }}[^ |]*" sdk.txt | sort -u | grep -E "^platforms|google_apis;x86_64" || true
+          API=$(grep -oE "system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis;x86_64" sdk.txt | sed -E 's/system-images;android-([^;]+);.*/\1/' | sort -uV | tail -1)
+          echo "resolved api-level: ${API:-none}"
+          echo "api=${API:-${{ matrix.api }}}" >> "$GITHUB_OUTPUT"
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: ${{ matrix.api }}
+          api-level: ${{ steps.img.outputs.api }}
           target: google_apis
           arch: x86_64
           disable-animations: true
