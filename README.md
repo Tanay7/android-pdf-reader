@@ -18,7 +18,7 @@ Requires JDK 17+ and Android SDK platform 37.
 ```
 ./gradlew assembleRelease      # app/build/outputs/apk/release/app-release.apk
 ```
-Every push runs the **Build APK** GitHub Action. Download the APK from the run's *Artifacts*.
+Every push runs the **Build APK** GitHub Action, which commits the APK to [`release/LeanReader.apk`](release/LeanReader.apk) (also kept as a run artifact).
 The release build is signed with the debug key so it installs directly. Use your own keystore before publishing.
 
 ## Code
