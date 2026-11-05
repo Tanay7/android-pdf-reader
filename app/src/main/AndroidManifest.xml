@@ -4,6 +4,8 @@
     <!-- Fully offline: strip network permissions even if a library declares them. -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <!-- Built-in file browser (Downloads, Documents, SD cards); asked once, never used for network. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />

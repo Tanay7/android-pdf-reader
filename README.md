@@ -9,6 +9,10 @@ A lightweight PDF and text reader, viewer and annotator for **Android 16 and 17*
 It works **fully offline**. The app has no internet permission: the manifest strips it even if a library asks for it. Everything it needs is bundled in the APK.
 
 ## Features
+**Built-in file browser**
+- The app opens straight into your files: Downloads, Documents, internal storage and SD cards, plus Recent files with reading progress. Folders come first, sorted by name or date, and back goes up a folder.
+- It asks once for *All files access*, which is needed on Android 11+ to list documents. With no internet permission, files never leave the device. The system picker stays available as an alternative.
+
 **Reading**
 - Continuous scroll or **page-by-page** swiping, **two-page spreads** for tablets and landscape, pinch/double-tap/Ctrl+wheel zoom (re-rendered sharp)
 - **Table of contents** (PDF outline), **tappable links** (internal jumps; web links ask before opening the browser), go to page, **bookmarks**
