@@ -8,20 +8,23 @@ set -u
 APK=$1; OLD=${2:-}; PKG=io.github.tanay7.reader; DL=/sdcard/Download
 adb wait-for-device
 echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
-# shared storage can lag behind sys.boot_completed (and was not writable for adb on the Android 17 image):
-# wait for it, else fall back to the app's own external files folder (adb can write it, the app needs no permission)
+# shared storage can lag behind sys.boot_completed: wait for it. On the Android 17 image adb shell could not use
+# /sdcard at all, so as a fallback push as root into the directory that backs it (google_apis images allow adb root).
 storage_ok() { adb shell "touch $1/.probe && rm $1/.probe" >/dev/null 2>&1; }
 for i in $(seq 1 60); do storage_ok $DL && break; sleep 2; done
+ROOTPUSH=0
 if ! storage_ok $DL; then
-  echo "note: $DL not writable for adb shell ($(adb shell id | tr -d '\r')); using the app's external files folder"
-  DL=/sdcard/Android/data/$PKG/files; adb shell mkdir -p $DL
+  echo "note: adb shell cannot write $DL ($(adb shell id | tr -d '\r')); pushing as root to /data/media/0/Download"
+  adb root >/dev/null; sleep 3; adb wait-for-device; ROOTPUSH=1
 fi
 echo "fixtures go to $DL"
+DEST=$DL; [ $ROOTPUSH = 1 ] && DEST=/data/media/0/Download
 for f in testdata/*; do                                       # one file at a time, with retries
-  for t in 1 2 3; do adb push "$f" "$DL/" >/dev/null 2>&1 && break; echo "retry push $f"; sleep 2; done
+  for t in 1 2 3; do adb push "$f" "$DEST/" >/dev/null 2>&1 && break; echo "retry push $f"; sleep 2; done
 done
-adb shell ls $DL | tr -d '\r' | tr '\n' ' '; echo
-for f in testdata/*; do adb shell ls "$DL/$(basename "$f")" >/dev/null 2>&1 || { echo "FAIL: $f is missing on the device"; exit 1; }; done
+[ $ROOTPUSH = 1 ] && adb shell "chown media_rw:media_rw $DEST/*; chmod 0664 $DEST/*"
+adb shell ls $DEST | tr -d '\r' | tr '\n' ' '; echo
+for f in testdata/*; do adb shell ls "$DEST/$(basename "$f")" >/dev/null 2>&1 || { echo "FAIL: $f is missing on the device"; exit 1; }; done
 view() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -n $PKG/.ViewerActivity >/dev/null; sleep "${2:-4}"; }
 if [ -n "$OLD" ] && [ -f "$OLD" ]; then
   adb install "$OLD" >/dev/null && echo "installed previous release"
@@ -50,6 +53,11 @@ echo "crashes=$crash anrs=$anr monkey-reports=$mon"
 if [ "$crash" -gt 0 ] || [ "$anr" -gt 0 ] || [ "$mon" -gt 0 ]; then
   grep -B2 -A40 "FATAL EXCEPTION" logcat.txt | grep -A40 "Process: $PKG" | head -120
   grep -h -A30 "CRASH: $PKG" monkey-*.txt | head -80
+  if [ "$anr" -gt 0 ]; then                                   # what blocked the main thread
+    grep -A14 "ANR in $PKG" logcat.txt | head -45
+    adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
+    adb shell 'f=$(ls -t /data/anr/anr_* 2>/dev/null | head -1); echo "trace: $f"; [ -n "$f" ] && grep -A40 "^\"main\"" "$f" | head -45'
+  fi
   exit 1
 fi
 echo "DEVICE TEST PASSED"
