@@ -5,6 +5,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.UiModeManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -12,6 +15,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.text.SpannableString;
@@ -25,6 +29,7 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.Collections;
 import java.util.function.Consumer;
 
 /** Themes, dialogs, recents and small helpers. */
@@ -157,13 +162,22 @@ final class Ui {
         try { return new JSONArray(prefs(c).getString("rec", "[]")); } catch (Exception e) { return new JSONArray(); }
     }
     static void saveRecents(Context c, JSONArray a) { prefs(c).edit().putString("rec", a.toString()).apply(); }
-    static void addRecent(Context c, Uri u, String name, String kind) {
-        JSONArray old = recents(c), now = new JSONArray();
-        now.put(new JSONArray().put(u.toString()).put(name).put(kind));
+    static void addRecent(Context c, Uri u, String name, String kind, String progress) {
+        JSONArray old = recents(c), now = new JSONArray(); String key = u.toString(), prev = "";
+        for (int i = 0; i < old.length(); i++) { JSONArray e = old.optJSONArray(i); if (e != null && key.equals(e.optString(0))) prev = e.optString(3, ""); }
+        now.put(new JSONArray().put(key).put(name).put(kind).put(progress != null ? progress : prev).put(System.currentTimeMillis()));
         for (int i = 0; i < old.length() && now.length() < 40; i++) {
             JSONArray e = old.optJSONArray(i);
-            if (e != null && !u.toString().equals(e.optString(0))) now.put(e);
+            if (e != null && !key.equals(e.optString(0))) now.put(e);
         }
         saveRecents(c, now);
+    }
+    /** Launcher long-press shortcut: "Continue: <last document>". */
+    static void shortcut(Context c, Uri u, String name) {
+        try {
+            c.getSystemService(ShortcutManager.class).setDynamicShortcuts(Collections.singletonList(new ShortcutInfo.Builder(c, "continue")
+                    .setShortLabel(name.length() > 24 ? name.substring(0, 23) + "…" : name).setLongLabel("Continue: " + name)
+                    .setIcon(Icon.createWithResource(c, R.mipmap.ic_launcher)).setIntent(new Intent(Intent.ACTION_VIEW, u, c, ViewerActivity.class)).build()));
+        } catch (Exception ignored) { }
     }
 }

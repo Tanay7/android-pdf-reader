@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
@@ -65,9 +66,9 @@ public class MainActivity extends Activity {
             @Override public View getView(int i, View v, ViewGroup g) {
                 TextView tv = v != null ? (TextView) v : new TextView(MainActivity.this);
                 JSONArray r = rec.optJSONArray(i);
-                String kind = r.optString(2, "PDF");
-                SpannableStringBuilder s = new SpannableStringBuilder(kind);
-                s.setSpan(new ForegroundColorSpan(t[3]), 0, kind.length(), 0);
+                String kind = r.optString(2, "PDF"), prog = r.optString(3, ""); long when = r.optLong(4, 0);
+                SpannableStringBuilder s = new SpannableStringBuilder(kind + (prog.isEmpty() ? "" : "  ·  " + prog) + (when > 0 ? "  ·  " + DateUtils.getRelativeTimeSpanString(when) : ""));
+                s.setSpan(new ForegroundColorSpan(t[3]), 0, s.length(), 0);
                 s.setSpan(new StyleSpan(Typeface.BOLD), 0, kind.length(), 0);
                 s.append('\n').append(r.optString(1));
                 int p = Ui.dp(MainActivity.this, 16);

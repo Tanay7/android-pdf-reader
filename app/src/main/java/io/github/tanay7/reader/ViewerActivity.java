@@ -4,76 +4,182 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
 import android.text.Selection;
-import android.text.Spannable;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.StaticLayout;
+import android.text.TextPaint;
+import android.text.TextWatcher;
 import android.text.style.BackgroundColorSpan;
+import android.text.style.CharacterStyle;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
 import android.text.style.UnderlineSpan;
+import android.text.style.UpdateAppearance;
 import android.util.TypedValue;
 import android.view.ActionMode;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.SubMenu;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.io.Reader;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-/** Reader/annotator for PDFs (PdfView) and text files (selectable TextView with highlights + notes). */
-public class ViewerActivity extends Activity {
-    static final int UNDO = 1, FIND = 2, NEXT = 3, PREV = 4, GOTO = 5, COLOR = 6, COPY = 7, TINT = 8, EXPORT = 9,
-            NOTES = 10, SHARE = 11, THEME = 12, BIGGER = 13, SMALLER = 14, FONT = 15, TOOL = 99, MAX = 1_000_000;
-    static final String[] TOOLS = {"Pan / select", "Pen", "Highlighter", "Eraser", "Sticky note"}, SYM = {"✋", "✎", "🖍", "⌫", "📝"},
-            CNAMES = {"Yellow", "Green", "Blue", "Pink", "Orange", "Red", "Ink blue", "Black"}, FNAMES = {"Sans", "Serif", "Mono"};
+/** Reader/annotator for PDFs (PdfView) and text files (selectable/editable text with highlights, notes, Markdown). */
+public class ViewerActivity extends Activity implements PdfView.Host {
+    static final int UNDO = 1, REDO = 2, FIND = 3, NEXT = 4, PREV = 5, RESULTS = 6, GOTO = 7, TOC = 8, BMARK = 9, BMARKS = 10, SPEAK = 11,
+            OCR = 12, COPY = 13, PAGED = 14, SPREAD = 15, TINT = 16, FOCUS = 17, AWAKE = 18, COLOR = 19, NOTES = 20, SHARE = 21, SAVE = 22,
+            FLAT = 23, PRINT = 24, THEME = 25, BIGGER = 26, SMALLER = 27, EDIT = 28, SAVEAS = 29, WRAP = 30, LINES = 31, MD = 32, FONT = 33,
+            ENC = 34, VIEW = 98, TOOL = 99, RQ_SAVE = 7, RQ_FLAT = 8, RQ_SAVEAS = 9, MAXB = 4_000_000;
+    static final String[] TOOLS = {"Pan / select text", "Pen", "Highlighter", "Eraser", "Sticky note", "Text box", "Line", "Arrow", "Rectangle", "Oval"},
+            SYM = {"✋", "✎", "🖍", "⌫", "📝", "T", "╱", "➚", "▭", "◯"},
+            CNAMES = {"Yellow", "Green", "Blue", "Pink", "Orange", "Red", "Ink blue", "Black"}, FNAMES = {"Sans", "Serif", "Mono"},
+            ENCS = {"UTF-8", "UTF-16LE", "UTF-16BE", "windows-1252", "ISO-8859-1", "windows-1251", "KOI8-R", "Shift_JIS", "EUC-JP", "GB18030", "Big5", "EUC-KR"};
     static final int[] COLORS = {0xFFFFD600, 0xFF66BB6A, 0xFF42A5F5, 0xFFEC407A, 0xFFFFA726, 0xFFE53935, 0xFF1E88E5, 0xFF212121};
     static final Typeface[] FONTS = {Typeface.SANS_SERIF, Typeface.SERIF, Typeface.MONOSPACE};
 
-    Uri uri; String name, query; File side; int[] th; int savedOff;
-    PdfView pv; TextView tv; ScrollView sv; Spannable text; JSONArray marks = new JSONArray();
+    /** Text highlight (+ optional note) kept as a span, so it moves with the text while editing. */
+    static final class Mark extends CharacterStyle implements UpdateAppearance {
+        final int c; final String note;
+        Mark(int c, String note) { this.c = c; this.note = note; }
+        @Override public void updateDrawState(TextPaint p) { p.bgColor = (c & 0xFFFFFF) | 0x66000000; if (!note.isEmpty()) p.setUnderlineText(true); }
+    }
+    /** Text pane: read-only selectable or editable, with optional line numbers in the left gutter. */
+    static final class TextPane extends EditText {
+        boolean numbers; int[] nl = {}; ScrollView sv; final Paint np = new Paint(Paint.ANTI_ALIAS_FLAG);
+        TextPane(Context c) { super(c); setBackground(null); setGravity(Gravity.TOP | Gravity.START); }
+        void index() {
+            CharSequence t = getText(); int[] a = new int[1024]; int k = 0;
+            for (int i = 0; i < t.length(); i++) if (t.charAt(i) == '\n') { if (k == a.length) a = Arrays.copyOf(a, k * 2); a[k++] = i; }
+            nl = Arrays.copyOf(a, k);
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            Layout l = getLayout();
+            if (!numbers || l == null || sv == null) return;
+            int top = getTotalPaddingTop(), y0 = sv.getScrollY() - top;
+            int first = l.getLineForVertical(Math.max(0, y0)), last = l.getLineForVertical(Math.max(0, y0 + sv.getHeight()));
+            CharSequence t = getText();
+            np.setTextSize(getTextSize() * .8f); np.setColor((getCurrentTextColor() & 0xFFFFFF) | 0x80000000); np.setTextAlign(Paint.Align.RIGHT);
+            float x = getPaddingLeft() - getTextSize() * .6f;
+            for (int i = first; i <= last; i++) {
+                int st = l.getLineStart(i);
+                if (st > 0 && st <= t.length() && t.charAt(st - 1) != '\n') continue;
+                int k = Arrays.binarySearch(nl, st); if (k < 0) k = -k - 1;
+                c.drawText(String.valueOf(k + 1), x, top + l.getLineBaseline(i), np);
+            }
+        }
+    }
+
+    Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1;
+    boolean focus, speaking, ttsOk, editing, dirty, truncated, bom, inRecents, writable;
+    PdfView pv; TextPane tv; ScrollView sv; HorizontalScrollView hs; TextToSpeech tts; ArrayList<Object[]> toc;
+    final TreeSet<Integer> tbm = new TreeSet<>();
+    final ArrayList<Object> md = new ArrayList<>();
+    final OnBackInvokedCallback exitFocus = () -> setFocusMode(false);
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        uri = getIntent().getData();
-        if (uri == null) { finish(); return; }
-        th = Ui.colors(this); name = Ui.name(this, uri); setTitle(name);
-        boolean pdf = "application/pdf".equals(getContentResolver().getType(uri)) || name.toLowerCase(Locale.ROOT).endsWith(".pdf");
-        try { // only files we can reopen later go into recents
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Ui.addRecent(this, uri, name, pdf ? "PDF" : "TEXT");
-        } catch (Exception ignored) { }
-        side = new File(getFilesDir(), Integer.toHexString(uri.toString().hashCode()) + ".json");
+        Intent in = getIntent();
+        uri = in.getData();
+        if (uri == null && Intent.ACTION_SEND.equals(in.getAction())) { // "Share → Lean Reader"
+            uri = in.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            CharSequence t = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if (uri == null && t != null) sharedText = t.toString();
+        }
+        if (uri == null && sharedText == null) { finish(); return; }
+        th = Ui.colors(this);
+        String sub = in.getStringExtra(Intent.EXTRA_SUBJECT);
+        name = uri != null ? Ui.name(this, uri) : sub != null ? sub : "Shared text";
+        setTitle(name);
+        boolean pdf = uri != null && ("application/pdf".equals(getContentResolver().getType(uri)) || name.toLowerCase(Locale.ROOT).endsWith(".pdf"));
+        if (uri != null) {
+            writable = (in.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
+            for (int f : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION})
+                try { getContentResolver().takePersistableUriPermission(uri, f); inRecents = true; writable |= f != Intent.FLAG_GRANT_READ_URI_PERMISSION; break; } catch (Exception ignored) { }
+            if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : "TEXT", null);
+        }
+        side = new File(getFilesDir(), Integer.toHexString((uri != null ? uri.toString() : sharedText).hashCode()) + ".json");
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
+        if (Ui.prefs(this).getBoolean("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (pdf) openPdf(null); else openText();
     }
 
     void fail(Exception e) { Ui.toast(this, "Can't open: " + e.getMessage()); finish(); }
+    String base() { return name.replaceAll("\\.[A-Za-z0-9]{1,8}$", ""); }
+    void copy(String s) { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(name, s)); }
+    void list(String title, List<? extends CharSequence> items, IntConsumer click) {
+        if (items.isEmpty()) { Ui.toast(this, "Nothing here yet"); return; }
+        new AlertDialog.Builder(this).setTitle(title).setItems(items.toArray(new CharSequence[0]), (d, i) -> click.accept(i)).show();
+    }
+    void create(int rq, String type, String title) {
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, title), rq);
+    }
 
     // ---------- PDF ----------
     void openPdf(String pass) {
         if (pv == null) {
             pv = new PdfView(this);
+            pv.host = this; pv.src = uri;
             pv.pen = Ui.prefs(this).getInt("pen", pv.pen); pv.hl = Ui.prefs(this).getInt("hl", pv.hl);
+            pv.paged = Ui.prefs(this).getBoolean("paged", false); pv.spread = Ui.prefs(this).getBoolean("spread", false);
             pv.setColors(th, Ui.prefs(this).getBoolean("tint", true));
             JSONObject o = readSide();
             if (o != null) pv.load(o);
@@ -84,31 +190,116 @@ public class ViewerActivity extends Activity {
         ParcelFileDescriptor fd;
         try { fd = getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { fail(e); return; }
         pv.open(fd, pass, e -> {
-            if (e == null) return;
+            if (e == null) { invalidateOptionsMenu(); return; }
             if (e instanceof SecurityException)
                 Ui.prompt(this, pass == null ? "Password required" : "Wrong password, try again", "", null, this::openPdf)
                         .setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             else fail(e);
         });
     }
+    void showToc() {
+        ArrayList<CharSequence> items = new ArrayList<>();
+        for (Object[] e : toc) items.add(new String(new char[3 * (Integer) e[2]]).replace('\0', ' ') + e[0] + ((Integer) e[1] >= 0 ? "   · " + ((Integer) e[1] + 1) : ""));
+        if (items.isEmpty()) { Ui.toast(this, "This PDF has no table of contents"); return; }
+        list("Contents", items, i -> { int p = (Integer) toc.get(i)[1]; if (p >= 0) pv.go(p); });
+    }
+    void showText(String title, String s) {
+        if (s == null || s.trim().isEmpty()) { Ui.toast(this, "No text recognized"); return; }
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextIsSelectable(true);
+        int p = Ui.dp(this, 22); t.setPadding(p, p / 2, p, 0);
+        ScrollView w = new ScrollView(this); w.addView(t);
+        new AlertDialog.Builder(this).setTitle(title).setView(w).setPositiveButton("Copy", (d, i) -> copy(s))
+                .setNeutralButton("Read aloud", (d, i) -> speak(s)).setNegativeButton("Close", null).show();
+    }
+    @Override public void toggleFocus() { setFocusMode(!focus); }
+    void setFocusMode(boolean on) {
+        if (focus == on) return;
+        focus = on;
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (on) {
+            if (getActionBar() != null) getActionBar().hide();
+            if (c != null) { c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); c.hide(WindowInsets.Type.systemBars()); }
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, exitFocus);
+            Ui.toast(this, pv != null ? "Focus mode · tap the page margin or press back to exit" : "Focus mode · press back to exit");
+        } else {
+            if (getActionBar() != null) getActionBar().show();
+            if (c != null) c.show(WindowInsets.Type.systemBars());
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(exitFocus);
+        }
+    }
 
-    // ---------- Text ----------
+    // ---------- read aloud (offline system voices only) ----------
+    boolean ttsReady(Runnable then) {
+        if (tts != null && ttsOk) return true;
+        if (tts == null) tts = new TextToSpeech(this, st -> runOnUiThread(() -> {
+            ttsOk = st == TextToSpeech.SUCCESS;
+            if (!ttsOk) { Ui.toast(this, "No text-to-speech engine available"); tts = null; return; }
+            Voice best = null; Set<Voice> vs = tts.getVoices();
+            if (vs != null) for (Voice v : vs)
+                if (!v.isNetworkConnectionRequired() && v.getLocale().getLanguage().equals(Locale.getDefault().getLanguage()) && (best == null || v.getQuality() > best.getQuality())) best = v;
+            if (best != null) tts.setVoice(best);
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) { }
+                @Override public void onDone(String id) { runOnUiThread(() -> spoken(id)); }
+                @Override public void onError(String id) { runOnUiThread(() -> stopSpeech()); }
+            });
+            then.run();
+        }));
+        return false;
+    }
+    void queue(String s) {
+        int max = Math.min(3500, TextToSpeech.getMaxSpeechInputLength() - 1);
+        for (int i = 0, k = 0; i < s.length(); k++) {
+            int e = Math.min(s.length(), i + max);
+            if (e < s.length()) { int c = Math.max(s.lastIndexOf(". ", e), s.lastIndexOf('\n', e)); if (c > i + max / 2) e = c + 1; }
+            tts.speak(s.substring(i, e), k == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, "c" + k);
+            i = e;
+        }
+    }
+    @Override public void speak(String s) {
+        if (!ttsReady(() -> speak(s))) return;
+        speaking = true; ttsPage = -1; queue(s);
+        tts.playSilentUtterance(1, TextToSpeech.QUEUE_ADD, "done");
+        invalidateOptionsMenu();
+    }
+    void readAloud() {
+        if (!ttsReady(this::readAloud)) return;
+        speaking = true; invalidateOptionsMenu();
+        if (pv != null) { speakPage(pv.curPage()); return; }
+        String s = tv.getText().toString(); int off = Math.min(topOffset(), s.length());
+        ttsPage = -1; queue(s.substring(off, Math.min(s.length(), off + 300_000)));
+        tts.playSilentUtterance(1, TextToSpeech.QUEUE_ADD, "done");
+    }
+    void speakPage(int p) {
+        ttsPage = p; pv.go(p);
+        pv.pageText(p, s -> {
+            if (!speaking || ttsPage != p) return;
+            if (!s.isEmpty()) { queue(s); tts.playSilentUtterance(300, TextToSpeech.QUEUE_ADD, "end"); }
+            else pv.ocr(p, o -> { if (speaking && ttsPage == p) { queue(o == null ? "" : o); tts.playSilentUtterance(300, TextToSpeech.QUEUE_ADD, "end"); } });
+        });
+    }
+    void spoken(String id) {
+        if (!speaking) return;
+        if ("end".equals(id) && pv != null && ttsPage >= 0 && ttsPage + 1 < pv.n) speakPage(ttsPage + 1);
+        else if ("end".equals(id) || "done".equals(id)) stopSpeech();
+    }
+    void stopSpeech() { speaking = false; ttsPage = -1; if (tts != null) tts.stop(); invalidateOptionsMenu(); }
+
+    // ---------- text ----------
     void openText() {
-        tv = new TextView(this); sv = new ScrollView(this);
-        sv.addView(tv); sv.setFillViewport(true); sv.setBackgroundColor(th[1]);
-        tv.setTextIsSelectable(true); tv.setTextColor(th[2]); tv.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000);
-        tv.setLineSpacing(0, 1.3f);
+        tv = new TextPane(this); sv = new ScrollView(this); hs = new HorizontalScrollView(this);
+        hs.addView(tv); sv.addView(hs); sv.setFillViewport(true); sv.setBackgroundColor(th[1]); tv.sv = sv;
+        tv.setTextColor(th[2]); tv.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); tv.setLineSpacing(0, 1.3f);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(this).getFloat("ts", 17));
         tv.setTypeface(FONTS[Ui.prefs(this).getInt("font", 0) % 3]);
-        int pad = Ui.dp(this, 18), col = Ui.dp(this, 760);
-        // comfortable reading column on tablets / desktop windows
-        sv.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> {
-            int p = Math.max(pad, (r - l - col) / 2);
-            if (p != tv.getPaddingLeft()) tv.post(() -> tv.setPadding(p, pad, p, pad * 3));
-        });
+        tv.numbers = Ui.prefs(this).getBoolean("lines", false);
+        tv.setKeyListener(null); tv.setTextIsSelectable(true);
+        sv.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> fitText());
+        sv.setOnScrollChangeListener((v, x, y, ox, oy) -> { if (tv.numbers) tv.invalidate(); });
         tv.setCustomSelectionActionModeCallback(new ActionMode.Callback() {
             @Override public boolean onCreateActionMode(ActionMode a, Menu m) {
-                m.add(0, 1, 0, "Highlight"); m.add(0, 2, 0, "Note"); m.add(0, 3, 0, "Unmark"); return true;
+                m.add(0, 1, 0, "Highlight"); m.add(0, 2, 0, "Note"); m.add(0, 3, 0, "Unmark"); m.add(0, 4, 0, "Read aloud"); return true;
             }
             @Override public boolean onPrepareActionMode(ActionMode a, Menu m) { return false; }
             @Override public void onDestroyActionMode(ActionMode a) { }
@@ -117,82 +308,185 @@ public class ViewerActivity extends Activity {
                 if (id == 1) mark(s, e, "");
                 else if (id == 2) Ui.prompt(ViewerActivity.this, "Note", "", null, n -> mark(s, e, n == null ? "" : n));
                 else if (id == 3) unmark(s, e);
+                else if (id == 4 && e > s) speak(tv.getText().subSequence(s, e).toString());
                 else return false;
                 a.finish();
                 return true;
             }
         });
+        tv.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(Editable s) { if (editing) { dirty = true; tv.index(); } }
+        });
         Ui.content(this, sv);
         JSONObject o = readSide();
-        if (o != null) { JSONArray a = o.optJSONArray("marks"); if (a != null) marks = a; savedOff = o.optInt("pos"); }
+        loadText(o != null && o.has("cs") ? o.optString("cs") : null, o);
+    }
+    void fitText() {
+        int w = sv.getWidth();
+        if (w == 0) return;
+        boolean wrap = Ui.prefs(this).getBoolean("wrap", true);
+        int pad = Ui.dp(this, 18), p = wrap ? Math.max(pad, (w - Ui.dp(this, 760)) / 2) : pad,
+                g = tv.numbers ? Math.round(tv.getPaint().measureText("000000")) : 0, lw = wrap ? w : ViewGroup.LayoutParams.WRAP_CONTENT;
+        tv.setHorizontallyScrolling(!wrap);
+        if (tv.getPaddingLeft() != p + g || tv.getLayoutParams().width != lw) tv.post(() -> {
+            tv.setPadding(p + g, pad, p, pad * 3);
+            ViewGroup.LayoutParams q = tv.getLayoutParams(); q.width = lw; tv.setLayoutParams(q);
+        });
+    }
+    byte[] readUpTo(InputStream in) throws IOException {
+        ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] buf = new byte[65536]; int k;
+        while (o.size() < MAXB && (k = in.read(buf)) > 0) o.write(buf, 0, k);
+        truncated = o.size() >= MAXB;
+        return o.toByteArray();
+    }
+    /** BOM → UTF-8 (validated) → windows-1252 fallback, unless an encoding was chosen. */
+    static String decode(byte[] b, String[] cs, boolean[] bom) {
+        int n = b.length;
+        if (cs[0] == null) {
+            if (n >= 3 && (b[0] & 255) == 0xEF && (b[1] & 255) == 0xBB && (b[2] & 255) == 0xBF) { cs[0] = "UTF-8"; bom[0] = true; return new String(b, 3, n - 3, StandardCharsets.UTF_8); }
+            if (n >= 2 && (b[0] & 255) == 0xFF && (b[1] & 255) == 0xFE) { cs[0] = "UTF-16LE"; bom[0] = true; return new String(b, 2, n - 2, StandardCharsets.UTF_16LE); }
+            if (n >= 2 && (b[0] & 255) == 0xFE && (b[1] & 255) == 0xFF) { cs[0] = "UTF-16BE"; bom[0] = true; return new String(b, 2, n - 2, StandardCharsets.UTF_16BE); }
+            int end = n; while (end > 0 && b[end - 1] < 0) end--; // ignore a cut-off multibyte tail
+            try { StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b, 0, end)); cs[0] = "UTF-8"; } catch (Exception e) { cs[0] = "windows-1252"; }
+        }
+        try { return new String(b, Charset.forName(cs[0])); } catch (Exception e) { cs[0] = "UTF-8"; return new String(b, StandardCharsets.UTF_8); }
+    }
+    void loadText(String cs0, JSONObject o) {
         new Thread(() -> {
-            String s = null;
-            try (InputStream in = getContentResolver().openInputStream(uri)) { s = read(in); } catch (Exception ignored) { }
-            String f = s;
+            byte[] b = null;
+            if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { b = readUpTo(in); } catch (Exception ignored) { }
+            String[] cs = {cs0}; boolean[] bm = {false};
+            String s = b != null ? decode(b, cs, bm) : sharedText;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                if (f == null) { fail(new IOException("unreadable file")); return; }
-                tv.setText(f, TextView.BufferType.SPANNABLE);
-                text = (Spannable) tv.getText();
-                applyMarks();
-                if (f.length() >= MAX) Ui.toast(this, "Large file: showing the first million characters");
-                tv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                    @Override public void onLayoutChange(View v, int l, int t, int r, int bt, int ol, int ot, int or, int ob) {
-                        v.removeOnLayoutChangeListener(this);
-                        Layout L = tv.getLayout();
-                        if (L != null && savedOff > 0) sv.post(() -> sv.scrollTo(0, L.getLineTop(L.getLineForOffset(Math.min(savedOff, text.length())))));
-                    }
-                });
+                if (s == null) { fail(new IOException("unreadable file")); return; }
+                charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
+                tv.setText(s); tv.index(); dirty = false; md.clear(); tbm.clear();
+                if (o != null) restoreText(o);
+                applyMd();
+                if (truncated) Ui.toast(this, "Large file: showing the first 4 MB (read-only)");
+                invalidateOptionsMenu();
             });
         }).start();
     }
-    static String read(InputStream in) throws IOException {
-        Reader r = new InputStreamReader(in, StandardCharsets.UTF_8);
-        StringBuilder b = new StringBuilder(); char[] buf = new char[16384]; int k;
-        while (b.length() < MAX && (k = r.read(buf)) > 0) b.append(buf, 0, k);
-        if (b.length() > MAX) b.setLength(MAX);
-        return b.toString();
-    }
-    void mark(int s, int e, String note) {
-        if (text == null || e <= s) return;
-        marks.put(Ui.jo("s", s, "e", e, "c", Ui.prefs(this).getInt("hl", COLORS[0]), "t", note));
-        applyMarks();
-    }
-    void unmark(int s, int e) {
-        JSONArray keep = new JSONArray();
-        for (int i = 0; i < marks.length(); i++) {
-            JSONObject o = marks.optJSONObject(i);
-            if (o != null && !(o.optInt("s") < Math.max(e, s + 1) && o.optInt("e") > s)) keep.put(o);
+    void restoreText(JSONObject o) {
+        Editable t = tv.getText(); int len = t.length();
+        JSONArray a = o.optJSONArray("marks"), bm = o.optJSONArray("bm");
+        for (int i = 0; a != null && i < a.length(); i++) {
+            JSONObject m = a.optJSONObject(i);
+            if (m == null) continue;
+            int s = Math.min(m.optInt("s"), len), e = Math.min(m.optInt("e"), len);
+            if (e > s) t.setSpan(new Mark(m.optInt("c"), m.optString("t")), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        marks = keep; applyMarks();
+        for (int i = 0; bm != null && i < bm.length(); i++) tbm.add(bm.optInt(i));
+        savedOff = o.optInt("pos");
+        tv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t2, int r, int b, int ol, int ot, int or, int ob) {
+                v.removeOnLayoutChangeListener(this);
+                Layout L = tv.getLayout();
+                if (L != null && savedOff > 0) sv.post(() -> sv.scrollTo(0, L.getLineTop(L.getLineForOffset(Math.min(savedOff, tv.length())))));
+            }
+        });
     }
-    void applyMarks() {
-        if (text == null) return;
-        for (Object o : text.getSpans(0, text.length(), BackgroundColorSpan.class)) text.removeSpan(o);
-        for (Object o : text.getSpans(0, text.length(), UnderlineSpan.class)) text.removeSpan(o);
-        int len = text.length();
-        for (int i = 0; i < marks.length(); i++) {
-            JSONObject o = marks.optJSONObject(i);
-            if (o == null) continue;
-            int s = Math.min(o.optInt("s"), len), e = Math.min(o.optInt("e"), len);
-            if (e <= s) continue;
-            text.setSpan(new BackgroundColorSpan((o.optInt("c") & 0xFFFFFF) | 0x66000000), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (!o.optString("t").isEmpty()) text.setSpan(new UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+    JSONObject textState() {
+        JSONArray a = new JSONArray(), b = new JSONArray(); Editable t = tv.getText();
+        for (Mark m : marks()) a.put(Ui.jo("s", t.getSpanStart(m), "e", t.getSpanEnd(m), "c", m.c, "t", m.note));
+        for (int x : tbm) b.put(x);
+        return Ui.jo("marks", a, "bm", b, "pos", topOffset(), "cs", charset);
     }
-    String snip(int s, int e) {
-        int len = text.length(); s = Math.min(s, len);
-        return text.subSequence(s, Math.min(Math.min(e, len), s + 80)).toString().replace('\n', ' ');
-    }
-    void jump(int s, int e) {
-        if (text == null) return;
-        int len = text.length(); s = Math.min(s, len); e = Math.min(e, len);
-        tv.requestFocus(); Selection.setSelection(text, s, e);
+    int topOffset() {
         Layout l = tv.getLayout();
-        if (l != null) sv.smoothScrollTo(0, Math.max(0, l.getLineTop(l.getLineForOffset(s)) + tv.getPaddingTop() - sv.getHeight() / 3));
+        return l == null ? 0 : l.getLineStart(l.getLineForVertical(Math.max(0, sv.getScrollY() - tv.getTotalPaddingTop())));
+    }
+    Mark[] marks() {
+        Editable t = tv.getText(); Mark[] a = t.getSpans(0, t.length(), Mark.class);
+        Arrays.sort(a, (x, y) -> t.getSpanStart(x) - t.getSpanStart(y));
+        return a;
+    }
+    void mark(int s, int e, String note) { if (e > s) { tv.getText().setSpan(new Mark(Ui.prefs(this).getInt("hl", COLORS[0]), note), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); dirty |= editing; } }
+    void unmark(int s, int e) { Editable t = tv.getText(); for (Mark m : t.getSpans(s, Math.max(e, s + 1), Mark.class)) t.removeSpan(m); }
+    String snip(int s, int e) { String t = tv.getText().toString(); s = Math.min(s, t.length()); return t.substring(s, Math.min(Math.min(Math.max(e, s), t.length()), s + 80)).replace('\n', ' '); }
+    void jump(int s, int e) {
+        int len = tv.length(); s = Math.min(s, len); e = Math.min(e, len);
+        tv.requestFocus(); Selection.setSelection(tv.getText(), s, e);
+        Layout l = tv.getLayout();
+        if (l != null) sv.smoothScrollTo(0, Math.max(0, l.getLineTop(l.getLineForOffset(s)) + tv.getTotalPaddingTop() - sv.getHeight() / 3));
+    }
+    void rule(Editable t, String s, String re, Function<Matcher, Object[]> f) {
+        Matcher m = Pattern.compile(re).matcher(s);
+        while (m.find() && md.size() < 30000) for (Object o : f.apply(m)) { t.setSpan(o, m.start(), m.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); md.add(o); }
+    }
+    /** Basic Markdown styling for .md files; the markup stays visible so offsets/editing are unaffected. */
+    void applyMd() {
+        Editable t = tv.getText();
+        for (Object o : md) t.removeSpan(o);
+        md.clear();
+        if (!Ui.prefs(this).getBoolean("md", true) || !name.toLowerCase(Locale.ROOT).matches(".*\\.(md|markdown|mdown|mkd)$")) return;
+        String s = t.toString(); int ink = th[2] & 0xFFFFFF;
+        rule(t, s, "(?m)^(#{1,6})\\s.*$", m -> new Object[]{new StyleSpan(Typeface.BOLD), new RelativeSizeSpan(1.6f - .1f * m.group(1).length()), new ForegroundColorSpan(th[3])});
+        rule(t, s, "\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__", m -> new Object[]{new StyleSpan(Typeface.BOLD)});
+        rule(t, s, "(?<![*\\w])\\*[^*\\n]+\\*(?!\\*)|(?<![_\\w])_[^_\\n]+_(?!_)", m -> new Object[]{new StyleSpan(Typeface.ITALIC)});
+        rule(t, s, "(?s)```.*?```|`[^`\\n]+`", m -> new Object[]{new TypefaceSpan("monospace"), new BackgroundColorSpan(ink | 0x14000000)});
+        rule(t, s, "(?m)^>.*$", m -> new Object[]{new StyleSpan(Typeface.ITALIC), new ForegroundColorSpan(ink | 0xAA000000)});
+        rule(t, s, "\\[[^\\]\\n]+\\]\\([^)\\s]+\\)", m -> new Object[]{new ForegroundColorSpan(th[3]), new UnderlineSpan()});
+        rule(t, s, "(?m)^\\s*(?:[-*+]|\\d+\\.)\\s", m -> new Object[]{new StyleSpan(Typeface.BOLD), new ForegroundColorSpan(th[3])});
+    }
+    void setEditing(boolean on) {
+        if (on && truncated) { Ui.toast(this, "This file is too large to edit"); return; }
+        editing = on;
+        InputMethodManager im = getSystemService(InputMethodManager.class);
+        if (on) {
+            tv.setTextIsSelectable(false);
+            tv.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            tv.setHorizontallyScrolling(!Ui.prefs(this).getBoolean("wrap", true));
+            tv.setFocusable(true); tv.setFocusableInTouchMode(true); tv.setCursorVisible(true); tv.requestFocus();
+            im.showSoftInput(tv, 0);
+        } else {
+            im.hideSoftInputFromWindow(tv.getWindowToken(), 0);
+            tv.setKeyListener(null); tv.setTextIsSelectable(true); tv.setCursorVisible(false);
+            applyMd();
+            if (dirty && writable && !truncated && uri != null) saveText(uri);
+        }
+        invalidateOptionsMenu();
+    }
+    void saveText(Uri dest) {
+        String s = tv.getText().toString(), cs = charset == null ? "UTF-8" : charset; boolean b = bom;
+        new Thread(() -> {
+            String err = null;
+            try (OutputStream o = getContentResolver().openOutputStream(dest, "wt")) {
+                if (b) o.write(cs.equals("UTF-8") ? new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF} : cs.equals("UTF-16LE") ? new byte[]{(byte) 0xFF, (byte) 0xFE} : new byte[]{(byte) 0xFE, (byte) 0xFF});
+                o.write(s.getBytes(Charset.forName(cs)));
+            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            String m = err;
+            runOnUiThread(() -> { if (m == null) dirty = false; Ui.toast(this, m == null ? "Saved" : "Save failed: " + m); });
+        }).start();
+    }
+    void toggleTextBookmark() {
+        Layout l = tv.getLayout();
+        if (l == null) return;
+        int off = topOffset(), line = l.getLineForOffset(off); Integer found = null;
+        for (int b : tbm) if (l.getLineForOffset(Math.min(b, tv.length())) == line) found = b;
+        if (found != null) tbm.remove(found); else tbm.add(off);
+        Ui.toast(this, found != null ? "Bookmark removed" : "Bookmarked");
+    }
+    static void textPdf(CharSequence t, Typeface tf, OutputStream os) throws IOException {
+        PdfDocument d = new PdfDocument(); TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG); p.setTextSize(10.5f); p.setTypeface(tf);
+        int W = 595, H = 842, M = 48, line = 0, pg = 1;
+        StaticLayout l = StaticLayout.Builder.obtain(t, 0, t.length(), p, W - 2 * M).build();
+        while (line < l.getLineCount()) {
+            int top = l.getLineTop(line), last = l.getLineForVertical(top + H - 2 * M);
+            if (l.getLineBottom(last) > top + H - 2 * M && last > line) last--;
+            PdfDocument.Page page = d.startPage(new PdfDocument.PageInfo.Builder(W, H, pg++).create());
+            Canvas c = page.getCanvas();
+            c.translate(M, M - top); c.clipRect(0, top, W - 2 * M, l.getLineBottom(last)); l.draw(c);
+            d.finishPage(page); line = last + 1;
+        }
+        d.writeTo(os); d.close();
     }
 
-    // ---------- shared: find, notes, menu ----------
+    // ---------- shared: find, lists, print ----------
     void find(String q) {
         if (q == null || q.trim().isEmpty()) return;
         query = q.trim();
@@ -202,8 +496,7 @@ public class ViewerActivity extends Activity {
     void next(int d) {
         if (query == null) { act(FIND); return; }
         if (pv != null) { pv.nextHit(d); return; }
-        if (text == null) return;
-        String s = text.toString(); int L = query.length();
+        String s = tv.getText().toString(); int L = query.length();
         int i = scan(s, query, d > 0 ? Math.max(0, tv.getSelectionEnd()) : tv.getSelectionStart() - 1, d);
         if (i < 0) i = scan(s, query, d > 0 ? 0 : s.length() - L, d);
         if (i < 0) Ui.toast(this, "Not found"); else jump(i, i + L);
@@ -212,147 +505,224 @@ public class ViewerActivity extends Activity {
         for (int i = from; i >= 0 && i <= s.length() - q.length(); i += d) if (s.regionMatches(true, i, q, 0, q.length())) return i;
         return -1;
     }
+    void results() {
+        if (query == null) { act(FIND); return; }
+        if (pv != null) { list("Results for “" + query + "”", new ArrayList<>(pv.hitText), pv::showHit); return; }
+        String s = tv.getText().toString(); ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
+        for (int i = scan(s, query, 0, 1); i >= 0 && items.size() < 500; i = scan(s, query, i + 1, 1)) {
+            int ls = s.lastIndexOf('\n', i) + 1, le = s.indexOf('\n', i);
+            if (le < 0) le = s.length();
+            items.add(s.substring(Math.max(ls, i - 40), Math.min(le, i + query.length() + 60))); at.add(i);
+        }
+        list("Results for “" + query + "”", items, k -> jump(at.get(k), at.get(k) + query.length()));
+    }
+    void bookmarks() {
+        ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
+        if (pv != null) for (int p : pv.marks) { items.add("Page " + (p + 1)); at.add(p); }
+        else for (int b : tbm) { items.add(snip(b, b + 70)); at.add(b); }
+        list("Bookmarks", items, i -> { if (pv != null) pv.go(at.get(i)); else jump(at.get(i), at.get(i)); });
+    }
     void notesList() {
         ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<int[]> at = new ArrayList<>();
-        if (pv != null) {
-            pv.notes.sort((x, y) -> x.p - y.p);
-            for (PdfView.Note t : pv.notes) { items.add("p." + (t.p + 1) + "   " + t.t); at.add(new int[]{t.p}); }
-        } else if (text != null) for (int i = 0; i < marks.length(); i++) {
-            JSONObject o = marks.optJSONObject(i); int s = o.optInt("s"), e = o.optInt("e");
-            items.add(snip(s, e) + (o.optString("t").isEmpty() ? "" : "\n📝 " + o.optString("t"))); at.add(new int[]{s, e});
-        }
-        if (items.isEmpty()) { Ui.toast(this, "No notes or highlights yet"); return; }
-        new AlertDialog.Builder(this).setTitle("Notes & highlights").setItems(items.toArray(new CharSequence[0]), (d, i) -> {
-            int[] a = at.get(i);
-            if (pv != null) pv.go(a[0]); else jump(a[0], a[1]);
-        }).show();
+        if (pv != null) for (Object[] e : pv.listing()) { items.add("p." + ((Integer) e[0] + 1) + "   " + e[1]); at.add(new int[]{(Integer) e[0]}); }
+        else { Editable t = tv.getText(); for (Mark m : marks()) { int s = t.getSpanStart(m), e = t.getSpanEnd(m); items.add(snip(s, e) + (m.note.isEmpty() ? "" : "\n📝 " + m.note)); at.add(new int[]{s, e}); } }
+        list("Notes & highlights", items, i -> { int[] a = at.get(i); if (pv != null) pv.go(a[0]); else jump(a[0], a[1]); });
     }
     void share() {
         StringBuilder b = new StringBuilder("# ").append(name).append("\n\n");
-        if (pv != null) for (PdfView.Note t : pv.notes) b.append("- **p.").append(t.p + 1).append("** ").append(t.t.replace('\n', ' ')).append('\n');
-        else if (text != null) for (int i = 0; i < marks.length(); i++) {
-            JSONObject o = marks.optJSONObject(i);
-            b.append("> ").append(snip(o.optInt("s"), o.optInt("e"))).append("\n\n");
-            if (!o.optString("t").isEmpty()) b.append(o.optString("t")).append("\n\n");
-        }
-        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
-                .putExtra(Intent.EXTRA_SUBJECT, name).putExtra(Intent.EXTRA_TEXT, b.toString()), "Share notes"));
+        if (pv != null) for (Object[] e : pv.listing()) b.append("- **p.").append((Integer) e[0] + 1).append("** ").append(String.valueOf(e[1]).replace('\n', ' ')).append('\n');
+        else { Editable t = tv.getText(); for (Mark m : marks()) { b.append("> ").append(snip(t.getSpanStart(m), t.getSpanEnd(m))).append("\n\n"); if (!m.note.isEmpty()) b.append(m.note).append("\n\n"); } }
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, name).putExtra(Intent.EXTRA_TEXT, b.toString()), "Share notes"));
     }
     void pickColor() {
-        boolean penTool = pv != null && pv.tool != PdfView.MARK;
+        boolean penTool = pv != null && (pv.tool == PdfView.PEN || pv.tool >= PdfView.TEXT);
         CharSequence[] items = new CharSequence[COLORS.length];
         for (int i = 0; i < COLORS.length; i++) items[i] = Ui.dot(COLORS[i], CNAMES[i]);
-        new AlertDialog.Builder(this).setTitle(penTool ? "Pen colour" : "Highlight colour").setItems(items, (d, i) -> {
+        new AlertDialog.Builder(this).setTitle(penTool ? "Pen, shape & text colour" : "Highlight colour").setItems(items, (d, i) -> {
             Ui.prefs(this).edit().putInt(penTool ? "pen" : "hl", COLORS[i]).apply();
             if (pv != null) { if (penTool) pv.pen = COLORS[i]; else pv.hl = COLORS[i]; }
         }).show();
     }
+    void print() {
+        CharSequence snap = tv != null ? new SpannableStringBuilder(tv.getText()) : null;
+        Typeface tf = tv != null ? tv.getTypeface() : null;
+        getSystemService(PrintManager.class).print(name, new PrintDocumentAdapter() {
+            @Override public void onLayout(PrintAttributes o, PrintAttributes nw, CancellationSignal c, LayoutResultCallback cb, Bundle x) {
+                cb.onLayoutFinished(new PrintDocumentInfo.Builder(base() + ".pdf").setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true);
+            }
+            @Override public void onWrite(PageRange[] r, ParcelFileDescriptor fd, CancellationSignal c, WriteResultCallback cb) {
+                if (pv != null) pv.saveBytes((b, m) -> { if (b == null) cb.onWriteFailed(m); else write(b, null, fd, cb); });
+                else write(null, snap, fd, cb);
+            }
+            void write(byte[] b, CharSequence t, ParcelFileDescriptor fd, WriteResultCallback cb) {
+                new Thread(() -> {
+                    try {
+                        FileOutputStream o = new FileOutputStream(fd.getFileDescriptor());
+                        if (b != null) o.write(b); else textPdf(t, tf, o);
+                        o.flush();
+                        runOnUiThread(() -> cb.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES}));
+                    } catch (Exception e) { runOnUiThread(() -> cb.onWriteFailed(e.getMessage())); }
+                }).start();
+            }
+        }, null);
+    }
 
+    // ---------- menu ----------
+    static void item(Menu m, int id, String title, boolean bar) { m.add(0, id, 0, title).setShowAsAction(bar ? MenuItem.SHOW_AS_ACTION_IF_ROOM : MenuItem.SHOW_AS_ACTION_NEVER); }
+    static void check(Menu m, int id, String title, boolean on) { m.add(0, id, 0, title).setCheckable(true).setChecked(on); }
+    boolean pref(String k, boolean def) { return Ui.prefs(this).getBoolean(k, def); }
     @Override public boolean onCreateOptionsMenu(Menu m) {
-        if (pv != null) {
+        boolean pdf = pv != null;
+        if (pdf) {
             SubMenu t = m.addSubMenu(0, TOOL, 0, SYM[pv.tool]);
             t.getItem().setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
             for (int i = 0; i < TOOLS.length; i++) t.add(1, 100 + i, i, SYM[i] + "   " + TOOLS[i]).setCheckable(true).setChecked(i == pv.tool);
             t.setGroupCheckable(1, true, true);
-            item(m, UNDO, "↶", true);
         } else { item(m, SMALLER, "A−", true); item(m, BIGGER, "A+", true); }
-        item(m, FIND, "🔍", true); item(m, NEXT, "Next match", false); item(m, PREV, "Previous match", false);
-        if (pv != null) {
-            item(m, GOTO, "Go to page…", false); item(m, COPY, "Copy page text", false);
-            m.add(0, TINT, 0, "Tint pages with theme").setCheckable(true).setChecked(Ui.prefs(this).getBoolean("tint", true));
-            item(m, EXPORT, "Export annotated PDF…", false);
-        } else item(m, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false);
-        item(m, COLOR, "Colour…", false); item(m, NOTES, "Notes & highlights", false);
-        item(m, SHARE, "Share notes (Markdown)", false); item(m, THEME, "Theme…", false);
+        if (pdf || editing) { item(m, UNDO, "↶", true); item(m, REDO, "↷", true); }
+        item(m, FIND, "🔍", true); item(m, NEXT, "Next match", false); item(m, PREV, "Previous match", false); item(m, RESULTS, "Search results…", false);
+        if (pdf) { item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false); }
+        else { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); }
+        check(m, BMARK, pdf ? "Bookmark this page" : "Bookmark this spot", pdf && pv.n > 0 && pv.marks.contains(pv.curPage()));
+        item(m, BMARKS, "Bookmarks…", false);
+        item(m, SPEAK, speaking ? "Stop reading aloud" : "Read aloud", false);
+        if (pdf) { item(m, OCR, "Recognize text (OCR)…", false); item(m, COPY, "Copy page text", false); }
+        SubMenu v = m.addSubMenu(0, VIEW, 0, "View");
+        if (pdf) { check(v, PAGED, "Page by page", pref("paged", false)); check(v, SPREAD, "Two-page spread", pref("spread", false)); check(v, TINT, "Tint pages with theme", pref("tint", true)); }
+        else {
+            check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true));
+            item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); item(v, ENC, "Encoding: " + charset + "…", false);
+        }
+        item(v, FOCUS, "Focus mode", false); check(v, AWAKE, "Keep screen on", pref("awake", true));
+        item(m, COLOR, "Colour…", false); item(m, NOTES, "Notes & highlights…", false); item(m, SHARE, "Share notes (Markdown)", false);
+        if (pdf) { item(m, SAVE, "Save copy with annotations…", false); item(m, FLAT, "Export flattened PDF…", false); }
+        item(m, PRINT, "Print…", false); item(m, THEME, "Theme…", false);
         return true;
-    }
-    static void item(Menu m, int id, String title, boolean bar) {
-        m.add(0, id, 0, title).setShowAsAction(bar ? MenuItem.SHOW_AS_ACTION_IF_ROOM : MenuItem.SHOW_AS_ACTION_NEVER);
     }
     @Override public boolean onOptionsItemSelected(MenuItem it) {
         int id = it.getItemId();
         if (id == android.R.id.home) { finish(); return true; }
-        if (id == TOOL) return super.onOptionsItemSelected(it);
+        if (id == TOOL || id == VIEW) return super.onOptionsItemSelected(it);
         if (id >= 100 && id < 100 + TOOLS.length) {
             pv.tool = id - 100; invalidateOptionsMenu();
-            if (pv.tool != PdfView.PAN && pv.tool != PdfView.NOTE) Ui.toast(this, TOOLS[pv.tool] + " · two fingers to scroll and zoom");
+            if (pv.tool != PdfView.PAN && pv.tool != PdfView.NOTE && pv.tool != PdfView.TEXT) Ui.toast(this, TOOLS[pv.tool] + " · two fingers to scroll and zoom");
+            else if (pv.tool != PdfView.PAN) Ui.toast(this, "Tap the page to place it");
             return true;
         }
         act(id);
         return true;
     }
+    void toggle(String k, boolean def) { Ui.prefs(this).edit().putBoolean(k, !pref(k, def)).apply(); invalidateOptionsMenu(); }
     void act(int id) {
         switch (id) {
-            case UNDO: if (pv != null) pv.undo(); break;
+            case UNDO: if (pv != null) pv.undo(); else if (editing) tv.onTextContextMenuItem(android.R.id.undo); break;
+            case REDO: if (pv != null) pv.redo(); else if (editing) tv.onTextContextMenuItem(android.R.id.redo); break;
             case FIND: Ui.prompt(this, "Find", query, null, this::find).setSingleLine(true); break;
             case NEXT: next(1); break;
             case PREV: next(-1); break;
+            case RESULTS: results(); break;
             case GOTO: Ui.prompt(this, "Go to page (1–" + pv.n + ")", "", null, s -> {
                     try { pv.go(Integer.parseInt(s.trim()) - 1); } catch (Exception ignored) { }
                 }).setInputType(InputType.TYPE_CLASS_NUMBER); break;
-            case COPY: pv.pageText(s -> {
-                    if (s.isEmpty()) Ui.toast(this, "No text on this page");
-                    else getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(name, s));
-                }); break;
-            case TINT: boolean on = !Ui.prefs(this).getBoolean("tint", true);
-                Ui.prefs(this).edit().putBoolean("tint", on).apply(); pv.setColors(th, on); invalidateOptionsMenu(); break;
-            case EXPORT: startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf")
-                    .putExtra(Intent.EXTRA_TITLE, name.replaceAll("(?i)\\.pdf$", "") + "-annotated.pdf"), 7); break;
+            case TOC: if (toc != null) showToc(); else pv.contents(r -> { toc = r; showToc(); }); break;
+            case BMARK: if (pv != null) pv.toggleBookmark(); else toggleTextBookmark(); invalidateOptionsMenu(); break;
+            case BMARKS: bookmarks(); break;
+            case SPEAK: if (speaking) stopSpeech(); else readAloud(); break;
+            case OCR: { int p = pv.curPage(); Ui.toast(this, "Recognizing text…"); pv.ocr(p, s -> showText("Text on page " + (p + 1), s)); } break;
+            case COPY: pv.pageText(pv.curPage(), s -> { if (s.isEmpty()) Ui.toast(this, "No text layer here, try Recognize text (OCR)"); else copy(s); }); break;
+            case PAGED: case SPREAD: toggle(id == PAGED ? "paged" : "spread", false); pv.setMode(pref("paged", false), pref("spread", false)); break;
+            case TINT: toggle("tint", true); pv.setColors(th, pref("tint", true)); break;
+            case FOCUS: setFocusMode(!focus); break;
+            case AWAKE: toggle("awake", true);
+                if (pref("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                break;
             case COLOR: pickColor(); break;
             case NOTES: notesList(); break;
             case SHARE: share(); break;
+            case SAVE: if (pv != null) create(RQ_SAVE, "application/pdf", base() + "-annotated.pdf");
+                else if (writable && !truncated && uri != null) saveText(uri); else create(RQ_SAVEAS, "text/plain", name);
+                break;
+            case SAVEAS: create(RQ_SAVEAS, "text/plain", name); break;
+            case FLAT: create(RQ_FLAT, "application/pdf", base() + "-flattened.pdf"); break;
+            case PRINT: print(); break;
             case THEME: Ui.pickTheme(this); break;
-            case BIGGER: case SMALLER: if (tv != null) {
-                    float z = Math.max(10, Math.min(40, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)));
-                    Ui.prefs(this).edit().putFloat("ts", z).apply(); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z);
-                } break;
-            case FONT: if (tv != null) {
-                    int f = (Ui.prefs(this).getInt("font", 0) + 1) % 3;
-                    Ui.prefs(this).edit().putInt("font", f).apply(); tv.setTypeface(FONTS[f]); invalidateOptionsMenu();
-                } break;
+            case BIGGER: case SMALLER: {
+                float z = Math.max(10, Math.min(40, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)));
+                Ui.prefs(this).edit().putFloat("ts", z).apply(); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z); fitText();
+            } break;
+            case EDIT: setEditing(!editing); break;
+            case WRAP: case LINES: case MD: {
+                toggle(id == WRAP ? "wrap" : id == LINES ? "lines" : "md", id != LINES);
+                tv.numbers = pref("lines", false);
+                if (id == MD) applyMd();
+                fitText(); tv.invalidate();
+            } break;
+            case FONT: { int f = (Ui.prefs(this).getInt("font", 0) + 1) % 3; Ui.prefs(this).edit().putInt("font", f).apply(); tv.setTypeface(FONTS[f]); invalidateOptionsMenu(); } break;
+            case ENC: new AlertDialog.Builder(this).setTitle("Text encoding").setItems(ENCS, (d, i) -> loadText(ENCS[i], textState())).show(); break;
         }
     }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (e.isCtrlPressed()) {
-            if (k == KeyEvent.KEYCODE_F) { act(FIND); return true; }
-            if (k == KeyEvent.KEYCODE_G) { next(e.isShiftPressed() ? -1 : 1); return true; }
-            if (pv != null && k == KeyEvent.KEYCODE_Z) { pv.undo(); return true; }
+            int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_Z ? (e.isShiftPressed() ? REDO : UNDO)
+                    : k == KeyEvent.KEYCODE_Y ? REDO : k == KeyEvent.KEYCODE_S ? SAVE : k == KeyEvent.KEYCODE_P ? PRINT : k == KeyEvent.KEYCODE_B ? BMARK : 0;
+            if (a != 0) { act(a); return true; }
             if (pv != null && (k == KeyEvent.KEYCODE_EQUALS || k == KeyEvent.KEYCODE_PLUS)) { pv.zoomBy(1.25f); return true; }
             if (pv != null && k == KeyEvent.KEYCODE_MINUS) { pv.zoomBy(.8f); return true; }
         }
         if (pv != null) {
-            float h = pv.getHeight() * .9f, line = 80 * getResources().getDisplayMetrics().density;
-            if (k == KeyEvent.KEYCODE_PAGE_DOWN || k == KeyEvent.KEYCODE_SPACE) { pv.scrollBy2(0, e.isShiftPressed() ? -h : h); return true; }
-            if (k == KeyEvent.KEYCODE_PAGE_UP) { pv.scrollBy2(0, -h); return true; }
+            float line = 80 * getResources().getDisplayMetrics().density;
+            if (k == KeyEvent.KEYCODE_PAGE_DOWN || k == KeyEvent.KEYCODE_SPACE) { pv.step(e.isShiftPressed() ? -1 : 1); return true; }
+            if (k == KeyEvent.KEYCODE_PAGE_UP) { pv.step(-1); return true; }
+            if (pv.paged && (k == KeyEvent.KEYCODE_DPAD_RIGHT || k == KeyEvent.KEYCODE_DPAD_LEFT)) { pv.step(k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1); return true; }
             if (k == KeyEvent.KEYCODE_DPAD_DOWN || k == KeyEvent.KEYCODE_DPAD_UP) { pv.scrollBy2(0, k == KeyEvent.KEYCODE_DPAD_DOWN ? line : -line); return true; }
         }
         return super.onKeyDown(k, e);
     }
 
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
-        if (rq != 7 || rs != RESULT_OK || d == null || d.getData() == null || pv == null) return;
-        try {
-            OutputStream os = getContentResolver().openOutputStream(d.getData(), "w");
+        if (rs != RESULT_OK || d == null || d.getData() == null) return;
+        Uri out = d.getData();
+        if (rq == RQ_SAVEAS && tv != null) { saveText(out); return; }
+        if (pv == null) return;
+        if (rq == RQ_FLAT) try {
+            OutputStream os = getContentResolver().openOutputStream(out, "w");
             Ui.toast(this, "Exporting…");
-            pv.export(os, err -> Ui.toast(this, err == null ? "Saved annotated PDF" : "Export failed: " + err));
+            pv.export(os, err -> Ui.toast(this, err == null ? "Saved flattened PDF" : "Export failed: " + err));
         } catch (Exception e) { Ui.toast(this, "Export failed"); }
+        if (rq == RQ_SAVE) {
+            Ui.toast(this, "Saving…");
+            pv.saveBytes((bytes, msg) -> {
+                if (bytes == null) { Ui.toast(this, msg); return; }
+                new Thread(() -> {
+                    String err = null;
+                    try (OutputStream os = getContentResolver().openOutputStream(out, "w")) { os.write(bytes); } catch (Exception e) { err = e.getMessage(); }
+                    String m = err != null ? "Save failed: " + err : msg != null ? msg : "Saved PDF with editable annotations";
+                    runOnUiThread(() -> Ui.toast(this, m));
+                }).start();
+            });
+        }
     }
 
-    // ---------- persistence: annotations + reading position in a per-document JSON sidecar ----------
+    // ---------- persistence: annotations, bookmarks and position in a per-document JSON sidecar ----------
     @Override protected void onPause() {
         super.onPause();
-        JSONObject o = null;
-        if (pv != null && pv.n > 0) o = pv.save();
-        else if (text != null) {
-            Layout l = tv.getLayout();
-            int off = l == null ? 0 : l.getLineStart(l.getLineForVertical(Math.max(0, sv.getScrollY() - tv.getPaddingTop())));
-            o = Ui.jo("marks", marks, "pos", off);
+        JSONObject o = null; String prog = null;
+        if (pv != null && pv.n > 0) { o = pv.save(); prog = "p. " + (pv.curPage() + 1) + "/" + pv.n; }
+        else if (tv != null && tv.getLayout() != null) {
+            o = textState();
+            prog = Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight())) + "%";
+            if (editing && dirty && writable && !truncated && uri != null) saveText(uri);
         }
         if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
+        if (inRecents && prog != null) { Ui.addRecent(this, uri, name, pv != null ? "PDF" : "TEXT", prog); Ui.shortcut(this, uri, name); }
     }
     JSONObject readSide() {
         try (FileInputStream f = new FileInputStream(side)) { return new JSONObject(new String(f.readAllBytes(), StandardCharsets.UTF_8)); }
         catch (Exception e) { return null; }
     }
-    @Override protected void onDestroy() { super.onDestroy(); if (pv != null) pv.close(); }
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (tts != null) tts.shutdown();
+        if (pv != null) pv.close();
+    }
 }
