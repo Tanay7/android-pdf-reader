@@ -1,6 +1,8 @@
 # Lean Reader
 
-## [⬇ Download the latest APK (v2.0)](release/LeanReader.apk?raw=true)
+## [⬇ Download the latest APK (v2.1)](release/LeanReader.apk?raw=true)
+
+📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
 Direct link: https://github.com/Tanay7/android-pdf-reader/raw/claude/practical-goodall-uzzjik/release/LeanReader.apk
 CI rebuilds this file on every push, so the link always points to the newest version. The repo is private, so sign in to GitHub in your browser first.
@@ -42,7 +44,7 @@ It works **fully offline**. The app has no internet permission: the manifest str
 
 ## Build
 JDK 17+, Android SDK 37: `./gradlew assembleRelease`. The **Build APK** workflow builds on every push and commits the APK to `release/`.
-The release build is signed with the debug key so it installs directly; use your own keystore for store releases.
+All builds are signed with `app/lean-reader.keystore`, so updates install over each other. This is fine for personal sideloading; use a private key for any store release.
 
 ## Code
 | File | What it does |
