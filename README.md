@@ -1,13 +1,13 @@
 # Lean Reader
 
-## [⬇ Download the latest APK (v2.1)](release/LeanReader.apk?raw=true)
+## [⬇ Download the latest APK (v2.2)](release/LeanReader.apk?raw=true)
 
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
 Direct link: https://github.com/Tanay7/android-pdf-reader/raw/claude/practical-goodall-uzzjik/release/LeanReader.apk
 CI rebuilds this file on every push, so the link always points to the newest version. The repo is private, so sign in to GitHub in your browser first.
 
-A lightweight PDF and text reader, viewer and annotator for **Android 16 and 17** (minSdk 36, targetSdk 37).
+Developed by **Tanay C**. A lightweight PDF and text reader, viewer and annotator for **Android 16 and 17** (minSdk 36, targetSdk 37).
 It works **fully offline**. The app has no internet permission: the manifest strips it even if a library asks for it. Everything it needs is bundled in the APK.
 
 ## Features

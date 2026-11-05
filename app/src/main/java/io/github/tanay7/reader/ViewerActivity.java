@@ -87,7 +87,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     static final int UNDO = 1, REDO = 2, FIND = 3, NEXT = 4, PREV = 5, RESULTS = 6, GOTO = 7, TOC = 8, BMARK = 9, BMARKS = 10, SPEAK = 11,
             OCR = 12, COPY = 13, PAGED = 14, SPREAD = 15, TINT = 16, FOCUS = 17, AWAKE = 18, COLOR = 19, NOTES = 20, SHARE = 21, SAVE = 22,
             FLAT = 23, PRINT = 24, THEME = 25, BIGGER = 26, SMALLER = 27, EDIT = 28, SAVEAS = 29, WRAP = 30, LINES = 31, MD = 32, FONT = 33,
-            ENC = 34, VIEW = 98, TOOL = 99, RQ_SAVE = 7, RQ_FLAT = 8, RQ_SAVEAS = 9, MAXB = 4_000_000;
+            ENC = 34, ABOUT = 35, VIEW = 98, TOOL = 99, RQ_SAVE = 7, RQ_FLAT = 8, RQ_SAVEAS = 9, MAXB = 4_000_000;
     static final String[] TOOLS = {"Pan / select text", "Pen", "Highlighter", "Eraser", "Sticky note", "Text box", "Line", "Arrow", "Rectangle", "Oval"},
             SYM = {"✋", "✎", "🖍", "⌫", "📝", "T", "╱", "➚", "▭", "◯"},
             CNAMES = {"Yellow", "Green", "Blue", "Pink", "Orange", "Red", "Ink blue", "Black"}, FNAMES = {"Sans", "Serif", "Mono"},
@@ -597,7 +597,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         item(v, FOCUS, "Focus mode", false); check(v, AWAKE, "Keep screen on", pref("awake", true));
         item(m, COLOR, "Colour…", false); item(m, NOTES, "Notes & highlights…", false); item(m, SHARE, "Share notes (Markdown)", false);
         if (pdf) { item(m, SAVE, "Save copy with annotations…", false); item(m, FLAT, "Export flattened PDF…", false); }
-        item(m, PRINT, "Print…", false); item(m, THEME, "Theme…", false);
+        item(m, PRINT, "Print…", false); item(m, THEME, "Theme…", false); item(m, ABOUT, "About", false);
         return true;
     }
     @Override public boolean onOptionsItemSelected(MenuItem it) {
@@ -647,6 +647,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case FLAT: create(RQ_FLAT, "application/pdf", base() + "-flattened.pdf"); break;
             case PRINT: print(); break;
             case THEME: Ui.pickTheme(this); break;
+            case ABOUT: Ui.about(this); break;
             case BIGGER: case SMALLER: {
                 float z = Math.max(10, Math.min(40, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)));
                 Ui.prefs(this).edit().putFloat("ts", z).apply(); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z); fitText();

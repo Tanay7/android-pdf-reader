@@ -18,7 +18,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.graphics.Typeface;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.text.style.ForegroundColorSpan;
 import android.view.View;
 import android.view.WindowInsets;
@@ -138,6 +142,27 @@ final class Ui {
         d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         d.show(); e.requestFocus();
         return e;
+    }
+
+    /** About dialog: version, developer credit, offline promise, open-source notice. */
+    static void about(Activity a) {
+        String v = "";
+        try { v = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName; } catch (Exception ignored) { }
+        int[] t = colors(a);
+        SpannableStringBuilder s = new SpannableStringBuilder();
+        span(s, "Lean Reader", new StyleSpan(Typeface.BOLD), new RelativeSizeSpan(1.4f));
+        s.append("\nVersion ").append(v).append("\n\n");
+        span(s, "Developed by Tanay C", new StyleSpan(Typeface.BOLD), new ForegroundColorSpan(t[3]));
+        s.append("\n\nA lightweight PDF and text reader, viewer and annotator for Android 16 and 17.\n\n")
+                .append("• Works fully offline: no internet permission, so your files never leave this device.\n")
+                .append("• Annotations, bookmarks and reading positions are stored privately on the device.\n")
+                .append("• Text recognition (OCR) by Tesseract, Apache License 2.0, bundled with its English model.\n")
+                .append("• Themes include the DSP-1 and Budget Book palettes.");
+        new AlertDialog.Builder(a).setTitle("About").setMessage(s).setPositiveButton(android.R.string.ok, null).show();
+    }
+    static void span(SpannableStringBuilder s, String text, Object... spans) {
+        int st = s.length(); s.append(text);
+        for (Object o : spans) s.setSpan(o, st, s.length(), 0);
     }
 
     static void toast(Context c, String s) { Toast.makeText(c, s, Toast.LENGTH_SHORT).show(); }

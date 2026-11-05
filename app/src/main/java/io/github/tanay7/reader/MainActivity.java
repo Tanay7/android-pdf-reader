@@ -200,10 +200,12 @@ public class MainActivity extends Activity {
     @Override public boolean onCreateOptionsMenu(Menu m) {
         m.add(0, 2, 0, "Sort by date").setCheckable(true).setChecked(Ui.prefs(this).getBoolean("byDate", false));
         m.add(0, 1, 0, "Theme").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        m.add(0, 3, 0, "About");
         return true;
     }
     @Override public boolean onOptionsItemSelected(MenuItem it) {
         if (it.getItemId() == 1) Ui.pickTheme(this);
+        else if (it.getItemId() == 3) Ui.about(this);
         else if (it.getItemId() == 2) { Ui.prefs(this).edit().putBoolean("byDate", !Ui.prefs(this).getBoolean("byDate", false)).apply(); invalidateOptionsMenu(); refresh(); }
         else return super.onOptionsItemSelected(it);
         return true;
