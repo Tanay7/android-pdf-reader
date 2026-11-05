@@ -1,0 +1,169 @@
+package io.github.tanay7.reader;
+
+import android.app.ActionBar;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.UiModeManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.text.SpannableString;
+import android.text.style.ForegroundColorSpan;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.function.Consumer;
+
+/** Themes, dialogs, recents and small helpers. */
+final class Ui {
+    /** name, background, paper/surface, ink, accent. DSP-1 sheet (first 16) + budget_book themes. */
+    static final String[] THEMES = {
+            "Mission control,0b1017,111821,e3e9f1,6da7ec", "Deep space,05070b,0a0d14,e2e5f2,a395ff",
+            "Nebula,130a15,1b0f1f,f3e8f4,ff7ccb", "Daylight,eef1f5,ffffff,0f1b2d,1d5fc2",
+            "High contrast,000000,000000,ffffff,5cc8ff", "Parchment,dfcfad,e6dcc7,332e25,933e1a",
+            "Olive leaf,d1d4b3,dddfcb,2f2f27,6b2f55", "Sage,c3d7c2,d4e1d4,2b302a,933e1a",
+            "Jade,b8d9d0,cee2dd,28312e,5a2e2e", "Sea mist,b6d8de,cde1e5,273132,623c26",
+            "Delft,bed3e8,d2dfec,293035,362e94", "Lavender,cdcee8,dbdbec,2d2e35,511f59",
+            "Heather,dbcae1,e3d9e7,312d33,7c2a52", "Rose,e5c7d3,ead7df,342c30,6a2448",
+            "Clay,e8c8c5,ecd8d6,352c2c,2c3770", "Apricot,e4cbba,e9dacf,342d29,233a6b",
+            "Light,f4f6fa,ffffff,111827,7c3aed", "Sepia,f5efe4,fffbf3,2b2118,c2410c",
+            "Off-white,f6f4ef,fffefa,1d1b18,5e58a6", "Old paper,e7dbc1,f2e9d6,2a2016,9e3a24",
+            "Kraft paper,cebd96,ddd0b4,2a2016,8a2710", "Blush,f8eaea,fcf6f6,281515,b63d2b",
+            "Peach,fcede2,fef7f3,281d15,b63d2b", "Butter,f9f1d0,fcf9eb,282415,925c0c",
+            "Mint,e4f4ea,f4faf6,15281c,31773a", "Glacier,d5edf3,eff7f9,16282d,6453b9",
+            "Periwinkle,dbdef8,f5f6fc,181a31,5e4db6", "Wisteria,ead7f1,f6f0f9,26152c,5d4bb5",
+            "Fog,d7dce2,f3f4f6,121b26,5c4ab5", "Stone,e6e6e3,f4f4f3,23231b,5c51a4",
+            "Dark,0e1014,171a20,f3f4f6,a78bfa", "AMOLED black,000000,0b0b0d,f5f5f5,a78bfa",
+            "Midnight,0a1120,111a2e,e8eefc,b79cff", "Walnut,1b1814,25211b,f1e8d6,e3b457",
+            "Forest,111a14,18251c,e0f0e5,75ca72", "Deep sea,0d191c,132428,e0edf0,e6b24c",
+            "Plum,1a1220,23182b,e9e0f0,afa0ee", "Burgundy,1e1114,29171c,f0e0e4,ef826c",
+            "Graphite,1c1d20,24262a,e0e4f0,afa0ee", "Twilight,15112f,1c173b,e9e8f2,b2a3f0",
+            "Pine,0d1f1b,122b26,e8f2f0,7cc879", "Ember,221511,2e1c17,f2eae8,ee7f72",
+            "Storm,141c2a,1a2535,e8ecf2,b2a3f0", "Navy,0f1933,142040,e8ebf2,e5b452",
+    };
+
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("p", 0); }
+    static int dp(Context c, float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
+    static boolean dark(int c) { return Color.luminance(c) < .4f; }
+    static int hex(String s) { return 0xFF000000 | Integer.parseInt(s, 16); }
+
+    /** {background, paper, ink, accent} for the chosen theme; index 0 = Material You (wallpaper colours). */
+    static int[] colors(Context c) {
+        int i = prefs(c).getInt("theme", 0);
+        if (i > 0 && i <= THEMES.length) {
+            String[] p = THEMES[i - 1].split(",");
+            return new int[]{hex(p[1]), hex(p[2]), hex(p[3]), hex(p[4])};
+        }
+        boolean night = (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int[] r = night
+                ? new int[]{android.R.color.system_neutral1_900, android.R.color.system_neutral1_800, android.R.color.system_neutral1_50, android.R.color.system_accent1_200}
+                : new int[]{android.R.color.system_neutral1_50, android.R.color.system_neutral1_10, android.R.color.system_neutral1_900, android.R.color.system_accent1_600};
+        for (int k = 0; k < 4; k++) r[k] = c.getColor(r[k]);
+        return r;
+    }
+
+    static void apply(Activity a) {
+        int[] t = colors(a);
+        a.getWindow().setBackgroundDrawable(new ColorDrawable(t[0]));
+        ActionBar ab = a.getActionBar();
+        if (ab != null) { ab.setBackgroundDrawable(new ColorDrawable(t[1])); ab.setElevation(0); }
+        SpannableString s = new SpannableString(a.getTitle().toString());
+        s.setSpan(new ForegroundColorSpan(t[2]), 0, s.length(), 0);
+        a.setTitle(s);
+        int m = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        WindowInsetsController w = a.getWindow().getInsetsController();
+        if (w != null) w.setSystemBarsAppearance(dark(t[1]) ? 0 : m, m);
+    }
+
+    /** Edge-to-edge (enforced on Android 15+): pad content for nav bar and cutouts; the action bar handles the top. */
+    static void content(Activity a, View v) {
+        a.setContentView(v);
+        v.setOnApplyWindowInsetsListener((x, in) -> {
+            Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            x.setPadding(i.left, x.getPaddingTop(), i.right, i.bottom);
+            return in;
+        });
+        apply(a);
+    }
+
+    static void pickTheme(Activity a) {
+        CharSequence[] items = new CharSequence[THEMES.length + 1];
+        items[0] = "System · Material You";
+        for (int i = 0; i < THEMES.length; i++) {
+            String[] p = THEMES[i].split(",");
+            SpannableString s = new SpannableString("■■  " + p[0]);
+            s.setSpan(new ForegroundColorSpan(hex(p[2])), 0, 1, 0);
+            s.setSpan(new ForegroundColorSpan(hex(p[4])), 1, 2, 0);
+            items[i + 1] = s;
+        }
+        new AlertDialog.Builder(a).setTitle("Theme").setSingleChoiceItems(items, prefs(a).getInt("theme", 0), (d, i) -> {
+            prefs(a).edit().putInt("theme", i).apply();
+            d.dismiss();
+            int mode = i == 0 ? UiModeManager.MODE_NIGHT_AUTO
+                    : dark(hex(THEMES[i - 1].split(",")[1])) ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO;
+            a.getSystemService(UiModeManager.class).setApplicationNightMode(mode); // menus & dialogs follow
+            a.recreate();
+        }).show();
+    }
+
+    /** Text prompt. ok receives the text, or null when the neutral button (e.g. "Delete") is pressed. */
+    static EditText prompt(Context c, String title, String init, String neutral, Consumer<String> ok) {
+        EditText e = new EditText(c);
+        e.setText(init == null ? "" : init); e.setSelectAllOnFocus(true);
+        FrameLayout f = new FrameLayout(c);
+        int p = dp(c, 22); f.setPadding(p, dp(c, 8), p, 0); f.addView(e);
+        AlertDialog.Builder b = new AlertDialog.Builder(c).setTitle(title).setView(f)
+                .setPositiveButton(android.R.string.ok, (d, w) -> ok.accept(e.getText().toString()))
+                .setNegativeButton(android.R.string.cancel, null);
+        if (neutral != null) b.setNeutralButton(neutral, (d, w) -> ok.accept(null));
+        AlertDialog d = b.create();
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        d.show(); e.requestFocus();
+        return e;
+    }
+
+    static void toast(Context c, String s) { Toast.makeText(c, s, Toast.LENGTH_SHORT).show(); }
+    static GradientDrawable round(int color, float radius) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(radius); return g; }
+    static CharSequence dot(int color, String label) { SpannableString s = new SpannableString("●  " + label); s.setSpan(new ForegroundColorSpan(color), 0, 1, 0); return s; }
+
+    static JSONObject jo(Object... kv) {
+        JSONObject o = new JSONObject();
+        try { for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]); } catch (Exception ignored) { }
+        return o;
+    }
+
+    static String name(Context c, Uri u) {
+        try (Cursor q = c.getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (q != null && q.moveToFirst() && q.getString(0) != null) return q.getString(0);
+        } catch (Exception ignored) { }
+        String s = u.getLastPathSegment();
+        return s == null ? "Document" : s;
+    }
+
+    static JSONArray recents(Context c) {
+        try { return new JSONArray(prefs(c).getString("rec", "[]")); } catch (Exception e) { return new JSONArray(); }
+    }
+    static void saveRecents(Context c, JSONArray a) { prefs(c).edit().putString("rec", a.toString()).apply(); }
+    static void addRecent(Context c, Uri u, String name, String kind) {
+        JSONArray old = recents(c), now = new JSONArray();
+        now.put(new JSONArray().put(u.toString()).put(name).put(kind));
+        for (int i = 0; i < old.length() && now.length() < 40; i++) {
+            JSONArray e = old.optJSONArray(i);
+            if (e != null && !u.toString().equals(e.optString(0))) now.put(e);
+        }
+        saveRecents(c, now);
+    }
+}
