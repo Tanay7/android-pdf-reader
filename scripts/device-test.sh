@@ -8,7 +8,15 @@ set -u
 APK=$1; OLD=${2:-}; PKG=io.github.tanay7.reader; DL=/sdcard/Download
 adb wait-for-device
 echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
-adb shell mkdir -p $DL
+# shared storage can lag behind sys.boot_completed (and was not writable for adb on the Android 17 image):
+# wait for it, else fall back to the app's own external files folder (adb can write it, the app needs no permission)
+storage_ok() { adb shell "touch $1/.probe && rm $1/.probe" >/dev/null 2>&1; }
+for i in $(seq 1 60); do storage_ok $DL && break; sleep 2; done
+if ! storage_ok $DL; then
+  echo "note: $DL not writable for adb shell ($(adb shell id | tr -d '\r')); using the app's external files folder"
+  DL=/sdcard/Android/data/$PKG/files; adb shell mkdir -p $DL
+fi
+echo "fixtures go to $DL"
 for f in testdata/*; do                                       # one file at a time, with retries
   for t in 1 2 3; do adb push "$f" "$DL/" >/dev/null 2>&1 && break; echo "retry push $f"; sleep 2; done
 done
