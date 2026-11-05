@@ -7,6 +7,13 @@
 set -u
 APK=$1; OLD=${2:-}; PKG=io.github.tanay7.reader; DL=/sdcard/Download
 timeout 60 adb wait-for-device
+for i in $(seq 1 60); do                                     # boot_completed can precede a responsive system_server
+  [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && adb shell pm path android >/dev/null 2>&1 && break; sleep 3
+done
+sleep 10
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do
+  for t in 1 2 3; do adb shell settings put global $k 0 >/dev/null 2>&1 && break; sleep 3; done
+done
 echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
 # shared storage can lag behind sys.boot_completed: wait for it. On the Android 17 image adb shell could not use
 # /sdcard at all, so as a fallback push as root into the directory that backs it (google_apis images allow adb root).

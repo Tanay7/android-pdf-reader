@@ -86,7 +86,7 @@ jobs:
           api-level: ${{ steps.img.outputs.api }}
           target: google_apis
           arch: x86_64
-          disable-animations: true
+          disable-animations: false # done by scripts/device-test.sh once the system answers (the action's own step hit "Broken pipe" on Android 17)
           cores: 4
           ram-size: 4096M
           emulator-boot-timeout: 1500 # the Android 17 image did not finish booting within the default 600 s
