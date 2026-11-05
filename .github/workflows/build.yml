@@ -71,7 +71,10 @@ jobs:
           SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | tail -1)
           "$SDKM" --list > sdk.txt 2>/dev/null || true
           grep -oE "(platforms|system-images);android-${{ matrix.api }}[^ |]*" sdk.txt | sort -u | grep -E "^platforms|google_apis;x86_64" || true
-          API=$(grep -oE "system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis;x86_64" sdk.txt | sed -E 's/system-images;android-([^;]+);.*/\1/' | sort -uV | tail -1)
+          IMGS=$(grep -oE "system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis;x86_64" sdk.txt | sed -E 's/system-images;android-([^;]+);.*/\1/' | sort -uV)
+          echo "available google_apis x86_64 images: $(echo $IMGS)"
+          # prefer the plain release image (android-36 boots in ~60 s; newer android-36.x images timed out on the runner)
+          if echo "$IMGS" | grep -qx "${{ matrix.api }}"; then API=${{ matrix.api }}; else API=$(echo "$IMGS" | tail -1); fi
           echo "resolved api-level: ${API:-none}"
           echo "api=${API:-${{ matrix.api }}}" >> "$GITHUB_OUTPUT"
       - uses: reactivecircus/android-emulator-runner@v2
