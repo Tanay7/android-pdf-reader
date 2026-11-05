@@ -5,54 +5,40 @@
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
 Direct link: https://github.com/Tanay7/android-pdf-reader/raw/claude/practical-goodall-uzzjik/release/LeanReader.apk
-CI rebuilds this file on every push, so the link always points to the newest version. The repo is private, so sign in to GitHub in your browser first.
+CI rebuilds this file on every code push, so the link always points to the newest build. The repo is private, so sign in to GitHub in your browser first.
 
 Developed by **Tanay C**. A lightweight PDF and text reader, viewer and annotator for **Android 16 and 17** (minSdk 36, targetSdk 37).
-It works **fully offline**. The app has no internet permission: the manifest strips it even if a library asks for it. Everything it needs is bundled in the APK.
+It works **fully offline**. The manifest removes the internet permission, so Android blocks every connection from the app. Everything it needs, including the OCR engine and its English model, is inside the APK.
 
-## Features
-**Built-in file browser**
-- The app opens straight into your files: Downloads, Documents, internal storage and SD cards, plus Recent files with reading progress. Folders come first, sorted by name or date, and back goes up a folder.
-- It asks once for *All files access*, which is needed on Android 11+ to list documents. With no internet permission, files never leave the device. The system picker stays available as an alternative.
+## Features at a glance
+- **Built-in file browser** (Downloads, Documents, internal storage, SD cards), recent files with reading progress, Share and Open-with support, and a "Continue reading" launcher shortcut
+- **PDF reading:** scroll or page-by-page, two-page spreads, sharp zoom, table of contents, links, bookmarks, search with a results list, focus mode, theme tinting (night mode), read aloud and OCR
+- **PDF annotating:** pen, highlighter, shapes, text boxes, sticky notes, text-selection highlights, eraser, undo/redo, form filling. Save a copy with real, editable annotations, export a flattened copy, or print.
+- **Text files:** highlights and notes, editing with save, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print
+- 45 themes, any screen size, and keyboard and mouse support
 
-**Reading**
-- Continuous scroll or **page-by-page** swiping, **two-page spreads** for tablets and landscape, pinch/double-tap/Ctrl+wheel zoom (re-rendered sharp)
-- **Table of contents** (PDF outline), **tappable links** (internal jumps; web links ask before opening the browser), go to page, **bookmarks**
-- Search with highlighted matches, next/prev, and a **results list with snippets**
-- **Focus mode** (tap the page margin to hide all bars), keep screen on, reading position remembered per document
-- **Read aloud** with offline system voices, continuing from page to page. Scanned pages are read through OCR.
-- **OCR** for scanned pages: offline Tesseract with the English model bundled
-- 45 themes (Material You, DSP-1 and budget_book palettes). Pages are tinted to the theme, so dark themes give a real night mode.
-
-**Annotating PDFs**
-- Pen, highlighter, eraser, **line/arrow/rectangle/oval**, **text boxes**, sticky notes, **undo/redo**
-- **Long-press to select text**, then copy, highlight exactly on the text, add a note, or read it aloud
-- **Fill in PDF forms** (text fields, checkboxes, radio buttons, dropdowns)
-- **Save copy with annotations**: annotations are written as real, editable PDF annotations (ink, highlight, free text, sticky notes) plus your form entries. The original content is untouched (incremental update). You can also choose **Export flattened PDF**.
-- With a stylus, fingers pan and only the pen draws. The stylus eraser end erases.
-
-**Text files** (txt, md, log, json, xml, csv…)
-- Highlight or add notes on selections, then edit and save (or save as), with undo/redo
-- Word wrap toggle, line numbers, basic **Markdown** formatting for .md files, font and size
-- Encoding detection (BOM / UTF-8 / windows-1252) and manual choice (UTF-16, Cyrillic, CJK…)
-
-**Everywhere**
-- Notes list and **share notes as Markdown**, **Print** (PDFs print with their annotations), **Share → Lean Reader** from any app
-- Home grid with reading progress ("p. 42/300 · 2 days ago") and a **Continue reading** shortcut on the launcher icon
-- Any screen size (phones, foldables, tablets, desktop windows), edge-to-edge, predictive back
-- Keys: Ctrl+O/F/G/Z/Y/S/P/B, Ctrl +/−, Space/PgUp/PgDn/arrows
+Every feature, gesture and menu is described in the **[guide](docs/GUIDE.md)**.
 
 ## Build
-JDK 17+, Android SDK 37: `./gradlew assembleRelease`. The **Build APK** workflow builds on every push and commits the APK to `release/`.
-All builds are signed with `app/lean-reader.keystore`, so updates install over each other. This is fine for personal sideloading; use a private key for any store release.
+JDK 17+ and Android SDK 37: `./gradlew assembleRelease`. The **Build APK** workflow runs on every code push. It runs the tests below, builds the APK, commits it to `release/`, then runs the on-device tests.
+All builds are signed with `app/lean-reader.keystore`, so updates install over each other. That's fine for personal sideloading; use a private key for any store release.
+
+## Tests
+| What | How |
+|---|---|
+| JVM unit tests: the PDF engine (parsing, outline, every page rotation, incremental writer, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search) | `./gradlew testDebugUnitTest` |
+| Cross-engine check: MuPDF and poppler must open PDFs annotated by the app's engine without repairs and draw each annotation where the app placed it | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
+| On-device test on Android 16 and 17 emulators: upgrade from v2.2, open every file in `testdata/` via each entry point, random GUI exploration (monkey); fails on any crash or ANR | `scripts/device-test.sh` (CI) |
+| Static analysis: Android lint | `./gradlew lintDebug` |
 
 ## Code
 | File | What it does |
 |---|---|
 | `PdfView.java` | rendering, layouts, gestures, annotations, selection, links, forms, search |
-| `PdfLite.java` | tiny built-in PDF engine: outline (TOC) + editable-annotation writer |
+| `PdfLite.java` | small built-in PDF engine: outline (TOC) and the editable-annotation writer |
+| `Core.java` | pure helpers: page layout, tint matrix, text decoding, search, point encoding |
 | `ViewerActivity.java` | PDF/text UI, menus, text editing/Markdown, read aloud, print, persistence |
-| `MainActivity.java` / `Ui.java` | home grid, themes, dialogs, recents, shortcut |
+| `MainActivity.java` / `Ui.java` | file browser and recents, themes, dialogs, About, shortcut |
 | `Ocr.java` | offline OCR (Tesseract + `assets/tessdata/eng.traineddata`) |
 
-The only third-party code is Tesseract4Android (Apache-2.0), used for OCR and fully bundled in the APK.
+Third-party code in the APK, used only for OCR: Tesseract4Android (Apache-2.0), which bundles Tesseract (Apache-2.0), Leptonica (BSD-2-Clause), libpng (libpng licence) and libjpeg. This software is based in part on the work of the Independent JPEG Group.

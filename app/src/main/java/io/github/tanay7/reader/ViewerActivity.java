@@ -68,7 +68,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -130,7 +129,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1;
     boolean focus, speaking, ttsOk, editing, dirty, truncated, bom, inRecents, writable;
-    PdfView pv; TextPane tv; ScrollView sv; HorizontalScrollView hs; TextToSpeech tts; ArrayList<Object[]> toc;
+    PdfView pv; TextPane tv; ScrollView sv; TextToSpeech tts; ArrayList<Object[]> toc;
     final TreeSet<Integer> tbm = new TreeSet<>();
     final ArrayList<Object> md = new ArrayList<>();
     final OnBackInvokedCallback exitFocus = () -> setFocusMode(false);
@@ -222,7 +221,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (getActionBar() != null) getActionBar().hide();
             if (c != null) { c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); c.hide(WindowInsets.Type.systemBars()); }
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, exitFocus);
-            Ui.toast(this, pv != null ? "Focus mode · tap the page margin or press back to exit" : "Focus mode · press back to exit");
+            Ui.toast(this, pv != null ? "Focus mode · tap the page or press back to exit" : "Focus mode · press back to exit");
         } else {
             if (getActionBar() != null) getActionBar().show();
             if (c != null) c.show(WindowInsets.Type.systemBars());
@@ -243,7 +242,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) { }
                 @Override public void onDone(String id) { runOnUiThread(() -> spoken(id)); }
-                @Override public void onError(String id) { runOnUiThread(() -> stopSpeech()); }
+                @Override public void onError(String id) { runOnUiThread(() -> stopSpeech()); } // still abstract, so required
+                @Override public void onError(String id, int code) { runOnUiThread(() -> stopSpeech()); }
             });
             then.run();
         }));
@@ -289,7 +289,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     // ---------- text ----------
     void openText() {
-        tv = new TextPane(this); sv = new ScrollView(this); hs = new HorizontalScrollView(this);
+        tv = new TextPane(this); sv = new ScrollView(this); HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.addView(tv); sv.addView(hs); sv.setFillViewport(true); sv.setBackgroundColor(th[1]); tv.sv = sv;
         tv.setTextColor(th[2]); tv.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); tv.setLineSpacing(0, 1.3f);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(this).getFloat("ts", 17));
@@ -325,8 +325,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         loadText(o != null && o.has("cs") ? o.optString("cs") : null, o);
     }
     void fitText() {
-        int w = sv.getWidth();
-        if (w == 0) return;
+        int w = sv.getWidth() - sv.getPaddingLeft() - sv.getPaddingRight();
+        if (w <= 0) return;
         boolean wrap = Ui.prefs(this).getBoolean("wrap", true);
         int pad = Ui.dp(this, 18), p = wrap ? Math.max(pad, (w - Ui.dp(this, 760)) / 2) : pad,
                 g = tv.numbers ? Math.round(tv.getPaint().measureText("000000")) : 0, lw = wrap ? w : ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -342,24 +342,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         truncated = o.size() >= MAXB;
         return o.toByteArray();
     }
-    /** BOM → UTF-8 (validated) → windows-1252 fallback, unless an encoding was chosen. */
-    static String decode(byte[] b, String[] cs, boolean[] bom) {
-        int n = b.length;
-        if (cs[0] == null) {
-            if (n >= 3 && (b[0] & 255) == 0xEF && (b[1] & 255) == 0xBB && (b[2] & 255) == 0xBF) { cs[0] = "UTF-8"; bom[0] = true; return new String(b, 3, n - 3, StandardCharsets.UTF_8); }
-            if (n >= 2 && (b[0] & 255) == 0xFF && (b[1] & 255) == 0xFE) { cs[0] = "UTF-16LE"; bom[0] = true; return new String(b, 2, n - 2, StandardCharsets.UTF_16LE); }
-            if (n >= 2 && (b[0] & 255) == 0xFE && (b[1] & 255) == 0xFF) { cs[0] = "UTF-16BE"; bom[0] = true; return new String(b, 2, n - 2, StandardCharsets.UTF_16BE); }
-            int end = n; while (end > 0 && b[end - 1] < 0) end--; // ignore a cut-off multibyte tail
-            try { StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b, 0, end)); cs[0] = "UTF-8"; } catch (Exception e) { cs[0] = "windows-1252"; }
-        }
-        try { return new String(b, Charset.forName(cs[0])); } catch (Exception e) { cs[0] = "UTF-8"; return new String(b, StandardCharsets.UTF_8); }
-    }
     void loadText(String cs0, JSONObject o) {
         new Thread(() -> {
             byte[] b = null;
             if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { b = readUpTo(in); } catch (Exception ignored) { }
             String[] cs = {cs0}; boolean[] bm = {false};
-            String s = b != null ? decode(b, cs, bm) : sharedText;
+            String s = b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 if (s == null) { fail(new IOException("unreadable file")); return; }
@@ -436,15 +424,17 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void setEditing(boolean on) {
         if (on && truncated) { Ui.toast(this, "This file is too large to edit"); return; }
-        editing = on;
         InputMethodManager im = getSystemService(InputMethodManager.class);
         if (on) {
             tv.setTextIsSelectable(false);
             tv.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             tv.setHorizontallyScrolling(!Ui.prefs(this).getBoolean("wrap", true));
             tv.setFocusable(true); tv.setFocusableInTouchMode(true); tv.setCursorVisible(true); tv.requestFocus();
+            editing = true; // only after the resets above, which re-set the text but are not user edits
+            if (!writable || uri == null) Ui.toast(this, "This file can't be saved in place; use Save as… to keep your changes");
             im.showSoftInput(tv, 0);
         } else {
+            editing = false;
             im.hideSoftInputFromWindow(tv.getWindowToken(), 0);
             tv.setKeyListener(null); tv.setTextIsSelectable(true); tv.setCursorVisible(false);
             applyMd();
@@ -498,19 +488,15 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (query == null) { act(FIND); return; }
         if (pv != null) { pv.nextHit(d); return; }
         String s = tv.getText().toString(); int L = query.length();
-        int i = scan(s, query, d > 0 ? Math.max(0, tv.getSelectionEnd()) : tv.getSelectionStart() - 1, d);
-        if (i < 0) i = scan(s, query, d > 0 ? 0 : s.length() - L, d);
+        int i = Core.scan(s, query, d > 0 ? Math.max(0, tv.getSelectionEnd()) : tv.getSelectionStart() - 1, d);
+        if (i < 0) i = Core.scan(s, query, d > 0 ? 0 : s.length() - L, d);
         if (i < 0) Ui.toast(this, "Not found"); else jump(i, i + L);
-    }
-    static int scan(String s, String q, int from, int d) {
-        for (int i = from; i >= 0 && i <= s.length() - q.length(); i += d) if (s.regionMatches(true, i, q, 0, q.length())) return i;
-        return -1;
     }
     void results() {
         if (query == null) { act(FIND); return; }
         if (pv != null) { list("Results for “" + query + "”", new ArrayList<>(pv.hitText), pv::showHit); return; }
         String s = tv.getText().toString(); ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
-        for (int i = scan(s, query, 0, 1); i >= 0 && items.size() < 500; i = scan(s, query, i + 1, 1)) {
+        for (int i = Core.scan(s, query, 0, 1); i >= 0 && items.size() < 500; i = Core.scan(s, query, i + 1, 1)) {
             int ls = s.lastIndexOf('\n', i) + 1, le = s.indexOf('\n', i);
             if (le < 0) le = s.length();
             items.add(s.substring(Math.max(ls, i - 40), Math.min(le, i + query.length() + 60))); at.add(i);
@@ -592,7 +578,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pdf) { check(v, PAGED, "Page by page", pref("paged", false)); check(v, SPREAD, "Two-page spread", pref("spread", false)); check(v, TINT, "Tint pages with theme", pref("tint", true)); }
         else {
             check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true));
-            item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); item(v, ENC, "Encoding: " + charset + "…", false);
+            item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); item(v, ENC, "Encoding: " + (charset == null ? "auto" : charset) + "…", false);
         }
         item(v, FOCUS, "Focus mode", false); check(v, AWAKE, "Keep screen on", pref("awake", true));
         item(m, COLOR, "Colour…", false); item(m, NOTES, "Notes & highlights…", false); item(m, SHARE, "Share notes (Markdown)", false);

@@ -149,7 +149,7 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 
 Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to any screen: phones, foldables, tablets and desktop windows. The home grid adds columns as space allows, and text keeps a comfortable reading width.
 
-**⋮ → About** (on the home screen and in the reader) shows the version, the developer credit (*Developed by Tanay C*), the offline promise and open-source notices.
+**⋮ → About** (on the home screen and in the reader) shows the version, the developer credit (*Developed by Tanay C*), the offline promise and the open-source notices (Tesseract, Leptonica, libpng, libjpeg).
 
 ---
 

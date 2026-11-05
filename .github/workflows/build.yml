@@ -14,8 +14,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Build minified release APK (debug-signed, installable)
-        run: ./gradlew --no-daemon assembleRelease
+      - name: Unit tests, lint and minified release APK
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cross-engine PDF check (MuPDF + poppler render what PdfLite writes)
+        run: |
+          sudo apt-get install -y -q poppler-utils > /dev/null
+          pip install -q pymupdf
+          python scripts/pdf-e2e/check.py "$PWD"
+      - name: Lint findings (errors in full, warning count)
+        if: always()
+        run: |
+          f=app/build/reports/lint.txt
+          [ -f $f ] || exit 0
+          grep -E ": Error: " $f || echo "no lint errors"
+          echo "warnings: $(grep -cE ': Warning: ' $f)"; grep -E ': Warning: ' $f | sed -E 's/.*\[(\w+)\]$/\1/' | sort | uniq -c | sort -rn
       - uses: actions/upload-artifact@v4
         with:
           name: LeanReader-apk
@@ -28,3 +43,40 @@ jobs:
           git add release/LeanReader.apk
           git commit -m "Update release/LeanReader.apk [skip ci]" || exit 0
           git push
+  device-test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [36, 37] # Android 16 and Android 17
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: LeanReader-apk
+          path: apk
+      - name: Previous release (v2.2) for the upgrade test
+        run: git show 7116e82:release/LeanReader.apk > old.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/device-test.sh apk/app-release.apk old.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device-logs-api${{ matrix.api }}
+          path: |
+            logcat.txt
+            monkey-*.txt

@@ -1,0 +1,90 @@
+package io.github.tanay7.reader;
+
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+/** Pure-Java helpers (no Android types), shared by the UI and covered by JVM unit tests. */
+final class Core {
+    private Core() { }
+
+    /**
+     * Page placement in PDF points. Vertical mode stacks rows top to bottom; paged mode puts one slot per screen
+     * left to right. A slot holds one page, or two side by side when {@code spread}. Returns
+     * {px[], py[], {docW, docH, slotW, maxPageHeight}}.
+     */
+    static float[][] layout(float[] pw, float[] ph, boolean paged, boolean spread, float g) {
+        int n = pw.length, per = spread ? 2 : 1;
+        float mw = 1, mh = 1;
+        for (int i = 0; i < n; i++) { mw = Math.max(mw, pw[i]); mh = Math.max(mh, ph[i]); }
+        float[] px = new float[n], py = new float[n];
+        float slotW = per * mw + (per - 1) * g, pos = g;
+        for (int i = 0; i < n; i += per) {
+            float rh = 0;
+            for (int j = i; j < Math.min(n, i + per); j++) rh = Math.max(rh, ph[j]);
+            float left = paged ? pos : g;
+            for (int j = i; j < Math.min(n, i + per); j++) {
+                px[j] = per == 1 ? left + (slotW - pw[j]) / 2 : j == i ? left + slotW / 2 - g / 2 - pw[j] : left + slotW / 2 + g / 2;
+                py[j] = paged ? g + (mh - ph[j]) / 2 : pos + (rh - ph[j]) / 2;
+            }
+            pos += (paged ? slotW : rh) + g;
+        }
+        return new float[][]{px, py, {paged ? pos : slotW + 2 * g, paged ? mh + 2 * g : pos, slotW, mh}};
+    }
+
+    /** Centre x of the slot holding page p in paged mode (same arithmetic as {@link #layout}). */
+    static float slotCenter(int p, boolean spread, float slotW, float g) { return g + (p / (spread ? 2 : 1)) * (slotW + g) + slotW / 2; }
+
+    /** 4x5 colour matrix that maps white to {@code paper} and black to {@code ink}, channel by channel. */
+    static float[] tint(int paper, int ink) {
+        float[] m = new float[20];
+        for (int c = 0; c < 3; c++) {
+            int sh = 16 - 8 * c;
+            float s = (paper >> sh) & 255, k = (ink >> sh) & 255;
+            m[c * 6] = (s - k) / 255f; m[c * 5 + 4] = k;
+        }
+        m[18] = 1;
+        return m;
+    }
+
+    /**
+     * Decodes text: BOM, else validated UTF-8, else windows-1252; a non-null cs[0] forces that charset.
+     * {@code cut} = the bytes are a truncated read, so an incomplete UTF-8 sequence at the very end is tolerated.
+     */
+    static String decode(byte[] b, boolean cut, String[] cs, boolean[] bom) {
+        int n = b.length;
+        if (cs[0] == null) {
+            if (n >= 3 && (b[0] & 255) == 0xEF && (b[1] & 255) == 0xBB && (b[2] & 255) == 0xBF) { cs[0] = "UTF-8"; bom[0] = true; return new String(b, 3, n - 3, StandardCharsets.UTF_8); }
+            if (n >= 2 && (b[0] & 255) == 0xFF && (b[1] & 255) == 0xFE) { cs[0] = "UTF-16LE"; bom[0] = true; return new String(b, 2, n - 2, StandardCharsets.UTF_16LE); }
+            if (n >= 2 && (b[0] & 255) == 0xFE && (b[1] & 255) == 0xFF) { cs[0] = "UTF-16BE"; bom[0] = true; return new String(b, 2, n - 2, StandardCharsets.UTF_16BE); }
+            ByteBuffer in = ByteBuffer.wrap(b);
+            boolean bad = StandardCharsets.UTF_8.newDecoder().decode(in, CharBuffer.allocate(n), !cut).isError() || in.remaining() > 3;
+            cs[0] = bad ? "windows-1252" : "UTF-8";
+        }
+        try { return new String(b, Charset.forName(cs[0])); } catch (Exception e) { cs[0] = "UTF-8"; return new String(b, StandardCharsets.UTF_8); }
+    }
+
+    /** Case-insensitive search for q in s from index {@code from}, stepping d (+1 forward, -1 back); -1 if none. */
+    static int scan(String s, String q, int from, int d) {
+        for (int i = from; i >= 0 && i <= s.length() - q.length(); i += d) if (s.regionMatches(true, i, q, 0, q.length())) return i;
+        return -1;
+    }
+
+    /** Space-separated coordinates rounded to 0.1, "NaN" marking pen-up. */
+    static String pts(float[] a, int len) {
+        StringBuilder s = new StringBuilder();
+        for (int j = 0; j < len; j++) s.append(Float.isNaN(a[j]) ? "NaN" : String.valueOf(Math.round(a[j] * 10) / 10f)).append(' ');
+        return s.toString().trim();
+    }
+
+    /** Inverse of {@link #pts}; tokens that are not numbers are skipped. */
+    static float[] parse(String s) {
+        String[] v = s.trim().split(" ");
+        float[] f = new float[v.length];
+        int k = 0;
+        for (String x : v) try { f[k] = Float.parseFloat(x); k++; } catch (NumberFormatException ignored) { }
+        return Arrays.copyOf(f, k);
+    }
+}

@@ -156,7 +156,7 @@ final class Ui {
         s.append("\n\nA lightweight PDF and text reader, viewer and annotator for Android 16 and 17.\n\n")
                 .append("• Works fully offline: no internet permission, so your files never leave this device.\n")
                 .append("• Annotations, bookmarks and reading positions are stored privately on the device.\n")
-                .append("• Text recognition (OCR) by Tesseract, Apache License 2.0, bundled with its English model.\n")
+                .append("• Text recognition (OCR): Tesseract (Apache License 2.0) and Leptonica (BSD 2-Clause), with libpng and libjpeg, bundled with the English model. This software is based in part on the work of the Independent JPEG Group.\n")
                 .append("• Themes include the DSP-1 and Budget Book palettes.");
         new AlertDialog.Builder(a).setTitle("About").setMessage(s).setPositiveButton(android.R.string.ok, null).show();
     }

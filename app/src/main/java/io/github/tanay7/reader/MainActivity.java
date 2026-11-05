@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     File dir; // null = recent files
     boolean asked, backOn;
     final ArrayList<Object> rows = new ArrayList<>();
+    final ArrayList<String> roots = new ArrayList<>(); // storage volume roots: "Up" stops there
     final OnBackInvokedCallback back = this::up;
 
     final BaseAdapter adapter = new BaseAdapter() {
@@ -54,7 +55,7 @@ public class MainActivity extends Activity {
             TextView tv = v != null ? (TextView) v : new TextView(MainActivity.this);
             Object o = rows.get(i);
             String meta, title;
-            if (o == UP) { meta = "⬆  Up one level"; title = dir.getParentFile().getName(); }
+            if (o == UP) { meta = "⬆  Up one level"; title = label(dir.getParentFile()); }
             else if (o instanceof File) {
                 File f = (File) o;
                 title = f.getName();
@@ -125,7 +126,14 @@ public class MainActivity extends Activity {
         try { startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); }
         catch (Exception e) { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
     }
-    File parent() { File p = dir == null ? null : dir.getParentFile(); return p != null && p.listFiles() != null ? p : null; }
+    File parent() {
+        if (dir == null || roots.contains(dir.getPath())) return null;
+        File p = dir.getParentFile();
+        return p != null && p.listFiles() != null ? p : null;
+    }
+    static String label(File d) {
+        return d.getPath().replace(Environment.getExternalStorageDirectory().getPath(), "Internal storage").replaceAll("^/+", "").replace("/", "  ›  ");
+    }
     void up() { go(parent()); } // above a storage root: back to recent files
     void go(File d) {
         dir = d;
@@ -148,7 +156,9 @@ public class MainActivity extends Activity {
         if (ok) {
             places.add(new Object[]{"Downloads", downloads()});
             places.add(new Object[]{"Documents", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)});
-            for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) if (v.getDirectory() != null) places.add(new Object[]{v.getDescription(this), v.getDirectory()});
+            roots.clear();
+            for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes())
+                if (v.getDirectory() != null) { places.add(new Object[]{v.getDescription(this), v.getDirectory()}); roots.add(v.getDirectory().getPath()); }
         }
         int sel = 0, best = -1;
         for (int i = 1; i < places.size() && dir != null; i++) {
@@ -168,7 +178,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < r.length(); i++) if (r.optJSONArray(i) != null) rows.add(r.optJSONArray(i));
             empty.setText(ok ? "No recent files yet.\nPick a place above to browse your files." : "No recent files yet.\nAllow file access above to browse, or use “Open with system picker…”.");
         } else {
-            path.setText(dir.getPath().replace(Environment.getExternalStorageDirectory().getPath(), "Internal storage").replace("/", "  ›  "));
+            path.setText(label(dir));
             File[] fs = dir.listFiles(); ArrayList<File> l = new ArrayList<>();
             if (fs != null) for (File f : fs) if (!f.getName().startsWith(".") && (f.isDirectory() || DOCS.matcher(f.getName()).matches())) l.add(f);
             boolean byDate = Ui.prefs(this).getBoolean("byDate", false);

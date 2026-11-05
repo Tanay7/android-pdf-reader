@@ -84,7 +84,7 @@ final class PdfLite {
         if (d == null) return;
         List<?> kids = list(d.get("/Kids"));
         if (kids != null) for (Object k : kids) walk(k, depth + 1, seen);
-        else pages.add(((Ref) node).n);
+        else if (!"/Pages".equals(d.get("/Type"))) pages.add(((Ref) node).n);
     }
 
     void objStm(Stream st, int pos) {

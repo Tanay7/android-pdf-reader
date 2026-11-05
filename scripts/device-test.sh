@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# On-device test, run by CI inside an Android emulator:
+#   1. upgrade test: install the previous release, open a file with it, then install the new APK over it
+#   2. smoke test: open every fixture through each entry point (VIEW, SEND, launcher)
+#   3. GUI exploration: monkey with several seeds
+# Fails if the app crashes or stops responding (ANR) at any point.
+set -u
+APK=$1; OLD=${2:-}; PKG=io.github.tanay7.reader; DL=/sdcard/Download
+adb wait-for-device
+echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+adb push testdata/. $DL/ >/dev/null
+view() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -n $PKG/.ViewerActivity >/dev/null; sleep "${2:-4}"; }
+if [ -n "$OLD" ] && [ -f "$OLD" ]; then
+  adb install "$OLD" >/dev/null && echo "installed previous release"
+  adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+  view sample.pdf; adb shell input keyevent KEYCODE_BACK; sleep 2      # leaves a v2.2 sidecar + recents entry
+fi
+adb install -r "$APK" || { echo "FAIL: new APK did not install over the previous one"; exit 1; }
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+adb logcat -c
+for f in sample.pdf notes.md latin1.txt long.log locked.pdf; do view "$f"; done
+adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "Shared text check" -n $PKG/.ViewerActivity >/dev/null; sleep 3
+adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 3
+for seed in 11 22 33 44 55; do
+  adb shell monkey -p $PKG -s $seed --throttle 40 --pct-syskeys 2 -v 2000 > monkey-$seed.txt 2>&1
+  grep -h "Events injected" monkey-$seed.txt || true
+  view sample.pdf 2                                                      # restart from a PDF for the next seed
+done
+adb shell am force-stop $PKG
+adb logcat -d > logcat.txt
+crash=$(grep -A3 "FATAL EXCEPTION" logcat.txt | grep -c "Process: $PKG")
+anr=$(grep -c "ANR in $PKG" logcat.txt)
+mon=$(grep -l "CRASH: $PKG\|NOT RESPONDING: $PKG" monkey-*.txt | wc -l)
+echo "crashes=$crash anrs=$anr monkey-reports=$mon"
+if [ "$crash" -gt 0 ] || [ "$anr" -gt 0 ] || [ "$mon" -gt 0 ]; then
+  grep -B2 -A40 "FATAL EXCEPTION" logcat.txt | grep -A40 "Process: $PKG" | head -120
+  grep -h -A30 "CRASH: $PKG" monkey-*.txt | head -80
+  exit 1
+fi
+echo "DEVICE TEST PASSED"

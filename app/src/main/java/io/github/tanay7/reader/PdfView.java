@@ -61,6 +61,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
@@ -69,7 +70,7 @@ import java.util.function.IntConsumer;
  * PDF view: vertical scroll or page-by-page, optional two-page spreads, lazy page bitmaps with sharp zoom patches,
  * annotations (pen, highlighter, shapes, text boxes, sticky notes, text-selection highlights), links, forms, search.
  */
-public class PdfView extends View {
+public final class PdfView extends View {
     interface Host { void toggleFocus(); void speak(String s); }
     static final int PAN = 0, PEN = 1, MARK = 2, ERASE = 3, NOTE = 4, TEXT = 5, LINE = 6, ARROW = 7, RECT = 8, OVAL = 9;
     static final float G = 12; // gap between pages, in PDF points
@@ -109,7 +110,7 @@ public class PdfView extends View {
     PdfRenderer pdf; ParcelFileDescriptor fd; Uri src;
     int n, tool, pen = 0xFFE53935, hl = 0xFFFFD600, hit = -1, gutter = 0xFF777777, paper = Color.WHITE, shape, selPage = -1;
     float[] pw = {}, ph = {}, px = {}, py = {}, selRects = {};
-    float docW = 1, docH = 1, slotW = 1, mh = 1, fit = 1, zoom = 1, sx, sy, want = -1, ax, ay;
+    float docW = 1, docH = 1, slotW = 1, mh = 1, fit = 1, zoom = 1, sx, sy, want = -1, ax, ay, shown;
     volatile int gen, pgen, va = -1, vb = -1;
     boolean multi, stylus, paged, spread, formsEdited, selecting, selBusy;
     Ink cur; Point selA, selB; String selText = "";
@@ -186,7 +187,7 @@ public class PdfView extends View {
         int i = pageNear(x, y); local(i, x, y);
         return loc[0] >= 0 && loc[0] <= pw[i] && loc[1] >= 0 && loc[1] <= ph[i] ? i : -1;
     }
-    float slotCenter(int p) { int per = spread ? 2 : 1; return G + (p / per) * (slotW + G) + slotW / 2; }
+    float slotCenter(int p) { return Core.slotCenter(p, spread, slotW, G); }
     void go(int p) {
         if (n == 0) return;
         p = Math.max(0, Math.min(n - 1, p));
@@ -209,7 +210,7 @@ public class PdfView extends View {
 
     // ---------- document & layout ----------
     void open(ParcelFileDescriptor f, String pass, Consumer<Exception> done) {
-        io.execute(() -> {
+        bg(() -> {
             try {
                 PdfRenderer rr = pass == null ? new PdfRenderer(f) : new PdfRenderer(f, new LoadParams.Builder().setPassword(pass).build());
                 int c = rr.getPageCount(); float[] w = new float[c], h = new float[c];
@@ -223,23 +224,8 @@ public class PdfView extends View {
         });
     }
     void layout() {
-        float mw = 1; mh = 1;
-        for (int i = 0; i < n; i++) { mw = Math.max(mw, pw[i]); mh = Math.max(mh, ph[i]); }
-        px = new float[n]; py = new float[n];
-        int per = spread ? 2 : 1;
-        slotW = per * mw + (per - 1) * G;
-        float pos = G;
-        for (int i = 0; i < n; i += per) {
-            float rh = 0; for (int j = i; j < Math.min(n, i + per); j++) rh = Math.max(rh, ph[j]);
-            float left = paged ? pos : G;
-            for (int j = i; j < Math.min(n, i + per); j++) {
-                px[j] = per == 1 ? left + (slotW - pw[j]) / 2 : j == i ? left + slotW / 2 - G / 2 - pw[j] : left + slotW / 2 + G / 2;
-                py[j] = paged ? G + (mh - ph[j]) / 2 : pos + (rh - ph[j]) / 2;
-            }
-            pos += (paged ? slotW : rh) + G;
-        }
-        docW = paged ? pos : slotW + 2 * G;
-        docH = paged ? mh + 2 * G : pos;
+        float[][] l = Core.layout(pw, ph, paged, spread, G);
+        px = l[0]; py = l[1]; docW = l[2][0]; docH = l[2][1]; slotW = l[2][2]; mh = l[2][3];
     }
     void relayout() {
         if (n == 0 || getWidth() == 0) return;
@@ -253,20 +239,18 @@ public class PdfView extends View {
         clamp(); moved();
     }
     void setMode(boolean pg, boolean spr) { if (n > 0 && want < 0) want = pos(); paged = pg; spread = spr; zoom = 1; fit = -1; relayout(); }
-    @Override protected void onSizeChanged(int w, int h, int ow, int oh) { if (n > 0 && ow > 0 && want < 0) want = pos(); relayout(); }
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) { if (n > 0 && ow > 0 && want < 0) want = shown; relayout(); }
+    /** Runs on the renderer thread; silently dropped once the view is closed. */
+    void bg(Runnable r) { try { io.execute(r); } catch (RejectedExecutionException ignored) { } }
     void close() {
-        io.execute(() -> { try { if (pdf != null) pdf.close(); if (fd != null) fd.close(); } catch (Exception ignored) { } });
+        ui.removeCallbacksAndMessages(null); // e.g. a pending patchTask must not run after the activity is gone
+        bg(() -> { try { if (pdf != null) pdf.close(); if (fd != null) fd.close(); } catch (Exception ignored) { } });
         io.shutdown();
     }
     void setColors(int[] t, boolean tinted) {
         gutter = t[0]; paper = tinted ? t[1] : Color.WHITE;
-        ColorMatrixColorFilter cf = null;
-        if (tinted) { // white -> theme paper, black -> theme ink: dark themes become a real night mode
-            float[] m = new float[20];
-            for (int c = 0; c < 3; c++) { int sh = 16 - 8 * c; float s = (t[1] >> sh) & 255, k = (t[2] >> sh) & 255; m[c * 6] = (s - k) / 255f; m[c * 5 + 4] = k; }
-            m[18] = 1; cf = new ColorMatrixColorFilter(m);
-        }
-        bp.setColorFilter(cf); invalidate();
+        // white -> theme paper, black -> theme ink: dark themes become a real night mode
+        bp.setColorFilter(tinted ? new ColorMatrixColorFilter(Core.tint(t[1], t[2])) : null); invalidate();
     }
 
     // ---------- rendering ----------
@@ -287,7 +271,7 @@ public class PdfView extends View {
     void request(int i) {
         if (!pending.add(i)) return;
         int g = gen, w = Math.round(pw[i] * fit), h = Math.round(ph[i] * fit);
-        io.execute(() -> {
+        bg(() -> {
             Bitmap b = i >= va - 2 && i <= vb + 2 && g == gen ? render(i, w, h, null) : null;
             ui.post(() -> { pending.remove(i); if (b != null && g == gen) { cache.put(i, b); trim(); invalidate(); } });
         });
@@ -312,7 +296,7 @@ public class PdfView extends View {
             float x0 = Math.max(0, l), y0 = Math.max(0, t), x1 = Math.min(W, l + pw[i] * s), y1 = Math.min(H, t + ph[i] * s);
             if (x1 - x0 >= 1 && y1 - y0 >= 1) jobs.add(new float[]{i, x0 - l, y0 - t, x1 - x0, y1 - y0});
         }
-        io.execute(() -> {
+        bg(() -> {
             ArrayList<Patch> out = new ArrayList<>();
             for (float[] j : jobs) {
                 if (g != pgen) return;
@@ -346,6 +330,7 @@ public class PdfView extends View {
             c.restore();
         }
         va = a; vb = b;
+        shown = pos(); // position as last drawn, used when the view is resized
         String label = (curPage() + 1) + " / " + n;
         float tw = tp.measureText(label) / 2 + 14 * dp;
         r.set(W / 2f - tw, H - 46 * dp, W / 2f + tw, H - 18 * dp);
@@ -458,6 +443,7 @@ public class PdfView extends View {
                 if (!q.equals(selB)) { selB = q; querySel(); }
             }
             if (act == MotionEvent.ACTION_UP) { if (selecting) endSel(); else if (fling.isFinished()) snap(0); }
+            else if (act == MotionEvent.ACTION_CANCEL && selecting) clearSel();
             return true;
         }
         if (e.getPointerCount() > 1) { multi = true; cur = null; invalidate(); }
@@ -499,7 +485,7 @@ public class PdfView extends View {
             return;
         }
         if (p < 0 || pdf == null) { if (host != null) host.toggleFocus(); return; }
-        io.execute(() -> probe(p, lx, ly));
+        bg(() -> probe(p, lx, ly));
     }
     void edit(String title, String text, Object it, Consumer<String> set) {
         Ui.prompt(getContext(), title, text, "Delete", v -> { if (v == null || v.trim().isEmpty()) remove(it); else set.accept(v); invalidate(); });
@@ -533,7 +519,7 @@ public class PdfView extends View {
         } else formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_CLICK, p, idx).setClickPoint(new Point((int) x, (int) y)).build(), p);
     }
     void formEdit(FormEditRecord rec, int p) {
-        io.execute(() -> {
+        bg(() -> {
             try (PdfRenderer.Page pg = pdf.openPage(p)) { pg.applyEdit(rec); } catch (Exception ignored) { }
             ui.post(() -> { formsEdited = true; cache.remove(p); patches = new ArrayList<>(); moved(); });
         });
@@ -551,7 +537,7 @@ public class PdfView extends View {
         if (selBusy) return;
         selBusy = true;
         int p = selPage; Point a = selA, b = selB;
-        io.execute(() -> {
+        bg(() -> {
             ArrayList<Float> rs = new ArrayList<>(); StringBuilder t = new StringBuilder();
             try (PdfRenderer.Page pg = pdf.openPage(p)) {
                 PageSelection s = pg.selectContent(new SelectionBoundary(a), new SelectionBoundary(b));
@@ -594,7 +580,7 @@ public class PdfView extends View {
 
     // ---------- search / text / OCR / contents ----------
     void find(String q, IntConsumer done) {
-        io.execute(() -> {
+        bg(() -> {
             ArrayList<float[]> res = new ArrayList<>(); ArrayList<String> txt = new ArrayList<>();
             for (int i = 0; i < n; i++) try (PdfRenderer.Page p = pdf.openPage(i)) {
                 List<PageMatchBounds> ms = p.searchText(q);
@@ -621,7 +607,8 @@ public class PdfView extends View {
         clamp(); moved();
     }
     void pageText(int p, Consumer<String> done) {
-        io.execute(() -> {
+        if (p < 0 || p >= n) { ui.post(() -> done.accept("")); return; }
+        bg(() -> {
             StringBuilder b = new StringBuilder();
             try (PdfRenderer.Page pg = pdf.openPage(p)) { for (PdfPageTextContent t : pg.getTextContents()) b.append(t.getText()).append('\n'); } catch (Exception ignored) { }
             String s = b.toString().trim();
@@ -629,7 +616,8 @@ public class PdfView extends View {
         });
     }
     void ocr(int p, Consumer<String> done) {
-        io.execute(() -> {
+        if (p < 0 || p >= n) { ui.post(() -> done.accept(null)); return; }
+        bg(() -> {
             float k = (float) Math.min(3, Math.sqrt(1.2e7 / Math.max(1, pw[p] * ph[p])));
             Bitmap b = render(p, Math.round(pw[p] * k), Math.round(ph[p] * k), null);
             String s = b == null ? null : Ocr.run(getContext(), b);
@@ -637,7 +625,7 @@ public class PdfView extends View {
         });
     }
     void contents(Consumer<ArrayList<Object[]>> done) {
-        io.execute(() -> {
+        bg(() -> {
             ArrayList<Object[]> out = new ArrayList<>();
             try (InputStream in = getContext().getContentResolver().openInputStream(src)) { out = new PdfLite(in.readAllBytes()).outline(); } catch (Throwable ignored) { }
             ArrayList<Object[]> f = out;
@@ -646,59 +634,50 @@ public class PdfView extends View {
     }
 
     // ---------- persistence / save / export ----------
-    static String pts(float[] a, int len) {
-        StringBuilder s = new StringBuilder();
-        for (int j = 0; j < len; j++) s.append(Float.isNaN(a[j]) ? "NaN" : String.valueOf(Math.round(a[j] * 10) / 10f)).append(' ');
-        return s.toString().trim();
-    }
-    static float[] parse(String s) {
-        String[] v = s.trim().split(" "); float[] f = new float[v.length]; int k = 0;
-        for (String x : v) try { f[k] = Float.parseFloat(x); k++; } catch (NumberFormatException ignored) { }
-        return Arrays.copyOf(f, k);
-    }
     JSONObject save() {
         JSONArray a = new JSONArray(), bm = new JSONArray();
         for (Object o : items) {
-            if (o instanceof Ink) { Ink k = (Ink) o; a.put(Ui.jo("k", "ink", "p", k.p, "c", k.c, "w", k.w, "m", k.m, "a", pts(k.a, k.len))); }
+            if (o instanceof Ink) { Ink k = (Ink) o; a.put(Ui.jo("k", "ink", "p", k.p, "c", k.c, "w", k.w, "m", k.m, "a", Core.pts(k.a, k.len))); }
             else if (o instanceof Note) { Note t = (Note) o; a.put(Ui.jo("k", "note", "p", t.p, "x", t.x, "y", t.y, "t", t.t)); }
             else if (o instanceof Box) { Box b = (Box) o; a.put(Ui.jo("k", "box", "p", b.p, "x", b.x, "y", b.y, "c", b.c, "s", b.s, "t", b.t)); }
-            else if (o instanceof Hl) { Hl h = (Hl) o; a.put(Ui.jo("k", "hl", "p", h.p, "c", h.c, "a", pts(h.r, h.r.length), "t", h.t)); }
+            else if (o instanceof Hl) { Hl h = (Hl) o; a.put(Ui.jo("k", "hl", "p", h.p, "c", h.c, "a", Core.pts(h.r, h.r.length), "t", h.t)); }
         }
         for (int m : marks) bm.put(m);
         return Ui.jo("items", a, "bm", bm, "pos", pos(), "zoom", zoom);
     }
     void load(JSONObject o) {
-        for (String key : new String[]{"items", "ink", "notes"}) { // "ink"/"notes": v1 sidecars
-            JSONArray l = o.optJSONArray(key);
-            for (int i = 0; l != null && i < l.length(); i++) {
-                JSONObject j = l.optJSONObject(i);
-                Object it = j == null ? null : item(j, key.equals("items") ? j.optString("k") : key.equals("ink") ? "ink" : "note");
-                if (it != null) items.add(it);
-            }
+        JSONArray l = o.optJSONArray("items");
+        for (int i = 0; l != null && i < l.length(); i++) {
+            JSONObject j = l.optJSONObject(i);
+            Object it = j == null ? null : item(j, j.optString("k"));
+            if (it != null) items.add(it);
         }
         JSONArray bm = o.optJSONArray("bm");
         for (int i = 0; bm != null && i < bm.length(); i++) marks.add(bm.optInt(i));
         want = (float) o.optDouble("pos", 0); zoom = Math.max(.5f, Math.min(8, (float) o.optDouble("zoom", 1)));
+    }
+    static int page(Object o) {
+        return o instanceof Ink ? ((Ink) o).p : o instanceof Hl ? ((Hl) o).p : o instanceof Box ? ((Box) o).p : o instanceof Note ? ((Note) o).p : -1;
     }
     static Object item(JSONObject j, String k) {
         int p = j.optInt("p"), c = j.optInt("c");
         switch (k) {
             case "ink": {
                 Ink q = new Ink(p, c, (float) j.optDouble("w", 2), j.optBoolean("m"));
-                float[] f = parse(j.optString("a"));
+                float[] f = Core.parse(j.optString("a"));
                 for (int i = 0; i + 1 < f.length; i += 2) q.add(f[i], f[i + 1]);
                 return q.len >= 2 ? q : null;
             }
             case "note": return new Note(p, (float) j.optDouble("x"), (float) j.optDouble("y"), j.optString("t"));
             case "box": return new Box(p, (float) j.optDouble("x"), (float) j.optDouble("y"), c, (float) j.optDouble("s", 14), j.optString("t"));
-            case "hl": return new Hl(p, c, parse(j.optString("a")), j.optString("t"));
+            case "hl": return new Hl(p, c, Core.parse(j.optString("a")), j.optString("t"));
             default: return null;
         }
     }
     /** PDF bytes with filled-in forms and real, editable annotations appended (original content untouched). */
     void saveBytes(BiConsumer<byte[], String> done) {
         ArrayList<Object> its = new ArrayList<>(items); boolean fe = formsEdited; int count = n;
-        io.execute(() -> {
+        bg(() -> {
             byte[] out = null; String msg = null;
             try {
                 byte[] base;
@@ -714,6 +693,7 @@ public class PdfView extends View {
                     if (L.encrypted() || L.pages.size() != count) msg = "Saved, but annotations could not be embedded in this PDF. Use Export flattened PDF instead.";
                     else {
                         for (Object o : its) {
+                            if (page(o) >= count) continue;
                             if (o instanceof Ink) { Ink k = (Ink) o; L.ink(k.p, k.c, k.m, k.w, k.a, k.len); }
                             else if (o instanceof Hl) { Hl h = (Hl) o; L.highlight(h.p, h.c, h.r, h.t); }
                             else if (o instanceof Note) { Note t = (Note) o; L.note(t.p, t.x, t.y, t.t); }
@@ -732,7 +712,7 @@ public class PdfView extends View {
     /** Writes a flattened copy: each page rasterised at ~144 dpi with all annotations drawn as vectors on top. */
     void export(OutputStream os, Consumer<String> done) {
         ArrayList<Object> its = new ArrayList<>(items);
-        io.execute(() -> {
+        bg(() -> {
             String err = null; PdfDocument d = new PdfDocument();
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
