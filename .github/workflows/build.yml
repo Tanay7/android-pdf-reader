@@ -46,6 +46,7 @@ jobs:
   device-test:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 45 # a hung emulator must not hold a runner for hours
     strategy:
       fail-fast: false
       matrix:
