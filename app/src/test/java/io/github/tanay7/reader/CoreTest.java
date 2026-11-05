@@ -122,6 +122,26 @@ public class CoreTest {
         assertEquals(23, Core.scan(s, "alpha", s.length() - 5, -1));
     }
 
+    /** Chunks cover the text exactly once, in order, end after a newline when possible and never exceed max. */
+    @Test public void chunksPartitionTextAtLineBreaks() {
+        assertArrayEquals(new int[]{0}, Core.chunks("", 40, 80));
+        Random r = new Random(5);
+        for (int it = 0; it < 300; it++) {
+            StringBuilder b = new StringBuilder();
+            for (int n = r.nextInt(400); n > 0; n--) b.append(r.nextInt(12) == 0 ? '\n' : (char) ('a' + r.nextInt(26)));
+            if (r.nextBoolean()) for (int n = r.nextInt(300); n > 0; n--) b.append('x');   // a very long line
+            String s = b.toString();
+            int[] c = Core.chunks(s, 40, 80);
+            assertEquals(0, c[0]);
+            for (int k = 0; k < c.length; k++) {
+                int end = k + 1 < c.length ? c[k + 1] : s.length();
+                assertTrue(end > c[k] || s.isEmpty());
+                assertTrue("chunk too long", end - c[k] <= 80);
+                if (end < s.length() && end - c[k] < 80) assertEquals('\n', s.charAt(end - 1)); // cut at a line break
+            }
+        }
+    }
+
     @Test public void pointsRoundTripWithPenUp() {
         float[] a = {1.04f, 2.96f, Float.NaN, Float.NaN, -3.5f, 100f};
         String t = Core.pts(a, a.length);

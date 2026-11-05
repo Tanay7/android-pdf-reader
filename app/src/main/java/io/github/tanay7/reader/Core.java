@@ -72,6 +72,21 @@ final class Core {
         return -1;
     }
 
+    /**
+     * Start offsets of display chunks for the large-file view: each chunk ends after a newline once it reaches
+     * {@code target} chars, or is cut at {@code max} chars when a line is longer than that.
+     */
+    static int[] chunks(String s, int target, int max) {
+        int[] out = new int[16]; int n = 0;
+        for (int i = 0; i < s.length(); ) {
+            if (n == out.length) out = Arrays.copyOf(out, n * 2);
+            out[n++] = i;
+            int e = Math.min(s.length(), i + target), nl = s.indexOf('\n', e);
+            i = nl >= 0 && nl - i < max ? nl + 1 : Math.min(s.length(), i + max);
+        }
+        return n == 0 ? new int[]{0} : Arrays.copyOf(out, n);
+    }
+
     /** Space-separated coordinates rounded to 0.1, "NaN" marking pen-up. */
     static String pts(float[] a, int len) {
         StringBuilder s = new StringBuilder();

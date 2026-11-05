@@ -27,6 +27,7 @@ import android.text.InputType;
 import android.text.Layout;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
+import android.text.Spannable;
 import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -56,6 +57,8 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
+import android.widget.BaseAdapter;
+import android.widget.ListView;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -86,7 +89,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     static final int UNDO = 1, REDO = 2, FIND = 3, NEXT = 4, PREV = 5, RESULTS = 6, GOTO = 7, TOC = 8, BMARK = 9, BMARKS = 10, SPEAK = 11,
             OCR = 12, COPY = 13, PAGED = 14, SPREAD = 15, TINT = 16, FOCUS = 17, AWAKE = 18, COLOR = 19, NOTES = 20, SHARE = 21, SAVE = 22,
             FLAT = 23, PRINT = 24, THEME = 25, BIGGER = 26, SMALLER = 27, EDIT = 28, SAVEAS = 29, WRAP = 30, LINES = 31, MD = 32, FONT = 33,
-            ENC = 34, ABOUT = 35, VIEW = 98, TOOL = 99, RQ_SAVE = 7, RQ_FLAT = 8, RQ_SAVEAS = 9, MAXB = 4_000_000;
+            ENC = 34, ABOUT = 35, VIEW = 98, TOOL = 99, RQ_SAVE = 7, RQ_FLAT = 8, RQ_SAVEAS = 9, MAXB = 4_000_000, LARGE = 250_000;
     static final String[] TOOLS = {"Pan / select text", "Pen", "Highlighter", "Eraser", "Sticky note", "Text box", "Line", "Arrow", "Rectangle", "Oval"},
             SYM = {"✋", "✎", "🖍", "⌫", "📝", "T", "╱", "➚", "▭", "◯"},
             CNAMES = {"Yellow", "Green", "Blue", "Pink", "Orange", "Red", "Ink blue", "Black"}, FNAMES = {"Sans", "Serif", "Mono"},
@@ -130,6 +133,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1;
     boolean focus, speaking, ttsOk, editing, dirty, truncated, bom, inRecents, writable;
     PdfView pv; TextPane tv; ScrollView sv; TextToSpeech tts; ArrayList<Object[]> toc;
+    String big; int[] cs = {}; ListView lv; JSONArray keepMarks; int bigHit = -1; // large-file view
     final TreeSet<Integer> tbm = new TreeSet<>();
     final ArrayList<Object> md = new ArrayList<>();
     final OnBackInvokedCallback exitFocus = () -> setFocusMode(false);
@@ -268,7 +272,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (!ttsReady(this::readAloud)) return;
         speaking = true; invalidateOptionsMenu();
         if (pv != null) { speakPage(pv.curPage()); return; }
-        String s = tv.getText().toString(); int off = Math.min(topOffset(), s.length());
+        String s = all(); int off = Math.min(topOffset(), s.length());
         ttsPage = -1; queue(s.substring(off, Math.min(s.length(), off + 300_000)));
         tts.playSilentUtterance(1, TextToSpeech.QUEUE_ADD, "done");
     }
@@ -352,7 +356,10 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (isDestroyed()) return;
                 if (s == null) { fail(new IOException("unreadable file")); return; }
                 charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
-                tv.setText(s); tv.index(); dirty = false; md.clear(); tbm.clear();
+                tbm.clear();
+                if (s.length() > LARGE) { showBig(s, o); return; }
+                if (big != null) { big = null; lv = null; Ui.content(this, sv); } // back from the large-file view (encoding change)
+                tv.setText(s); tv.index(); dirty = false; md.clear();
                 if (o != null) restoreText(o);
                 applyMd();
                 if (truncated) Ui.toast(this, "Large file: showing the first 4 MB (read-only)");
@@ -360,6 +367,44 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             });
         }).start();
     }
+    /**
+     * Files over LARGE characters open in a virtualised, read-only list of ~4 KB chunks: one text view holding
+     * everything measured every line on the main thread (an ANR the monkey test found with long.log).
+     */
+    void showBig(String s, JSONObject o) {
+        big = s; bigHit = -1;
+        cs = Core.chunks(s, 4000, 8000);
+        lv = new ListView(this); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
+        lv.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return cs.length; }
+            @Override public Object getItem(int i) { return null; }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View v, ViewGroup g) {
+                TextView t = v != null ? (TextView) v : new TextView(ViewerActivity.this);
+                if (v == null) { t.setTextIsSelectable(true); t.setLineSpacing(0, 1.3f); t.setTextColor(th[2]); t.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); }
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(ViewerActivity.this).getFloat("ts", 17));
+                t.setTypeface(FONTS[Ui.prefs(ViewerActivity.this).getInt("font", 0) % 3]);
+                int pad = Ui.dp(ViewerActivity.this, 18), p = Math.max(pad, (g.getWidth() - Ui.dp(ViewerActivity.this, 760)) / 2);
+                t.setPadding(p, i == 0 ? pad : 0, p, i == cs.length - 1 ? pad * 3 : 0);
+                int a = cs[i], b = i + 1 < cs.length ? cs[i + 1] : big.length();
+                if (b > a && big.charAt(b - 1) == '\n') b--;
+                t.setText(big.substring(a, b), TextView.BufferType.SPANNABLE);
+                return t;
+            }
+        });
+        Ui.content(this, lv);
+        if (o != null) {
+            keepMarks = o.optJSONArray("marks"); // kept as they are; highlights are not shown in this view
+            JSONArray bm = o.optJSONArray("bm");
+            for (int i = 0; bm != null && i < bm.length(); i++) tbm.add(bm.optInt(i));
+            lv.setSelection(chunkOf(o.optInt("pos")));
+        }
+        Ui.toast(this, truncated ? "Very large file: showing the first 4 MB, read-only" : "Large file: fast read-only view (highlights and editing work for files under 250 KB)");
+        invalidateOptionsMenu();
+    }
+    int chunkOf(int off) { int k = Arrays.binarySearch(cs, off); return Math.max(0, k >= 0 ? k : -k - 2); }
+    String all() { return big != null ? big : tv.getText().toString(); }
+    void refreshBig() { if (lv != null) ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged(); }
     void restoreText(JSONObject o) {
         Editable t = tv.getText(); int len = t.length();
         JSONArray a = o.optJSONArray("marks"), bm = o.optJSONArray("bm");
@@ -380,12 +425,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         });
     }
     JSONObject textState() {
-        JSONArray a = new JSONArray(), b = new JSONArray(); Editable t = tv.getText();
-        for (Mark m : marks()) a.put(Ui.jo("s", t.getSpanStart(m), "e", t.getSpanEnd(m), "c", m.c, "t", m.note));
+        JSONArray a = big != null && keepMarks != null ? keepMarks : new JSONArray(), b = new JSONArray(); Editable t = tv.getText();
+        if (big == null) for (Mark m : marks()) a.put(Ui.jo("s", t.getSpanStart(m), "e", t.getSpanEnd(m), "c", m.c, "t", m.note));
         for (int x : tbm) b.put(x);
         return Ui.jo("marks", a, "bm", b, "pos", topOffset(), "cs", charset);
     }
     int topOffset() {
+        if (big != null) return cs[Math.max(0, Math.min(cs.length - 1, lv.getFirstVisiblePosition()))];
         Layout l = tv.getLayout();
         return l == null ? 0 : l.getLineStart(l.getLineForVertical(Math.max(0, sv.getScrollY() - tv.getTotalPaddingTop())));
     }
@@ -396,8 +442,20 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void mark(int s, int e, String note) { if (e > s) { tv.getText().setSpan(new Mark(Ui.prefs(this).getInt("hl", COLORS[0]), note), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); dirty |= editing; } }
     void unmark(int s, int e) { Editable t = tv.getText(); for (Mark m : t.getSpans(s, Math.max(e, s + 1), Mark.class)) t.removeSpan(m); }
-    String snip(int s, int e) { String t = tv.getText().toString(); s = Math.min(s, t.length()); return t.substring(s, Math.min(Math.min(Math.max(e, s), t.length()), s + 80)).replace('\n', ' '); }
+    String snip(int s, int e) { String t = all(); s = Math.min(s, t.length()); return t.substring(s, Math.min(Math.min(Math.max(e, s), t.length()), s + 80)).replace('\n', ' '); }
     void jump(int s, int e) {
+        if (big != null) { // scroll to the chunk, then select inside its row once it is laid out
+            int k = chunkOf(s), ss = s, ee = Math.max(e, s);
+            lv.setSelectionFromTop(k, Ui.dp(this, 48));
+            lv.post(() -> {
+                View c = lv.getChildAt(k - lv.getFirstVisiblePosition());
+                if (!(c instanceof TextView)) return;
+                TextView t = (TextView) c;
+                int a = Math.max(0, Math.min(ss - cs[k], t.length())), b = Math.max(a, Math.min(ee - cs[k], t.length()));
+                t.requestFocus(); Selection.setSelection((Spannable) t.getText(), a, b);
+            });
+            return;
+        }
         int len = tv.length(); s = Math.min(s, len); e = Math.min(e, len);
         tv.requestFocus(); Selection.setSelection(tv.getText(), s, e);
         Layout l = tv.getLayout();
@@ -443,7 +501,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         invalidateOptionsMenu();
     }
     void saveText(Uri dest) {
-        String s = tv.getText().toString(), cs = charset == null ? "UTF-8" : charset; boolean b = bom;
+        String s = all(), cs = charset == null ? "UTF-8" : charset; boolean b = bom;
         new Thread(() -> {
             String err = null;
             try (OutputStream o = getContentResolver().openOutputStream(dest, "wt")) {
@@ -455,6 +513,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }).start();
     }
     void toggleTextBookmark() {
+        if (big != null) { int off = topOffset(); boolean had = tbm.remove(off); if (!had) tbm.add(off); Ui.toast(this, had ? "Bookmark removed" : "Bookmarked"); return; }
         Layout l = tv.getLayout();
         if (l == null) return;
         int off = topOffset(), line = l.getLineForOffset(off); Integer found = null;
@@ -480,22 +539,23 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     // ---------- shared: find, lists, print ----------
     void find(String q) {
         if (q == null || q.trim().isEmpty()) return;
-        query = q.trim();
+        query = q.trim(); bigHit = -1;
         if (pv != null) pv.find(query, k -> Ui.toast(this, k == 0 ? "No matches" : k + " matches"));
         else next(1);
     }
     void next(int d) {
         if (query == null) { act(FIND); return; }
         if (pv != null) { pv.nextHit(d); return; }
-        String s = tv.getText().toString(); int L = query.length();
-        int i = Core.scan(s, query, d > 0 ? Math.max(0, tv.getSelectionEnd()) : tv.getSelectionStart() - 1, d);
+        String s = all(); int L = query.length();
+        int from = big != null ? (bigHit < 0 ? topOffset() : bigHit + d) : d > 0 ? Math.max(0, tv.getSelectionEnd()) : tv.getSelectionStart() - 1;
+        int i = Core.scan(s, query, from, d);
         if (i < 0) i = Core.scan(s, query, d > 0 ? 0 : s.length() - L, d);
-        if (i < 0) Ui.toast(this, "Not found"); else jump(i, i + L);
+        if (i < 0) Ui.toast(this, "Not found"); else { bigHit = i; jump(i, i + L); }
     }
     void results() {
         if (query == null) { act(FIND); return; }
         if (pv != null) { list("Results for “" + query + "”", new ArrayList<>(pv.hitText), pv::showHit); return; }
-        String s = tv.getText().toString(); ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
+        String s = all(); ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
         for (int i = Core.scan(s, query, 0, 1); i >= 0 && items.size() < 500; i = Core.scan(s, query, i + 1, 1)) {
             int ls = s.lastIndexOf('\n', i) + 1, le = s.indexOf('\n', i);
             if (le < 0) le = s.length();
@@ -531,7 +591,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }).show();
     }
     void print() {
-        CharSequence snap = tv != null ? new SpannableStringBuilder(tv.getText()) : null;
+        CharSequence snap = big != null ? big : tv != null ? new SpannableStringBuilder(tv.getText()) : null;
         Typeface tf = tv != null ? tv.getTypeface() : null;
         getSystemService(PrintManager.class).print(name, new PrintDocumentAdapter() {
             @Override public void onLayout(PrintAttributes o, PrintAttributes nw, CancellationSignal c, LayoutResultCallback cb, Bundle x) {
@@ -569,7 +629,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pdf || editing) { item(m, UNDO, "↶", true); item(m, REDO, "↷", true); }
         item(m, FIND, "🔍", true); item(m, NEXT, "Next match", false); item(m, PREV, "Previous match", false); item(m, RESULTS, "Search results…", false);
         if (pdf) { item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false); }
-        else { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); }
+        else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); }
+        else item(m, SAVEAS, "Save as…", false);
         check(m, BMARK, pdf ? "Bookmark this page" : "Bookmark this spot", pdf && pv.n > 0 && pv.marks.contains(pv.curPage()));
         item(m, BMARKS, "Bookmarks…", false);
         item(m, SPEAK, speaking ? "Stop reading aloud" : "Read aloud", false);
@@ -577,7 +638,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         SubMenu v = m.addSubMenu(0, VIEW, 0, "View");
         if (pdf) { check(v, PAGED, "Page by page", pref("paged", false)); check(v, SPREAD, "Two-page spread", pref("spread", false)); check(v, TINT, "Tint pages with theme", pref("tint", true)); }
         else {
-            check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true));
+            if (big == null) { check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true)); }
             item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); item(v, ENC, "Encoding: " + (charset == null ? "auto" : charset) + "…", false);
         }
         item(v, FOCUS, "Focus mode", false); check(v, AWAKE, "Keep screen on", pref("awake", true));
@@ -636,7 +697,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case ABOUT: Ui.about(this); break;
             case BIGGER: case SMALLER: {
                 float z = Math.max(10, Math.min(40, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)));
-                Ui.prefs(this).edit().putFloat("ts", z).apply(); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z); fitText();
+                Ui.prefs(this).edit().putFloat("ts", z).apply(); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z); fitText(); refreshBig();
             } break;
             case EDIT: setEditing(!editing); break;
             case WRAP: case LINES: case MD: {
@@ -645,7 +706,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (id == MD) applyMd();
                 fitText(); tv.invalidate();
             } break;
-            case FONT: { int f = (Ui.prefs(this).getInt("font", 0) + 1) % 3; Ui.prefs(this).edit().putInt("font", f).apply(); tv.setTypeface(FONTS[f]); invalidateOptionsMenu(); } break;
+            case FONT: { int f = (Ui.prefs(this).getInt("font", 0) + 1) % 3; Ui.prefs(this).edit().putInt("font", f).apply(); tv.setTypeface(FONTS[f]); refreshBig(); invalidateOptionsMenu(); } break;
             case ENC: new AlertDialog.Builder(this).setTitle("Text encoding").setItems(ENCS, (d, i) -> loadText(ENCS[i], textState())).show(); break;
         }
     }
@@ -696,9 +757,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         super.onPause();
         JSONObject o = null; String prog = null;
         if (pv != null && pv.n > 0) { o = pv.save(); prog = "p. " + (pv.curPage() + 1) + "/" + pv.n; }
-        else if (tv != null && tv.getLayout() != null) {
+        else if (tv != null && (big != null || tv.getLayout() != null)) {
             o = textState();
-            prog = Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight())) + "%";
+            prog = (big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
             if (editing && dirty && writable && !truncated && uri != null) saveText(uri);
         }
         if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }

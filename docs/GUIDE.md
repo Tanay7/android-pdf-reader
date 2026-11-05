@@ -113,7 +113,9 @@ Form entries are held in memory, so save them with **Save copy with annotations�
 ---
 
 ## Text files
-Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code and more. Files up to 4 MB open fully; bigger files show the first 4 MB, read-only.
+Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code and more.
+
+**Large files:** files over 250 KB (such as long logs) open in a fast **read-only view** that stays smooth at any size. Find, search results, bookmarks, read aloud, print, font and size, and encoding all work there. Highlights, notes and editing are available for files under 250 KB. Files over 4 MB show their first 4 MB.
 
 - **A− / A+**: text size. **View ▸ Font** cycles Sans, Serif, Mono.
 - **Highlights & notes:** select text (long-press, drag the handles). The selection menu adds **Highlight**, **Note** (an underlined highlight with your note), **Unmark** (removes highlights in the selection) and **Read aloud**.
