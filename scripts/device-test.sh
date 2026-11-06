@@ -15,29 +15,30 @@ for k in window_animation_scale transition_animation_scale animator_duration_sca
   for t in 1 2 3; do adb shell settings put global $k 0 >/dev/null 2>&1 && break; sleep 3; done
 done
 echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
-# shared storage can lag behind sys.boot_completed: wait for it. On the Android 17 image adb shell could not use
-# /sdcard at all, so as a fallback push as root into the directory that backs it (google_apis images allow adb root).
-storage_ok() { adb shell "touch $1/.probe && rm $1/.probe" >/dev/null 2>&1; }
-for i in $(seq 1 60); do storage_ok $DL && break; sleep 2; done
-ROOTPUSH=0
-if ! storage_ok $DL; then
-  echo "note: adb shell cannot write $DL ($(adb shell id | tr -d '\r')); pushing as root to /data/media/0/Download"
-  adb root >/dev/null; sleep 3; timeout 60 adb wait-for-device; ROOTPUSH=1
-fi
-echo "fixtures go to $DL"
-DEST=$DL; [ $ROOTPUSH = 1 ] && DEST=/data/media/0/Download
-for f in testdata/*; do                                       # one file at a time, with retries
-  for t in 1 2 3; do adb push "$f" "$DEST/" >/dev/null 2>&1 && break; echo "retry push $f"; sleep 2; done
-done
-[ $ROOTPUSH = 1 ] && adb shell "chown media_rw:media_rw $DEST/*; chmod 0664 $DEST/*"
-adb shell ls $DEST | tr -d '\r' | tr '\n' ' '; echo
-for f in testdata/*; do adb shell ls "$DEST/$(basename "$f")" >/dev/null 2>&1 || { echo "FAIL: $f is missing on the device"; exit 1; }; done
 view() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -n $PKG/.ViewerActivity >/dev/null; sleep "${2:-4}"; }
-if [ -n "$OLD" ] && [ -f "$OLD" ]; then
-  adb install "$OLD" >/dev/null && echo "installed previous release"
-  adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
-  view sample.pdf; adb shell input keyevent KEYCODE_BACK; sleep 2      # leaves a v2.2 sidecar + recents entry
+# install the previous release first (upgrade test); its data folder also serves the private-folder fallback below
+OLDOK=0
+if [ -n "$OLD" ] && [ -f "$OLD" ]; then adb install "$OLD" >/dev/null && OLDOK=1 && echo "installed previous release"; else adb install "$APK" >/dev/null; fi
+adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+# shared storage can lag behind boot: wait for it. The Android 17 image never offered it to adb (not even as root:
+# /data/media/0 did not exist), so then copy the fixtures as root into the app's own private files folder.
+storage_ok() { adb shell "touch $1/.probe && rm $1/.probe" >/dev/null 2>&1; }
+for i in $(seq 1 40); do storage_ok $DL && break; sleep 3; done
+if storage_ok $DL; then
+  for f in testdata/*; do                                     # one file at a time, with retries
+    for t in 1 2 3; do adb push "$f" "$DL/" >/dev/null 2>&1 && break; echo "retry push $f"; sleep 2; done
+  done
+else
+  echo "note: shared storage unusable for adb; using the app's private files folder"
+  adb root >/dev/null 2>&1; sleep 3; timeout 60 adb wait-for-device
+  DL=/data/data/$PKG/files
+  adb shell mkdir -p /data/local/tmp/fx $DL
+  adb push testdata/. /data/local/tmp/fx/ >/dev/null
+  adb shell "cp /data/local/tmp/fx/* $DL/ && chown -R \$(stat -c %u:%g /data/data/$PKG) $DL && restorecon -R $DL"
 fi
+echo "fixtures in $DL: $(adb shell ls $DL | tr -d '\r' | tr '\n' ' ')"
+for f in testdata/*; do adb shell ls "$DL/$(basename "$f")" >/dev/null 2>&1 || { echo "FAIL: $f is missing on the device"; exit 1; }; done
+if [ $OLDOK = 1 ]; then view sample.pdf; adb shell input keyevent KEYCODE_BACK; sleep 2; fi   # leaves v2.2 data behind
 adb install -r "$APK" || { echo "FAIL: new APK did not install over the previous one"; exit 1; }
 adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
 adb logcat -c
