@@ -8,7 +8,7 @@ android {
         minSdk = 36      // Android 16
         targetSdk = 37   // Android 17
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "3").toInt() + 2 // grows every CI build, so updates install in place
-        versionName = "2.2"
+        versionName = "2.3"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") } // OCR engine: ARM phones/tablets plus Intel/AMD ChromeOS and emulators
     }
     // One stable key for every build (CI included), so new APKs update over old ones and keep your data.
