@@ -32,6 +32,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.view.ActionMode;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
@@ -53,6 +54,7 @@ import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -118,6 +120,9 @@ public final class PdfView extends View {
     boolean formsDirty, lossy; // unsaved form entries; the last saveBytes() could not keep every annotation
     final ArrayList<FormEditRecord> edits = new ArrayList<>(); // replayed if the activity is recreated
     ActionMode selMode;
+    boolean barDrag, exclOn; float barGrab; long barAt; // scroll thumb at the right edge: shown while scrolling, draggable
+    final Rect excl = new Rect();
+    final Runnable barHide = this::invalidate;
     static final Charset WIN = Charset.forName("windows-1252");
     static final float BIG = 1.6e7f; // pixels (64 MB): the largest page image kept; Android refuses to draw bitmaps over 100 MB
     /** Highlight + text annotations, plus stamp (8) and free-text (16) annotations where the OS has those flags. */
@@ -177,7 +182,34 @@ public final class PdfView extends View {
     float maxY() { return Math.max(0, docH * S() - getHeight()); }
     void clamp() { sx = Math.max(0, Math.min(sx, maxX())); sy = Math.max(0, Math.min(sy, maxY())); }
     void scrollBy2(float dx, float dy) { sx += dx; sy += dy; clamp(); moved(); }
-    void moved() { invalidate(); ui.removeCallbacks(patchTask); ui.postDelayed(patchTask, 180); if (selMode != null) selMode.invalidateContentRect(); }
+    void moved() { invalidate(); ui.removeCallbacks(patchTask); ui.postDelayed(patchTask, 180); if (selMode != null) selMode.invalidateContentRect();
+        barAt = SystemClock.uptimeMillis(); ui.removeCallbacks(barHide); ui.postDelayed(barHide, 2600);
+    }
+    /** Scroll thumb: {top, length, scroll range, 1 when it flips pages sideways (page-by-page mode)}; null if nothing scrolls. */
+    float[] bar() {
+        boolean side = paged && zoom <= 1.05f;
+        float range = side ? maxX() : maxY(), H = getHeight();
+        if (n == 0 || range <= 0 || H <= 0) return null;
+        float[] t = Core.thumb(H, side ? getWidth() : H, range, side ? sx : sy, 48 * dp);
+        return new float[]{t[0], t[1], range, side ? 1 : 0};
+    }
+    boolean barVisible() { return barDrag || SystemClock.uptimeMillis() - barAt < 2500; }
+    /** Dragging the scroll thumb; returns true while the thumb owns the gesture. */
+    boolean barTouch(MotionEvent e) {
+        int act = e.getActionMasked(); float y = e.getY(); float[] b = bar();
+        if (act == MotionEvent.ACTION_DOWN) {
+            barDrag = b != null && barVisible() && e.getX() >= getWidth() - 28 * dp && y >= b[0] - 8 * dp && y <= b[0] + b[1] + 8 * dp;
+            if (barDrag) { fling.forceFinished(true); barGrab = y - b[0]; invalidate(); }
+            return barDrag;
+        }
+        if (!barDrag) return false;
+        if (act == MotionEvent.ACTION_MOVE && b != null) {
+            float p = Core.thumbPos(getHeight(), b[1], b[2], y - barGrab);
+            if (b[3] > 0) sx = p; else sy = p;
+            clamp(); moved();
+        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) { barDrag = false; snap(0); moved(); }
+        return true;
+    }
     void zoomBy(float f) { zoomTo(zoom * f, getWidth() / 2f, getHeight() / 2f); }
     void zoomTo(float z, float fx, float fy) {
         z = Math.max(.5f, Math.min(8, z));
@@ -363,6 +395,13 @@ public final class PdfView extends View {
         r.set(W / 2f - tw, H - 46 * dp, W / 2f + tw, H - 18 * dp);
         fill.setColor(0x99000000); c.drawRoundRect(r, 14 * dp, 14 * dp, fill);
         c.drawText(label, W / 2f, H - 27 * dp, tp);
+        float[] sb = barVisible() ? bar() : null;
+        if (sb != null) {
+            fill.setColor(barDrag ? 0xE6808080 : 0x99808080);
+            r.set(W - 9 * dp, sb[0] + 2 * dp, W - 3 * dp, sb[0] + sb[1] - 2 * dp); c.drawRoundRect(r, 3 * dp, 3 * dp, fill);
+            int top = (int) sb[0], bot = (int) (sb[0] + sb[1]); // keep the system's edge "back" swipe off the thumb
+            if (!exclOn || excl.top != top || excl.bottom != bot) { excl.set(W - (int) (28 * dp), top, W, bot); setSystemGestureExclusionRects(Collections.singletonList(excl)); exclOn = true; }
+        } else if (exclOn) { setSystemGestureExclusionRects(Collections.emptyList()); exclOn = false; }
     }
     void drawAnn(Canvas c, int i, float s) {
         float u = dp / s;
@@ -471,6 +510,7 @@ public final class PdfView extends View {
         int t = tt == MotionEvent.TOOL_TYPE_ERASER ? ERASE : tool;
         // once a stylus is seen, fingers pan and the pen draws (palm-friendly)
         boolean draw = (t == PEN || t == MARK || t == ERASE || t >= LINE) && !(stylus && tt == MotionEvent.TOOL_TYPE_FINGER);
+        if ((!draw || barDrag) && barTouch(e)) return true; // the thumb is only grabbed when a finger would otherwise pan
         if (!draw) {
             gd.onTouchEvent(e);
             if (selecting && act == MotionEvent.ACTION_MOVE) {

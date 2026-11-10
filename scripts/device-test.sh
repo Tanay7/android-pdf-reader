@@ -65,6 +65,9 @@ adb shell input keycombination CTRL_LEFT F; sleep 2; adb shell input text needle
 tap_text "More options"; tap_text Contents; shot contents 1
 tap_text "Rotated page"; shot rotated-page 3
 view annotated-page.pdf 5; shot saved-as-page-content 0
+if [ -n "${Y1:-}" ]; then  # scroll a little so the thumb appears, then drag it from the top to the bottom of the right edge
+  adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+60)) $((X1-8)) $((Y1-10)) 700"; shot scrollbar-drag 0
+fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 view locked.pdf 4; shot password 0

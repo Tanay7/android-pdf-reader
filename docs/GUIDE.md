@@ -41,6 +41,7 @@ The app opens straight into a **built-in file browser**.
 |---|---|
 | Drag / fling | Scroll (in page-by-page mode, swipe to turn pages) |
 | Pinch | Zoom 0.5×–8× (pages re-render sharp after you stop) |
+| Drag the bar on the right edge | Move quickly through the document. The bar appears whenever you scroll and hides after a moment; in page-by-page mode it flips through the pages. |
 | Double-tap | Toggle 2.5× zoom at that spot |
 | Tap a link | Internal links jump to their page. Web links ask *Open in browser? / Copy*. |
 | Tap a form field | Fill it in (see [Forms](#filling-in-pdf-forms)) |

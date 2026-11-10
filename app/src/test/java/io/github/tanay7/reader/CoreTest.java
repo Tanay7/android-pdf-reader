@@ -142,6 +142,22 @@ public class CoreTest {
         }
     }
 
+    @Test public void scrollThumbGeometryAndDragRoundTrip() {
+        assertArrayEquals(new float[]{0, 100}, Core.thumb(400, 400, 1200, 0, 48), E);       // a quarter of the document is visible
+        assertArrayEquals(new float[]{300, 100}, Core.thumb(400, 400, 1200, 1200, 48), E);  // at the end the thumb touches the bottom
+        assertArrayEquals(new float[]{176, 48}, Core.thumb(400, 400, 99600, 49800, 48), E); // huge document: minimum length, halfway
+        assertEquals(400f, Core.thumb(400, 400, 1, 0, 600)[1], E);                           // never longer than the track
+        Random r = new Random(9);
+        for (int i = 0; i < 200; i++) {
+            float track = 200 + r.nextInt(2000), range = 1 + r.nextInt(100000), pos = r.nextFloat() * range;
+            float[] t = Core.thumb(track, track, range, pos, 48);
+            assertTrue(t[0] >= -E && t[0] + t[1] <= track + E);
+            assertEquals(pos, Core.thumbPos(track, t[1], range, t[0]), range * 1e-3f + E); // dragging to where it is drawn changes nothing
+        }
+        assertEquals(0f, Core.thumbPos(400, 100, 1200, -50), E);   // dragged above the track
+        assertEquals(1200f, Core.thumbPos(400, 100, 1200, 900), E); // dragged below it
+    }
+
     @Test public void segmentDistance() {
         assertEquals(1f, Core.segDist(0, 1, -1, 0, 1, 0), E);     // above the middle of the segment
         assertEquals(2f, Core.segDist(3, 0, -1, 0, 1, 0), E);     // beyond the end: distance to the end point

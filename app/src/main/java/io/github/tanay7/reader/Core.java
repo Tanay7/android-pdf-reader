@@ -87,6 +87,17 @@ final class Core {
         return n == 0 ? new int[]{0} : Arrays.copyOf(out, n);
     }
 
+    /** Scroll thumb on a track of length {@code track}: {top, length}, from the visible length, scroll range and position. */
+    static float[] thumb(float track, float view, float range, float pos, float min) {
+        float h = Math.min(track, Math.max(min, track * view / (view + range)));
+        return new float[]{(track - h) * Math.max(0, Math.min(1, pos / range)), h};
+    }
+
+    /** Inverse of {@link #thumb}: the scroll position when a thumb of length h has been dragged so its top is at {@code top}. */
+    static float thumbPos(float track, float h, float range, float top) {
+        return track <= h ? 0 : Math.max(0, Math.min(1, top / (track - h))) * range;
+    }
+
     /** Distance from the point (px,py) to the segment (ax,ay)-(bx,by). */
     static float segDist(float px, float py, float ax, float ay, float bx, float by) {
         float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
