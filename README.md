@@ -13,7 +13,7 @@ It works **fully offline**. The manifest removes the internet permission, so And
 ## Features at a glance
 - **Built-in file browser** (Downloads, Documents, internal storage, SD cards), recent files with reading progress, Share and Open-with support, and a "Continue reading" launcher shortcut
 - **PDF reading:** scroll or page-by-page, two-page spreads, sharp zoom, table of contents, links, bookmarks, search with a results list, focus mode, theme tinting (night mode), read aloud and OCR
-- **PDF annotating:** pen, highlighter, shapes, text boxes, sticky notes, text-selection highlights, eraser, undo/redo, form filling. Save a copy with real, editable annotations, export a flattened copy, or print.
+- **PDF annotating:** pen, highlighter, shapes, text boxes, sticky notes, text-selection highlights, eraser, undo/redo, form filling. Save a copy with your annotations (drawn into the pages so every app shows them, or as editable annotations), export a flattened copy, or print.
 - **Text files:** highlights and notes, editing with save, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print
 - 45 themes, any screen size, and keyboard and mouse support
 
@@ -26,9 +26,9 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 ## Tests
 | What | How |
 |---|---|
-| JVM unit tests: the PDF engine (parsing, outline, every page rotation, incremental writer, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search) | `./gradlew testDebugUnitTest` |
-| Cross-engine check: MuPDF and poppler must open PDFs annotated by the app's engine without repairs and draw each annotation where the app placed it | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
-| On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, then 10,000 random GUI events (monkey); fails on any crash or ANR. An Android 17 emulator job also runs, but it is experimental: GitHub's Android 17 image has not yet booted and run the test reliably | `scripts/device-test.sh` (CI) |
+| JVM unit tests (19): the PDF engine (parsing, outline, every page rotation, both save modes, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search) | `./gradlew testDebugUnitTest` |
+| Cross-engine check: MuPDF and poppler must open PDFs written by the app's engine in both save modes without repairs and draw each annotation where the app placed it | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
+| On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, scripted screenshots of the main screens, then 10,000 random GUI events (monkey); fails on any crash or ANR. Contact sheets of the screenshots from the last tagged run are in `docs/screenshots/`. An Android 17 emulator job also runs, but it is experimental: GitHub's Android 17 image has not yet booted and run the test reliably | `scripts/device-test.sh` (CI) |
 | Static analysis: Android lint | `./gradlew lintDebug` |
 
 ## Code

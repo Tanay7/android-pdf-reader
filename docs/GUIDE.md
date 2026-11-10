@@ -101,14 +101,17 @@ Fillable fields are tinted light blue. With the Pan tool:
 - **Checkboxes, radio buttons, buttons:** tap to toggle.
 - **Dropdowns and lists:** tap and pick an option.
 
-Form entries are held in memory, so save them with **Save copy with annotations…** before closing the document.
+Form entries stay with the open document and survive screen rotation and theme changes. Save them with **Save copy with annotations…**; the app asks before you leave with unsaved entries.
 
 ---
 
 ## Saving, exporting & printing
-- **Save copy with annotations…** (Ctrl+S): pick a name and location. The copy contains your form entries plus **real, editable PDF annotations** (ink, highlights, text boxes, sticky notes) that other PDF apps (Acrobat, Xodo, Okular…) can show and edit. The original content is kept byte-for-byte and the annotations are appended, so signatures and text stay intact.
+- **Save copy with annotations…** (Ctrl+S) writes a copy with your form entries and asks how to store your drawings, highlights and text boxes:
+  - **Part of the page** (recommended): they are drawn into the pages as vector graphics. Every PDF app shows them, including this one and Android's own viewers, and they print. The page text stays selectable. Sticky notes are saved as PDF comments.
+  - **Editable annotations:** they are stored as PDF annotations that desktop editors such as Acrobat can move or delete. Android's built-in PDF engine, which Lean Reader uses, does not draw pen annotations, so pen drawings in such a copy do not show in Lean Reader or in other Android apps that rely on it. Highlights, text boxes and notes do show.
+  - Either way the original content is kept byte-for-byte and the additions are appended, so the file stays a normal PDF.
 - **Export flattened PDF…**: every page is redrawn as an image (~144 dpi) with annotations baked in. It looks the same everywhere, but text in the copy is no longer selectable. Use it for encrypted PDFs, where annotations can't be embedded.
-- **Print…** (Ctrl+P): the system print dialog. PDFs print with your annotations and form entries, and you can also *Save as PDF* from here.
+- **Print…** (Ctrl+P): the system print dialog. PDFs print with your annotations (as part of the page) and form entries, and you can also *Save as PDF* from here. Password-protected PDFs print as rendered pages.
 
 ---
 
@@ -125,7 +128,8 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 - **Editing:**
   1. Tap **Edit text** to type. Undo/redo appear in the toolbar, and highlights move with the text.
   2. Tap **Done editing** to save back to the file, if it's writable (files opened from the built-in browser usually are).
-  3. **Save** writes now. **Save as…** writes a new file. Unsaved edits are also saved automatically when you leave the app.
+  3. **Save** writes now. **Save as…** writes a new file. Unsaved edits are also saved automatically when you leave the app. If the file can't be written in place, the app asks before you leave so the edits aren't lost.
+  4. Text is saved in the file's own encoding. If you type a character that encoding can't store, the file is saved as UTF-8 so nothing turns into "?".
 - **View ▸:**
   - **Word wrap**: off = long lines scroll sideways, handy for logs and code.
   - **Line numbers**: shown in the left margin.
@@ -175,6 +179,16 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **Recent files and settings** are also stored privately. Cloud backup and phone-to-phone transfer of app data are both switched off, so this data stays on the device.
 - Annotations belong to a file's location. If you move or rename a file, or open it through a different route (picker vs browser), it starts without them. Embed them with *Save copy with annotations* to keep them with the file.
 - Uninstalling removes all of the app's private data.
+
+---
+
+## Known limits
+- **Android 17:** the app is built and checked against Android 17's SDK, but the automated on-device test only runs on Android 16 (GitHub's Android 17 emulator does not boot reliably yet).
+- **Very large PDFs (over roughly 60 MB):** reading works, but the table of contents and *Save copy with annotations* are unavailable. Use *Export flattened PDF*.
+- **Password-protected PDFs:** annotations cannot be added to a copy. *Export flattened PDF* and *Print* still include them.
+- **Text boxes with non-Latin characters** (for example Hindi or Chinese) are saved as "?" by *Save copy with annotations*; the app tells you when that happens. *Export flattened PDF* keeps them.
+- **OCR** recognises English only.
+- **Text files over 250 KB** open read-only; over 4 MB only the first 4 MB is shown.
 
 ---
 

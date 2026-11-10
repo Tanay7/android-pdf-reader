@@ -10,6 +10,7 @@ import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -100,11 +101,27 @@ final class Ui {
     /** Edge-to-edge (enforced on Android 15+): pad content for nav bar and cutouts; the action bar handles the top. */
     static void content(Activity a, View v) {
         a.setContentView(v);
-        v.setOnApplyWindowInsetsListener((x, in) -> {
+        // With enforced edge-to-edge the content starts at the top of the window, under the status bar and the action
+        // bar. Pad it by exactly what they cover (measured, so it stays right if a release positions the bar differently).
+        View bar = a.getWindow().getDecorView().findViewById(Resources.getSystem().getIdentifier("action_bar_container", "id", "android"));
+        Runnable fit = () -> {
+            WindowInsets in = v.getRootWindowInsets();
+            if (in == null) return;
             Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()); // ime: keep typed text above the keyboard
-            x.setPadding(i.left, x.getPaddingTop(), i.right, i.bottom);
-            return in;
-        });
+            int top = i.top;
+            ActionBar ab = a.getActionBar();
+            if (ab != null && ab.isShowing()) {
+                int[] p = new int[2], q = new int[2];
+                v.getLocationInWindow(q);
+                if (bar != null && bar.getHeight() > 0) { ((View) bar.getParent()).getLocationInWindow(p); top = Math.max(0, p[1] + bar.getBottom() - q[1]); }
+                else top = i.top + ab.getHeight();
+            }
+            if (v.getPaddingLeft() != i.left || v.getPaddingTop() != top || v.getPaddingRight() != i.right || v.getPaddingBottom() != i.bottom)
+                v.setPadding(i.left, top, i.right, i.bottom);
+        };
+        v.setOnApplyWindowInsetsListener((x, in) -> { x.post(fit); return in; });
+        v.addOnLayoutChangeListener((x, l, t, r, b, ol, ot, or, ob) -> x.post(fit));
+        if (bar != null) bar.addOnLayoutChangeListener((x, l, t, r, b, ol, ot, or, ob) -> v.post(fit)); // the bar hides in focus mode
         apply(a);
     }
 

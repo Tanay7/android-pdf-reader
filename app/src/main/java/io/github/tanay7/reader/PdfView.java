@@ -110,7 +110,8 @@ public final class PdfView extends View {
     GestureDetector gd; ScaleGestureDetector sd; Host host;
     PdfRenderer pdf; ParcelFileDescriptor fd; Uri src;
     int n, tool, pen = 0xFFE53935, hl = 0xFFFFD600, hit = -1, gutter = 0xFF777777, paper = Color.WHITE, shape, selPage = -1, downPage;
-    float[] pw = {}, ph = {}, px = {}, py = {}, selRects = {};
+    /** pw/ph: page size as laid out (each page scaled to the widest page's width); rw/rh: real size in points; k = pw / rw. */
+    float[] pw = {}, ph = {}, px = {}, py = {}, rw = {}, rh = {}, k = {}, selRects = {};
     float docW = 1, docH = 1, slotW = 1, mh = 1, fit = 1, zoom = 1, sx, sy, want = -1, ax, ay, shown;
     volatile int gen, pgen, va = -1, vb = -1;
     boolean multi, stylus, paged, spread, formsEdited, selecting, selBusy;
@@ -118,6 +119,7 @@ public final class PdfView extends View {
     final ArrayList<FormEditRecord> edits = new ArrayList<>(); // replayed if the activity is recreated
     ActionMode selMode;
     static final Charset WIN = Charset.forName("windows-1252");
+    static final float BIG = 1.6e7f; // pixels (64 MB): the largest page image kept; Android refuses to draw bitmaps over 100 MB
     /** Highlight + text annotations, plus stamp (8) and free-text (16) annotations where the OS has those flags. */
     static final RenderParams PARAMS = params();
     static RenderParams params() {
@@ -193,11 +195,12 @@ public final class PdfView extends View {
         return bi;
     }
     int curPage() { return pageNear(getWidth() / 2f, getHeight() / 2f); }
-    void local(int i, float x, float y) { float s = S(); loc[0] = (x + sx - ox()) / s - px[i]; loc[1] = (y + sy - oy()) / s - py[i]; }
+    /** Screen position -> page i coordinates in real PDF points (loc[0], loc[1]). */
+    void local(int i, float x, float y) { float s = S(); loc[0] = ((x + sx - ox()) / s - px[i]) / k[i]; loc[1] = ((y + sy - oy()) / s - py[i]) / k[i]; }
     int pageAt(float x, float y) {
         if (n == 0) return -1;
         int i = pageNear(x, y); local(i, x, y);
-        return loc[0] >= 0 && loc[0] <= pw[i] && loc[1] >= 0 && loc[1] <= ph[i] ? i : -1;
+        return loc[0] >= 0 && loc[0] <= rw[i] && loc[1] >= 0 && loc[1] <= rh[i] ? i : -1;
     }
     float slotCenter(int p) { return Core.slotCenter(p, spread, slotW, G); }
     void go(int p) {
@@ -230,12 +233,19 @@ public final class PdfView extends View {
                 boolean re = !edits.isEmpty(); // form entries made before the activity was recreated
                 for (FormEditRecord r : edits) try (PdfRenderer.Page p = rr.openPage(r.getPageNumber())) { p.applyEdit(r); } catch (Exception ignored) { }
                 pdf = rr; fd = f;
-                ui.post(() -> { pw = w; ph = h; n = c; formsEdited |= re; relayout(); invalidate(); done.accept(null); });
+                ui.post(() -> { size(w, h); n = c; formsEdited |= re; relayout(); invalidate(); done.accept(null); });
             } catch (Exception e) {
                 try { f.close(); } catch (Exception ignored) { }
                 ui.post(() -> done.accept(e));
             }
         });
+    }
+    /** Every page is shown as wide as the widest one ("fit width" per page), so mixed page sizes all fill the screen. */
+    void size(float[] w, float[] h) {
+        rw = w; rh = h; int c = w.length; float mx = 1;
+        for (float v : w) mx = Math.max(mx, v);
+        k = new float[c]; pw = new float[c]; ph = new float[c];
+        for (int i = 0; i < c; i++) { k[i] = mx / Math.max(1, w[i]); pw[i] = w[i] * k[i]; ph[i] = h[i] * k[i]; }
     }
     void layout() {
         float[][] l = Core.layout(pw, ph, paged, spread, G);
@@ -283,7 +293,8 @@ public final class PdfView extends View {
     }
     void request(int i) {
         if (!pending.add(i)) return;
-        int g = gen, w = Math.round(pw[i] * fit), h = Math.round(ph[i] * fit);
+        float q = (float) Math.min(1, Math.sqrt(BIG / Math.max(1, pw[i] * fit * ph[i] * fit))); // very long page: smaller base image, sharpened by patch()
+        int g = gen, w = Math.round(pw[i] * fit * q), h = Math.round(ph[i] * fit * q);
         bg(() -> {
             Bitmap b = i >= va - 2 && i <= vb + 2 && g == gen ? render(i, w, h, null) : null;
             ui.post(() -> { pending.remove(i); if (b != null && g == gen) { cache.put(i, b); trim(); invalidate(); } });
@@ -301,7 +312,9 @@ public final class PdfView extends View {
     void patch() {
         if (n == 0 || va < 0) return;
         float s = S(); int g = ++pgen;
-        if (s <= fit * 1.05f) { patches = new ArrayList<>(); return; }
+        boolean capped = false;
+        for (int i = va; i <= vb && i < n; i++) capped |= pw[i] * fit * ph[i] * fit > BIG;
+        if (s <= fit * 1.05f && !capped) { patches = new ArrayList<>(); return; }
         int W = getWidth(), H = getHeight();
         ArrayList<float[]> jobs = new ArrayList<>();
         for (int i = va; i <= vb && i < n; i++) {
@@ -313,7 +326,7 @@ public final class PdfView extends View {
             ArrayList<Patch> out = new ArrayList<>();
             for (float[] j : jobs) {
                 if (g != pgen) return;
-                Matrix m = new Matrix(); m.setScale(s, s); m.postTranslate(-j[1], -j[2]);
+                float sk = s * k[(int) j[0]]; Matrix m = new Matrix(); m.setScale(sk, sk); m.postTranslate(-j[1], -j[2]);
                 Bitmap b = render((int) j[0], (int) j[3], (int) j[4], m);
                 if (b == null) continue;
                 Patch p = new Patch(); p.p = (int) j[0]; p.s = s; p.x = j[1] / s; p.y = j[2] / s; p.b = b; out.add(p);
@@ -338,8 +351,9 @@ public final class PdfView extends View {
             Bitmap bm = cache.get(i);
             if (bm != null) c.drawBitmap(bm, null, r, bp); else request(i);
             for (Patch p : patches) if (p.p == i && p.s == s) c.drawBitmap(p.b, l + p.x * s, t + p.y * s, bp);
-            c.save(); c.translate(l, t); c.scale(s, s); c.clipRect(0, 0, pw[i], ph[i]);
-            drawAnn(c, i, s);
+            float sk = s * k[i]; // annotations are stored in real page points
+            c.save(); c.translate(l, t); c.scale(sk, sk); c.clipRect(0, 0, rw[i], rh[i]);
+            drawAnn(c, i, sk);
             c.restore();
         }
         va = a; vb = b;
@@ -374,7 +388,7 @@ public final class PdfView extends View {
         }
         if (selPage == i) { fill.setColor(0x553D7BFD); rects(c, selRects, fill); }
         if (marks.contains(i)) {
-            Path rb = new Path(); float x = pw[i] - 14 * u;
+            Path rb = new Path(); float x = rw[i] - 14 * u;
             rb.moveTo(x - 16 * u, 0); rb.lineTo(x, 0); rb.lineTo(x, 26 * u); rb.lineTo(x - 8 * u, 20 * u); rb.lineTo(x - 16 * u, 26 * u); rb.close();
             fill.setColor(0xFFE53935); c.drawPath(rb, fill);
         }
@@ -428,7 +442,7 @@ public final class PdfView extends View {
     Object itemAt(float x, float y, boolean tapOnly) {
         int p = pageAt(x, y);
         if (p < 0) return null;
-        float u = loc[0], v = loc[1], s = S(), tol = 14 * dp / s;
+        float u = loc[0], v = loc[1], s = S() * k[p], tol = 14 * dp / s;
         for (int k = items.size() - 1; k >= 0; k--) {
             Object o = items.get(k);
             if (o instanceof Note) { Note t = (Note) o; if (t.p == p && Math.hypot(t.x - u, t.y - v) < 24 * dp / s) return o; }
@@ -608,7 +622,7 @@ public final class PdfView extends View {
             @Override public void onGetContentRect(ActionMode m, View v, Rect out) {
                 float l = Float.MAX_VALUE, top = Float.MAX_VALUE, rt = -Float.MAX_VALUE, bt = -Float.MAX_VALUE;
                 for (int j = 0; j + 3 < q.length; j += 4) { l = Math.min(l, q[j]); top = Math.min(top, q[j + 1]); rt = Math.max(rt, q[j + 2]); bt = Math.max(bt, q[j + 3]); }
-                out.set((int) X(px[p] + l), (int) Y(py[p] + top), (int) X(px[p] + rt), (int) Y(py[p] + bt));
+                float z = k[p]; out.set((int) X(px[p] + l * z), (int) Y(py[p] + top * z), (int) X(px[p] + rt * z), (int) Y(py[p] + bt * z));
             }
         }, ActionMode.TYPE_FLOATING);
     }
@@ -638,7 +652,7 @@ public final class PdfView extends View {
         hit = (hit + d + hits.size()) % hits.size();
         float[] m = hits.get(hit); int p = (int) m[0]; float s = S();
         if (paged && zoom <= 1.05f) { go(p); return; }
-        if (m.length > 4) { sy = (py[p] + m[2]) * s - getHeight() / 3f; sx = (px[p] + m[1]) * s - getWidth() / 3f; }
+        if (m.length > 4) { sy = (py[p] + m[2] * k[p]) * s - getHeight() / 3f; sx = (px[p] + m[1] * k[p]) * s - getWidth() / 3f; }
         clamp(); moved();
     }
     void pageText(int p, Consumer<String> done) {
@@ -653,8 +667,8 @@ public final class PdfView extends View {
     void ocr(int p, Consumer<String> done) {
         if (p < 0 || p >= n) { ui.post(() -> done.accept(null)); return; }
         bg(() -> {
-            float k = (float) Math.min(3, Math.sqrt(1.2e7 / Math.max(1, pw[p] * ph[p])));
-            Bitmap b = render(p, Math.round(pw[p] * k), Math.round(ph[p] * k), null);
+            float z = (float) Math.min(3, Math.sqrt(1.2e7 / Math.max(1, rw[p] * rh[p])));
+            Bitmap b = render(p, Math.round(rw[p] * z), Math.round(rh[p] * z), null);
             String s = b == null ? null : Ocr.run(getContext(), b);
             ui.post(() -> done.accept(s));
         });
@@ -757,10 +771,10 @@ public final class PdfView extends View {
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
             try {
                 for (int i = 0; i < n; i++) {
-                    PdfDocument.Page pg = d.startPage(new PdfDocument.PageInfo.Builder(Math.max(1, Math.round(pw[i])), Math.max(1, Math.round(ph[i])), i + 1).create());
+                    PdfDocument.Page pg = d.startPage(new PdfDocument.PageInfo.Builder(Math.max(1, Math.round(rw[i])), Math.max(1, Math.round(rh[i])), i + 1).create());
                     Canvas c = pg.getCanvas();
-                    float k = (float) Math.min(2, Math.sqrt(1.6e7 / Math.max(1, pw[i] * ph[i])));
-                    Bitmap b = render(i, Math.round(pw[i] * k), Math.round(ph[i] * k), null);
+                    float k = (float) Math.min(2, Math.sqrt(1.6e7 / Math.max(1, rw[i] * rh[i])));
+                    Bitmap b = render(i, Math.round(rw[i] * k), Math.round(rh[i] * k), null);
                     if (b != null) { c.save(); c.scale(1 / k, 1 / k); c.drawBitmap(b, 0, 0, null); c.restore(); b.recycle(); }
                     for (Object o : its) {
                         if (o instanceof Ink && ((Ink) o).p == i) drawInk(c, (Ink) o, p);

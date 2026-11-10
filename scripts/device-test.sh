@@ -50,12 +50,13 @@ mkdir -p shots; N=0
 shot() { sleep "${2:-2}"; N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png" 2>/dev/null || true; }
 ui() { timeout 60 adb shell "rm -f /data/local/tmp/ui.xml; uiautomator dump --windows /data/local/tmp/ui.xml >/dev/null 2>&1; [ -s /data/local/tmp/ui.xml ] || uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml" 2>/dev/null; }
 tap_text() { local xy; xy=$(ui | python3 scripts/uinode.py "$1"); if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; else echo "shots: \"$1\" not on screen"; fi; }
-adb shell am start -W -n $PKG/.MainActivity >/dev/null; shot home 4
+adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; shot home 4
 view sample.pdf 5; shot pdf 0
 read -r X0 Y0 X1 Y1 <<< "$(ui | python3 scripts/uinode.py --view)"
 if [ -n "${Y1:-}" ]; then
-  pt() { python3 -c "f=($X1-$X0)/619; print(round($X0+(12+$1)*f), round($Y0+(12+$2)*f))"; }  # page-1 point -> screen pixel (fit-width)
-  P=$(pt 95 116); adb shell input swipe $P $P 900; shot select-word 2                           # long-press the word "quick"
+  # page-1 point -> screen pixel: sample.pdf's widest page is 782 pt, every page is shown that wide, margins are 12 pt
+  pt() { python3 -c "f=($X1-$X0)/806; k=782/595; print(round($X0+(12+$1*k)*f), round($Y0+(12+$2*k)*f))"; }
+  P=$(pt 135 74); adb shell input swipe $P $P 900; shot select-word 2                            # long-press "Reader" in the title
   tap_text Highlight; shot highlighted 1
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
@@ -67,7 +68,7 @@ view annotated-page.pdf 5; shot saved-as-page-content 0
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 view locked.pdf 4; shot password 0
-adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 3; tap_text Theme; tap_text "Mission control"; shot dark-home 3
+adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; sleep 3; tap_text Theme; tap_text "Mission control"; shot dark-home 3
 view sample.pdf 5; shot dark-pdf 0
 view notes.md 4; shot dark-text 0
 echo "screenshots: $(ls shots | wc -l)"
