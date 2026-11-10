@@ -1,0 +1,5 @@
+Word wrap test
+
+This is one long paragraph without any line breaks, used to check that word wrap works: the text must flow onto the next line at the right edge of the screen instead of running off it. This is one long paragraph without any line breaks, used to check that word wrap works: the text must flow onto the next line at the right edge of the screen instead of running off it. This is one long paragraph without any line breaks, used to check that word wrap works: the text must flow onto the next line at the right edge of the screen instead of running off it. This is one long paragraph without any line breaks, used to check that word wrap works: the text must flow onto the next line at the right edge of the screen instead of running off it.
+
+Short last line.

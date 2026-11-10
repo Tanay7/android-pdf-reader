@@ -101,7 +101,7 @@ final class Ui {
     static void content(Activity a, View v) {
         a.setContentView(v);
         v.setOnApplyWindowInsetsListener((x, in) -> {
-            Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()); // ime: keep typed text above the keyboard
             x.setPadding(i.left, x.getPaddingTop(), i.right, i.bottom);
             return in;
         });

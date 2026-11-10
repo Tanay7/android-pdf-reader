@@ -2,7 +2,8 @@
 # On-device test, run by CI inside an Android emulator:
 #   1. upgrade test: install the previous release, open a file with it, then install the new APK over it
 #   2. smoke test: open every fixture through each entry point (VIEW, SEND, launcher)
-#   3. GUI exploration: monkey with several seeds
+#   3. scripted screenshots of the main screens and gestures (evidence to look at; never fails the test)
+#   4. GUI exploration: monkey with several seeds
 # Fails if the app crashes or stops responding (ANR) at any point.
 set -u
 APK=$1; OLD=${2:-}; PKG=io.github.tanay7.reader; DL=/sdcard/Download
@@ -44,7 +45,34 @@ adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
 adb logcat -c
 adb logcat -v threadtime > logcat.txt 2>/dev/null &   # stream: the 2 MB ring buffer could drop early crashes
 LOGPID=$!
-for f in sample.pdf notes.md latin1.txt long.log locked.pdf; do view "$f"; done
+# ---- scripted screenshots ----
+mkdir -p shots; N=0
+shot() { sleep "${2:-2}"; N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png" 2>/dev/null || true; }
+ui() { timeout 60 adb shell "rm -f /data/local/tmp/ui.xml; uiautomator dump --windows /data/local/tmp/ui.xml >/dev/null 2>&1; [ -s /data/local/tmp/ui.xml ] || uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml" 2>/dev/null; }
+tap_text() { local xy; xy=$(ui | python3 scripts/uinode.py "$1"); if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; else echo "shots: \"$1\" not on screen"; fi; }
+adb shell am start -W -n $PKG/.MainActivity >/dev/null; shot home 4
+view sample.pdf 5; shot pdf 0
+read -r X0 Y0 X1 Y1 <<< "$(ui | python3 scripts/uinode.py --view)"
+if [ -n "${Y1:-}" ]; then
+  pt() { python3 -c "f=($X1-$X0)/619; print(round($X0+(12+$1)*f), round($Y0+(12+$2)*f))"; }  # page-1 point -> screen pixel (fit-width)
+  P=$(pt 95 116); adb shell input swipe $P $P 900; shot select-word 2                           # long-press the word "quick"
+  tap_text Highlight; shot highlighted 1
+  tap_text "✋"; tap_text Pen
+  adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
+else echo "shots: PDF view not found"; fi
+adb shell input keycombination CTRL_LEFT F; sleep 2; adb shell input text needle; tap_text OK; shot search 3
+tap_text "More options"; tap_text Contents; shot contents 1
+tap_text "Rotated page"; shot rotated-page 3
+view annotated-page.pdf 5; shot saved-as-page-content 0
+view annotated-editable.pdf 5; shot saved-as-annotations 0
+for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
+view locked.pdf 4; shot password 0
+adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 3; tap_text Theme; tap_text "Mission control"; shot dark-home 3
+view sample.pdf 5; shot dark-pdf 0
+view notes.md 4; shot dark-text 0
+echo "screenshots: $(ls shots | wc -l)"
+# ---- smoke test: every fixture through every entry point ----
+for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf; do view "$f"; done
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "Shared text check" -n $PKG/.ViewerActivity >/dev/null; sleep 3
 adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 3
 for seed in 11 22 33 44 55; do

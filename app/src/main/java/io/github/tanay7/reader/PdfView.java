@@ -48,6 +48,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -108,11 +109,22 @@ public final class PdfView extends View {
     final Runnable patchTask = this::patch;
     GestureDetector gd; ScaleGestureDetector sd; Host host;
     PdfRenderer pdf; ParcelFileDescriptor fd; Uri src;
-    int n, tool, pen = 0xFFE53935, hl = 0xFFFFD600, hit = -1, gutter = 0xFF777777, paper = Color.WHITE, shape, selPage = -1;
+    int n, tool, pen = 0xFFE53935, hl = 0xFFFFD600, hit = -1, gutter = 0xFF777777, paper = Color.WHITE, shape, selPage = -1, downPage;
     float[] pw = {}, ph = {}, px = {}, py = {}, selRects = {};
     float docW = 1, docH = 1, slotW = 1, mh = 1, fit = 1, zoom = 1, sx, sy, want = -1, ax, ay, shown;
     volatile int gen, pgen, va = -1, vb = -1;
     boolean multi, stylus, paged, spread, formsEdited, selecting, selBusy;
+    boolean formsDirty, lossy; // unsaved form entries; the last saveBytes() could not keep every annotation
+    final ArrayList<FormEditRecord> edits = new ArrayList<>(); // replayed if the activity is recreated
+    ActionMode selMode;
+    static final Charset WIN = Charset.forName("windows-1252");
+    /** Highlight + text annotations, plus stamp (8) and free-text (16) annotations where the OS has those flags. */
+    static final RenderParams PARAMS = params();
+    static RenderParams params() {
+        int base = RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS | RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS;
+        try { return new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).setRenderFlags(base | 8 | 16).build(); }
+        catch (RuntimeException e) { return new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).setRenderFlags(base).build(); }
+    }
     Ink cur; Point selA, selB; String selText = "";
     ArrayList<Patch> patches = new ArrayList<>();
     ArrayList<float[]> hits = new ArrayList<>();
@@ -125,7 +137,7 @@ public final class PdfView extends View {
         sp.setStyle(Paint.Style.STROKE); sp.setStrokeCap(Paint.Cap.ROUND); sp.setStrokeJoin(Paint.Join.ROUND);
         tp.setTextSize(13 * dp); tp.setTextAlign(Paint.Align.CENTER); tp.setColor(Color.WHITE);
         gd = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onDown(MotionEvent e) { fling.forceFinished(true); return true; }
+            @Override public boolean onDown(MotionEvent e) { fling.forceFinished(true); downPage = curPage(); return true; }
             @Override public boolean onScroll(MotionEvent a, MotionEvent e, float dx, float dy) {
                 if (e.getPointerCount() == 1 && !sd.isInProgress() && !selecting) scrollBy2(dx, dy);
                 return true;
@@ -163,7 +175,7 @@ public final class PdfView extends View {
     float maxY() { return Math.max(0, docH * S() - getHeight()); }
     void clamp() { sx = Math.max(0, Math.min(sx, maxX())); sy = Math.max(0, Math.min(sy, maxY())); }
     void scrollBy2(float dx, float dy) { sx += dx; sy += dy; clamp(); moved(); }
-    void moved() { invalidate(); ui.removeCallbacks(patchTask); ui.postDelayed(patchTask, 180); }
+    void moved() { invalidate(); ui.removeCallbacks(patchTask); ui.postDelayed(patchTask, 180); if (selMode != null) selMode.invalidateContentRect(); }
     void zoomBy(float f) { zoomTo(zoom * f, getWidth() / 2f, getHeight() / 2f); }
     void zoomTo(float z, float fx, float fy) {
         z = Math.max(.5f, Math.min(8, z));
@@ -194,10 +206,10 @@ public final class PdfView extends View {
         if (paged) sx = slotCenter(p) * S() - getWidth() / 2f; else sy = (py[p] - G / 2) * S();
         clamp(); moved();
     }
-    void step(int d) { if (paged && zoom <= 1.05f) snap(d); else scrollBy2(0, d * getHeight() * .9f); }
+    void step(int d) { if (paged && zoom <= 1.05f) { downPage = curPage(); snap(d); } else scrollBy2(0, d * getHeight() * .9f); }
     void snap(int dir) {
         if (!paged || zoom > 1.05f || n == 0) return;
-        int per = spread ? 2 : 1, t = Math.max(0, Math.min(n - 1, curPage() / per * per + dir * per));
+        int per = spread ? 2 : 1, t = Math.max(0, Math.min(n - 1, (dir == 0 ? curPage() : downPage) / per * per + dir * per)); // a swipe turns one page from where it began
         float tx = Math.max(0, Math.min(maxX(), slotCenter(t) * S() - getWidth() / 2f));
         fling.forceFinished(true); fling.startScroll((int) sx, (int) sy, (int) (tx - sx), 0, 260); postInvalidateOnAnimation();
     }
@@ -215,8 +227,10 @@ public final class PdfView extends View {
                 PdfRenderer rr = pass == null ? new PdfRenderer(f) : new PdfRenderer(f, new LoadParams.Builder().setPassword(pass).build());
                 int c = rr.getPageCount(); float[] w = new float[c], h = new float[c];
                 for (int i = 0; i < c; i++) try (PdfRenderer.Page p = rr.openPage(i)) { w[i] = p.getWidth(); h[i] = p.getHeight(); }
+                boolean re = !edits.isEmpty(); // form entries made before the activity was recreated
+                for (FormEditRecord r : edits) try (PdfRenderer.Page p = rr.openPage(r.getPageNumber())) { p.applyEdit(r); } catch (Exception ignored) { }
                 pdf = rr; fd = f;
-                ui.post(() -> { pw = w; ph = h; n = c; relayout(); invalidate(); done.accept(null); });
+                ui.post(() -> { pw = w; ph = h; n = c; formsEdited |= re; relayout(); invalidate(); done.accept(null); });
             } catch (Exception e) {
                 try { f.close(); } catch (Exception ignored) { }
                 ui.post(() -> done.accept(e));
@@ -258,8 +272,7 @@ public final class PdfView extends View {
         try (PdfRenderer.Page p = pdf.openPage(i)) {
             Bitmap b = Bitmap.createBitmap(Math.max(1, w), Math.max(1, h), Bitmap.Config.ARGB_8888);
             b.eraseColor(Color.WHITE);
-            p.render(b, null, m, new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY)
-                    .setRenderFlags(RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS | RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS).build());
+            p.render(b, null, m, PARAMS);
             if (m == null && !forms.containsKey(i)) {
                 ArrayList<RectF> f = new ArrayList<>();
                 try { for (FormWidgetInfo fw : p.getFormWidgetInfos()) if (!fw.isReadOnly()) f.add(new RectF(fw.getWidgetRect())); } catch (Exception ignored) { }
@@ -421,13 +434,22 @@ public final class PdfView extends View {
             if (o instanceof Note) { Note t = (Note) o; if (t.p == p && Math.hypot(t.x - u, t.y - v) < 24 * dp / s) return o; }
             else if (o instanceof Box) { Box b = (Box) o; if (b.p == p && boxRect(b).contains(u, v)) return o; }
             else if (tapOnly) continue;
-            else if (o instanceof Ink) { Ink q = (Ink) o; if (q.p == p) for (int j = 0; j + 1 < q.len; j += 2) if (Math.hypot(q.a[j] - u, q.a[j + 1] - v) < tol + q.w / 2) return o; }
+            else if (o instanceof Ink) { Ink q = (Ink) o; if (q.p == p && near(q, u, v, tol + q.w / 2)) return o; }
             else if (o instanceof Hl) { Hl h = (Hl) o; if (h.p == p) for (int j = 0; j + 3 < h.r.length; j += 4) if (u >= h.r[j] && u <= h.r[j + 2] && v >= h.r[j + 1] && v <= h.r[j + 3]) return o; }
         }
         return null;
     }
 
     // ---------- input ----------
+    /** True when (u,v) is within r of any segment of the stroke, not just of its points (NaN separates sub-paths). */
+    static boolean near(Ink q, float u, float v, float r) {
+        for (int j = 0; j + 1 < q.len; j += 2) {
+            if (Float.isNaN(q.a[j])) continue;
+            boolean seg = j >= 2 && !Float.isNaN(q.a[j - 2]);
+            if ((seg ? Core.segDist(u, v, q.a[j - 2], q.a[j - 1], q.a[j], q.a[j + 1]) : Math.hypot(q.a[j] - u, q.a[j + 1] - v)) < r) return true;
+        }
+        return false;
+    }
     @Override public boolean onTouchEvent(MotionEvent e) {
         sd.onTouchEvent(e);
         int tt = e.getToolType(0), act = e.getActionMasked();
@@ -473,6 +495,7 @@ public final class PdfView extends View {
         return true;
     }
     void tap(float x, float y) {
+        if (selPage >= 0) { if (selMode != null) selMode.finish(); else clearSel(); return; } // a tap dismisses the selection
         Object it = itemAt(x, y, true);
         if (it instanceof Note) { Note t = (Note) it; edit("Note · page " + (t.p + 1), t.t, it, v -> t.t = v); return; }
         if (it instanceof Box) { Box b = (Box) it; edit("Text box", b.t, it, v -> b.t = v); return; }
@@ -504,9 +527,11 @@ public final class PdfView extends View {
         ui.post(() -> { if (host != null) host.toggleFocus(); });
     }
     void link(String u) {
-        new AlertDialog.Builder(getContext()).setTitle("Open link in browser?").setMessage(u)
-                .setPositiveButton("Open", (d, w) -> { try { getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (Exception e) { Ui.toast(getContext(), "No app can open this link"); } })
-                .setNeutralButton("Copy", (d, w) -> copy(u)).setNegativeButton(android.R.string.cancel, null).show();
+        AlertDialog.Builder b = new AlertDialog.Builder(getContext()).setTitle("Link").setMessage(u)
+                .setNeutralButton("Copy", (d, w) -> copy(u)).setNegativeButton(android.R.string.cancel, null);
+        if (u.matches("(?i)(https?|mailto):.*")) // other schemes (file, intent, tel...) can only be copied
+            b.setPositiveButton("Open", (d, w) -> { try { getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (Exception e) { Ui.toast(getContext(), "No app can open this link"); } });
+        b.show();
     }
     void copy(String s) { getContext().getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Lean Reader", s)); }
     void form(int p, FormWidgetInfo w, float x, float y) {
@@ -520,6 +545,7 @@ public final class PdfView extends View {
         } else formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_CLICK, p, idx).setClickPoint(new Point((int) x, (int) y)).build(), p);
     }
     void formEdit(FormEditRecord rec, int p) {
+        edits.add(rec); formsDirty = true;
         bg(() -> {
             try (PdfRenderer.Page pg = pdf.openPage(p)) { pg.applyEdit(rec); } catch (Exception ignored) { }
             ui.post(() -> { formsEdited = true; cache.remove(p); patches = new ArrayList<>(); moved(); });
@@ -530,6 +556,7 @@ public final class PdfView extends View {
     void startSel(float x, float y) {
         int p = pageAt(x, y);
         if (p < 0 || pdf == null) return;
+        if (selMode != null) selMode.finish(); // one selection at a time (this also clears the old highlight)
         selPage = p; selA = new Point((int) loc[0], (int) loc[1]); selB = selA; selecting = true;
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         querySel();
@@ -549,15 +576,22 @@ public final class PdfView extends View {
             } catch (Exception ignored) { }
             float[] f = new float[rs.size()]; for (int k = 0; k < f.length; k++) f[k] = rs.get(k);
             String txt = t.toString();
-            ui.post(() -> { selBusy = false; if (selPage != p) return; selRects = f; selText = txt; invalidate(); if (selB != b) querySel(); });
+            ui.post(() -> {
+                selBusy = false;
+                if (selPage < 0) return;                                            // cleared meanwhile
+                if (selPage != p || selA != a || selB != b) { querySel(); return; } // stale answer: ask again
+                selRects = f; selText = txt; invalidate();
+                if (!selecting && selMode == null) endSel();                        // finger already lifted: show the menu now
+            });
         });
     }
     void clearSel() { selPage = -1; selRects = new float[0]; selText = ""; selecting = false; invalidate(); }
     void endSel() {
         selecting = false;
+        if (selBusy) return; // the pending answer calls endSel again
         if (selRects.length == 0) { clearSel(); return; }
         int p = selPage; float[] q = selRects; String t = selText;
-        startActionMode(new ActionMode.Callback2() {
+        selMode = startActionMode(new ActionMode.Callback2() {
             @Override public boolean onCreateActionMode(ActionMode m, Menu u) {
                 u.add(0, 1, 0, "Copy"); u.add(0, 2, 0, "Highlight"); u.add(0, 3, 0, "Note"); u.add(0, 4, 0, "Read aloud"); return true;
             }
@@ -570,7 +604,7 @@ public final class PdfView extends View {
                 else if (id == 4 && host != null) host.speak(t);
                 m.finish(); return true;
             }
-            @Override public void onDestroyActionMode(ActionMode m) { clearSel(); }
+            @Override public void onDestroyActionMode(ActionMode m) { selMode = null; clearSel(); }
             @Override public void onGetContentRect(ActionMode m, View v, Rect out) {
                 float l = Float.MAX_VALUE, top = Float.MAX_VALUE, rt = -Float.MAX_VALUE, bt = -Float.MAX_VALUE;
                 for (int j = 0; j + 3 < q.length; j += 4) { l = Math.min(l, q[j]); top = Math.min(top, q[j + 1]); rt = Math.max(rt, q[j + 2]); bt = Math.max(bt, q[j + 3]); }
@@ -676,10 +710,11 @@ public final class PdfView extends View {
         }
     }
     /** PDF bytes with filled-in forms and real, editable annotations appended (original content untouched). */
-    void saveBytes(BiConsumer<byte[], String> done) {
+    /** flat: drawings become page content (shown by every renderer); otherwise editable annotations. Sets {@link #lossy}. */
+    void saveBytes(boolean flat, BiConsumer<byte[], String> done) {
         ArrayList<Object> its = new ArrayList<>(items); boolean fe = formsEdited; int count = n;
         bg(() -> {
-            byte[] out = null; String msg = null;
+            byte[] out = null; String msg = null; boolean lz = false;
             try {
                 byte[] base;
                 if (fe) {
@@ -690,15 +725,18 @@ public final class PdfView extends View {
                 } else try (InputStream in = getContext().getContentResolver().openInputStream(src)) { base = in.readAllBytes(); }
                 out = base;
                 if (!its.isEmpty()) {
-                    PdfLite L = new PdfLite(base);
-                    if (L.encrypted() || L.pages.size() != count) msg = "Saved, but annotations could not be embedded in this PDF. Use Export flattened PDF instead.";
+                    PdfLite L = new PdfLite(base); L.flat = flat;
+                    if (L.encrypted() || L.pages.size() != count) { lz = true; msg = "Saved, but annotations could not be added to this PDF. Use Export flattened PDF instead."; }
                     else {
                         for (Object o : its) {
                             if (page(o) >= count) continue;
                             if (o instanceof Ink) { Ink k = (Ink) o; L.ink(k.p, k.c, k.m, k.w, k.a, k.len); }
                             else if (o instanceof Hl) { Hl h = (Hl) o; L.highlight(h.p, h.c, h.r, h.t); }
                             else if (o instanceof Note) { Note t = (Note) o; L.note(t.p, t.x, t.y, t.t); }
-                            else if (o instanceof Box) { Box b = (Box) o; L.freeText(b.p, b.x, b.y, b.s, b.c, b.t); }
+                            else if (o instanceof Box) {
+                                Box b = (Box) o; L.freeText(b.p, b.x, b.y, b.s, b.c, b.t);
+                                if (!WIN.newEncoder().canEncode(b.t)) { lz = true; msg = "Saved. Text boxes with non-Latin characters show as “?” in this copy; Export flattened PDF keeps them."; }
+                            }
                         }
                         ByteArrayOutputStream bo = new ByteArrayOutputStream(base.length + 65536);
                         L.write(bo);
@@ -706,8 +744,8 @@ public final class PdfView extends View {
                     }
                 }
             } catch (Throwable e) { out = null; msg = "Save failed: " + e.getMessage(); }
-            byte[] res = out; String m = msg;
-            ui.post(() -> done.accept(res, m));
+            byte[] res = out; String m = msg; boolean l = lz;
+            ui.post(() -> { lossy = l; done.accept(res, m); });
         });
     }
     /** Writes a flattened copy: each page rasterised at ~144 dpi with all annotations drawn as vectors on top. */

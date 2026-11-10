@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.Inflater;
@@ -38,6 +39,9 @@ final class PdfLite {
     final ArrayList<Integer> pages = new ArrayList<>();
     final TreeMap<Integer, Object[]> added = new TreeMap<>(); // obj number -> {gen, body}
     final TreeMap<Integer, ArrayList<Integer>> annots = new TreeMap<>(); // page -> new annotation obj numbers
+    final TreeMap<Integer, ArrayList<Integer>> xobjs = new TreeMap<>();  // page -> drawings that become page content
+    /** true: drawings become part of the page, so every renderer and printer shows them; false: editable annotations. */
+    boolean flat;
     int next, startxref = -1;
 
     @SuppressWarnings("unchecked")
@@ -162,7 +166,12 @@ final class PdfLite {
         if (t.length >= 2 && (t[0] & 255) == 0xFE && (t[1] & 255) == 0xFF) return new String(t, 2, t.length - 2, StandardCharsets.UTF_16BE);
         if (t.length >= 2 && (t[0] & 255) == 0xFF && (t[1] & 255) == 0xFE) return new String(t, 2, t.length - 2, StandardCharsets.UTF_16LE);
         if (t.length >= 3 && (t[0] & 255) == 0xEF && (t[1] & 255) == 0xBB && (t[2] & 255) == 0xBF) return new String(t, 3, t.length - 3, StandardCharsets.UTF_8);
-        return new String(t, L1);
+        char[] c = new char[t.length]; // PDFDocEncoding: Latin-1 except 0x18-0x1F and 0x80-0xA0 (dashes, quotes, euro...)
+        for (int i = 0; i < t.length; i++) {
+            int b = t[i] & 255;
+            c[i] = b >= 0x18 && b <= 0x1F ? PDFDOC.charAt(b - 0x18) : b >= 0x80 && b <= 0xA0 ? PDFDOC.charAt(b - 0x78) : (char) b;
+        }
+        return new String(c);
     }
 
     // ---------- page geometry: displayed (rotated, top-left origin) coords -> PDF user space ----------
@@ -202,9 +211,24 @@ final class PdfLite {
     static void grow(float[] bb, float[] q, float pad) { bb[0] = Math.min(bb[0], q[0] - pad); bb[1] = Math.min(bb[1], q[1] - pad); bb[2] = Math.max(bb[2], q[0] + pad); bb[3] = Math.max(bb[3], q[1] + pad); }
 
     int obj(String body) { int n = next++; added.put(n, new Object[]{0, body.getBytes(L1)}); return n; }
+    int stream(String s) { return obj("<< /Length " + s.length() + " >>\nstream\n" + s + "\nendstream"); }
+    /** Width of s in Helvetica, in em: AFM widths for ASCII, the widest glyph (1 em) for anything else, so boxes never clip. */
+    static float helv(String s) {
+        int w = 0;
+        for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); w += c >= 32 && c < 127 ? HELV[c - 32] : 1000; }
+        return w / 1000f;
+    }
+    static final int[] HELV = {278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556,
+            556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667,
+            611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+            556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584};
+    static final String PDFDOC = "\u02D8\u02C7\u02C6\u02D9\u02DD\u02DB\u02DA\u02DC\u2022\u2020\u2021\u2026\u2014\u2013\u0192\u2044\u2039\u203A\u2212\u2030"
+            + "\u201E\u201C\u201D\u2018\u2019\u201A\u2122\uFB01\uFB02\u0141\u0152\u0160\u0178\u017D\u0131\u0142\u0153\u0161\u017E\uFFFD\u20AC";
     void annot(int page, float[] bb, String body, String ap, String res) {
         String rect = "[" + f(bb[0]) + " " + f(bb[1]) + " " + f(bb[2]) + " " + f(bb[3]) + "]", apRef = "";
-        if (ap != null) apRef = " /AP << /N " + obj("<< /Type /XObject /Subtype /Form /BBox " + rect + " /Resources " + res + " /Length " + ap.length() + " >>\nstream\n" + ap + "\nendstream") + " 0 R >>";
+        int form = ap == null ? 0 : obj("<< /Type /XObject /Subtype /Form /BBox " + rect + " /Resources " + res + " /Length " + ap.length() + " >>\nstream\n" + ap + "\nendstream");
+        if (flat && ap != null) { xobjs.computeIfAbsent(page, k -> new ArrayList<>()).add(form); return; } // drawn by the page itself
+        if (ap != null) apRef = " /AP << /N " + form + " 0 R >>";
         int pn = pages.get(page);
         int n = obj("<< /Type /Annot " + body + " /Rect " + rect + " /P " + pn + " " + gen.getOrDefault(pn, 0) + " R /F 4 /T (Lean Reader)" + apRef + " >>");
         annots.computeIfAbsent(page, k -> new ArrayList<>()).add(n);
@@ -245,8 +269,8 @@ final class PdfLite {
     void freeText(int page, float u, float v, float size, int color, String text) {
         float[] g = geom(page), bb = bbox();
         String[] ls = text.split("\n", -1);
-        int mx = 1; for (String l : ls) mx = Math.max(mx, l.length());
-        float w = mx * size * .55f + 4, h = ls.length * size * 1.25f + 2, base = v + size * .9f;
+        float mw = 1; for (String l : ls) mw = Math.max(mw, helv(l));
+        float w = mw * size + 4, h = ls.length * size * 1.25f + 2, base = v + size * .9f;
         for (float[] q : new float[][]{user(g, u, v), user(g, u + w, v), user(g, u, v + h), user(g, u + w, v + h)}) grow(bb, q, 0);
         float[] o = user(g, u, base), ax = user(g, u + 1, base), ay = user(g, u, base - 1);
         StringBuilder ap = new StringBuilder("BT /Helv " + f(size) + " Tf " + rgb(color) + " rg " + f(ax[0] - o[0]) + " " + f(ax[1] - o[1]) + " "
@@ -262,14 +286,32 @@ final class PdfLite {
         os.write(b);
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         if (b.length > 0 && b[b.length - 1] != '\n' && b[b.length - 1] != '\r') o.write('\n');
-        for (Map.Entry<Integer, ArrayList<Integer>> e : annots.entrySet()) {
-            int pn = pages.get(e.getKey());
+        TreeSet<Integer> touched = new TreeSet<>(annots.keySet()); touched.addAll(xobjs.keySet());
+        for (int pg : touched) {
+            int pn = pages.get(pg);
             Map<String, Object> d = new LinkedHashMap<>(dict(new Ref(pn, 0)));
-            ArrayList<Object> arr = new ArrayList<>();
-            List<?> old = list(d.get("/Annots"));
-            if (old != null) arr.addAll(old);
-            for (int a : e.getValue()) arr.add(new Ref(a, 0));
-            d.put("/Annots", arr);
+            if (annots.containsKey(pg)) {
+                ArrayList<Object> arr = new ArrayList<>();
+                List<?> old = list(d.get("/Annots"));
+                if (old != null) arr.addAll(old);
+                for (int a : annots.get(pg)) arr.add(new Ref(a, 0));
+                d.put("/Annots", arr);
+            }
+            if (xobjs.containsKey(pg)) { // isolate the old content in q/Q, then draw each form XObject on top of it
+                Map<String, Object> res = new LinkedHashMap<>(), xo = new LinkedHashMap<>(), old = dict(inherit(d, "/Resources"));
+                if (old != null) res.putAll(old);
+                Map<String, Object> oxo = dict(res.get("/XObject"));
+                if (oxo != null) xo.putAll(oxo);
+                StringBuilder ops = new StringBuilder("Q\n");
+                for (int x : xobjs.get(pg)) { xo.put("/LR" + x, new Ref(x, 0)); ops.append("q /LR").append(x).append(" Do Q\n"); }
+                res.put("/XObject", xo); d.put("/Resources", res);
+                ArrayList<Object> cs = new ArrayList<>();
+                cs.add(new Ref(stream("q\n"), 0));
+                Object c = d.get("/Contents"); List<?> cl = list(c); // one stream, or an array of streams
+                if (cl != null) cs.addAll(cl); else if (c != null) cs.add(c);
+                cs.add(new Ref(stream(ops.toString()), 0));
+                d.put("/Contents", cs);
+            }
             StringBuilder s = new StringBuilder(); ser(d, s);
             added.put(pn, new Object[]{gen.getOrDefault(pn, 0), s.toString().getBytes(L1)});
         }

@@ -3,11 +3,14 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Arrays;
 /** Test harness for scripts/pdf-e2e/check.py: parse a PDF with PdfLite, add one of each annotation per page, write. */
 public class E2E {
     public static void main(String[] a) throws Exception {
         PdfLite L = new PdfLite(Files.readAllBytes(Paths.get(a[0])));
+        L.flat = a.length > 2 && a[2].equals("flat"); // drawings as page content instead of annotations
         System.out.println("pages " + L.pages.size() + " encrypted " + L.encrypted());
+        System.out.println("afm " + Arrays.toString(PdfLite.HELV));
         for (Object[] o : L.outline()) System.out.println("toc|" + o[2] + "|" + o[1] + "|" + o[0]);
         for (int p = 0; p < L.pages.size(); p++) {
             float[] g = L.geom(p); boolean sw = g[4] == 90 || g[4] == 270;

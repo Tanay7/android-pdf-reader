@@ -1,6 +1,6 @@
 # Lean Reader
 
-## [⬇ Download the latest APK (v2.3)](release/LeanReader.apk?raw=true)
+## [⬇ Download the latest APK (v2.4)](release/LeanReader.apk?raw=true)
 
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 

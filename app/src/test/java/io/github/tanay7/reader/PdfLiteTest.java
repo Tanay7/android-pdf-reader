@@ -164,6 +164,39 @@ public class PdfLiteTest {
         new PdfLite(out).outline();                                         // still readable
     }
 
+    @Test public void pdfDocEncodingAndHelveticaWidths() {
+        assertEquals("A\u2013B \u201Cq\u201D \u20AC\u00E9", PdfLite.text(new byte[]{'A', (byte) 0x85, 'B', ' ', (byte) 0x8D, 'q', (byte) 0x8E, ' ', (byte) 0xA0, (byte) 0xE9}));
+        assertEquals(41, PdfLite.PDFDOC.length());
+        assertEquals(95, PdfLite.HELV.length);
+        assertEquals(1.334f, PdfLite.helv("XX"), 1e-4f);
+        assertEquals(2.944f, PdfLite.helv("W\u20AC\u0939"), 1e-4f);  // non-ASCII counts as the widest glyph, so boxes never clip
+    }
+
+    /** "Part of the page" mode: drawings are form XObjects painted by the page content; only the note stays an annotation. */
+    @Test public void flatModeDrawsFromPageContent() throws Exception {
+        PdfLite L = new PdfLite(classic(fixture()));
+        L.flat = true;
+        L.ink(0, 0xFF1E88E5, false, 2, new float[]{10, 10, 50, 60}, 4);
+        L.highlight(0, 0xFFFFD600, new float[]{5, 5, 40, 15}, "hi");
+        L.freeText(0, 72, 72, 12, 0xFF000000, "Hello");
+        L.note(0, 20, 30, "n");
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        L.write(bo);
+        PdfLite R = new PdfLite(bo.toByteArray());
+        Map<String, Object> page = R.dict(new PdfLite.Ref(4, 0));
+        assertEquals(2, R.list(page.get("/Annots")).size());                // the existing link + the sticky note
+        List<?> cs = R.list(page.get("/Contents"));
+        assertEquals(2, cs.size());                                          // "q", then the drawings (this page had no content)
+        PdfLite.Stream q = (PdfLite.Stream) R.resolve(cs.get(0)), ops = (PdfLite.Stream) R.resolve(cs.get(1));
+        assertEquals("q", new String(q.a, q.off, q.len, StandardCharsets.ISO_8859_1).trim());
+        String o = new String(ops.a, ops.off, ops.len, StandardCharsets.ISO_8859_1);
+        assertTrue(o.startsWith("Q\n"));
+        Map<String, Object> xo = R.dict(R.dict(page.get("/Resources")).get("/XObject"));
+        assertEquals(3, xo.size());
+        for (String name : xo.keySet()) assertTrue(o.contains("q " + name + " Do Q"));
+        assertEquals(L.pages, R.pages);
+    }
+
     @Test public void encryptionIsDetected() {
         byte[] b = latin1(new String(classic(fixture()), StandardCharsets.ISO_8859_1).replace("/Root 1 0 R", "/Root 1 0 R /Encrypt 20 0 R"));
         PdfLite L = new PdfLite(b);

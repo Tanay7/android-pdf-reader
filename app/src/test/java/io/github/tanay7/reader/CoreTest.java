@@ -142,6 +142,13 @@ public class CoreTest {
         }
     }
 
+    @Test public void segmentDistance() {
+        assertEquals(1f, Core.segDist(0, 1, -1, 0, 1, 0), E);     // above the middle of the segment
+        assertEquals(2f, Core.segDist(3, 0, -1, 0, 1, 0), E);     // beyond the end: distance to the end point
+        assertEquals(5f, Core.segDist(3, 4, 0, 0, 0, 0), E);      // zero-length segment
+        assertEquals(0f, Core.segDist(.5f, .5f, 0, 0, 1, 1), E);  // on the segment
+    }
+
     @Test public void pointsRoundTripWithPenUp() {
         float[] a = {1.04f, 2.96f, Float.NaN, Float.NaN, -3.5f, 100f};
         String t = Core.pts(a, a.length);

@@ -87,6 +87,13 @@ final class Core {
         return n == 0 ? new int[]{0} : Arrays.copyOf(out, n);
     }
 
+    /** Distance from the point (px,py) to the segment (ax,ay)-(bx,by). */
+    static float segDist(float px, float py, float ax, float ay, float bx, float by) {
+        float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+        float t = l2 == 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+        return (float) Math.hypot(px - ax - t * dx, py - ay - t * dy);
+    }
+
     /** Space-separated coordinates rounded to 0.1, "NaN" marking pen-up. */
     static String pts(float[] a, int len) {
         StringBuilder s = new StringBuilder();

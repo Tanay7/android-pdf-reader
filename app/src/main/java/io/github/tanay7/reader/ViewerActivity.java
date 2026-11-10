@@ -10,6 +10,9 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.pdf.PdfDocument;
+import android.graphics.pdf.models.FormEditRecord;
+import android.provider.DocumentsContract;
+import android.webkit.MimeTypeMap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -130,8 +133,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
     }
 
-    Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1;
-    boolean focus, speaking, ttsOk, editing, dirty, truncated, bom, inRecents, writable;
+    Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1, rev; Bundle state;
+    boolean focus, speaking, ttsOk, ttsInit, editing, dirty, loaded, truncated, bom, inRecents, writable, editableSave;
     PdfView pv; TextPane tv; ScrollView sv; TextToSpeech tts; ArrayList<Object[]> toc;
     String big; int[] cs = {}; ListView lv; JSONArray keepMarks; int bigHit = -1; // large-file view
     final TreeSet<Integer> tbm = new TreeSet<>();
@@ -140,6 +143,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        state = b;
         Intent in = getIntent();
         uri = in.getData();
         if (uri == null && Intent.ACTION_SEND.equals(in.getAction())) { // "Share → Lean Reader"
@@ -148,6 +152,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (uri == null && t != null) sharedText = t.toString();
         }
         if (uri == null && sharedText == null) { finish(); return; }
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
         th = Ui.colors(this);
         String sub = in.getStringExtra(Intent.EXTRA_SUBJECT);
         name = uri != null ? Ui.name(this, uri) : sub != null ? sub : "Shared text";
@@ -182,6 +187,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pv == null) {
             pv = new PdfView(this);
             pv.host = this; pv.src = uri;
+            ArrayList<FormEditRecord> fe = state == null ? null : state.getParcelableArrayList("forms", FormEditRecord.class);
+            if (fe != null) { pv.edits.addAll(fe); pv.formsDirty = state.getBoolean("formsDirty"); }
             pv.pen = Ui.prefs(this).getInt("pen", pv.pen); pv.hl = Ui.prefs(this).getInt("hl", pv.hl);
             pv.paged = Ui.prefs(this).getBoolean("paged", false); pv.spread = Ui.prefs(this).getBoolean("spread", false);
             pv.setColors(th, Ui.prefs(this).getBoolean("tint", true));
@@ -235,10 +242,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     // ---------- read aloud (offline system voices only) ----------
     boolean ttsReady(Runnable then) {
-        if (tts != null && ttsOk) return true;
-        if (tts == null) tts = new TextToSpeech(this, st -> runOnUiThread(() -> {
-            ttsOk = st == TextToSpeech.SUCCESS;
-            if (!ttsOk) { Ui.toast(this, "No text-to-speech engine available"); tts = null; return; }
+        if (ttsOk) return true;
+        if (ttsInit) return false; // the engine is still starting; the first call's "then" will run
+        ttsInit = true;
+        if (tts != null) tts.shutdown();
+        tts = new TextToSpeech(this, st -> runOnUiThread(() -> {
+            ttsInit = false; ttsOk = st == TextToSpeech.SUCCESS;
+            if (!ttsOk) { Ui.toast(this, "No text-to-speech engine available"); return; }
             Voice best = null; Set<Voice> vs = tts.getVoices();
             if (vs != null) for (Voice v : vs)
                 if (!v.isNetworkConnectionRequired() && v.getLocale().getLanguage().equals(Locale.getDefault().getLanguage()) && (best == null || v.getQuality() > best.getQuality())) best = v;
@@ -321,8 +331,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         });
         tv.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void afterTextChanged(Editable s) { if (editing) { dirty = true; tv.index(); } }
+            @Override public void onTextChanged(CharSequence s, int at, int before, int count) { // keep bookmarks on their text
+                if (!editing || before == count || tbm.isEmpty()) return;
+                TreeSet<Integer> moved = new TreeSet<>();
+                for (int b : tbm) moved.add(b >= at + before ? b + count - before : Math.min(b, at));
+                tbm.clear(); tbm.addAll(moved);
+            }
+            @Override public void afterTextChanged(Editable s) { if (editing) { dirty = true; rev++; tv.index(); } }
         });
         Ui.content(this, sv);
         JSONObject o = readSide();
@@ -333,11 +348,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (w <= 0) return;
         boolean wrap = Ui.prefs(this).getBoolean("wrap", true);
         int pad = Ui.dp(this, 18), p = wrap ? Math.max(pad, (w - Ui.dp(this, 760)) / 2) : pad,
-                g = tv.numbers ? Math.round(tv.getPaint().measureText("000000")) : 0, lw = wrap ? w : ViewGroup.LayoutParams.WRAP_CONTENT;
+                g = tv.numbers ? Math.round(tv.getPaint().measureText("000000")) : 0, mx = wrap ? w : Integer.MAX_VALUE;
         tv.setHorizontallyScrolling(!wrap);
-        if (tv.getPaddingLeft() != p + g || tv.getLayoutParams().width != lw) tv.post(() -> {
-            tv.setPadding(p + g, pad, p, pad * 3);
-            ViewGroup.LayoutParams q = tv.getLayoutParams(); q.width = lw; tv.setLayoutParams(q);
+        // the horizontal scroller measures its child unconstrained, so the wrap width has to come from min/max width
+        if (tv.getPaddingLeft() != p + g || tv.getMinWidth() != w || tv.getMaxWidth() != mx) tv.post(() -> {
+            tv.setPadding(p + g, pad, p, pad * 3); tv.setMinWidth(w); tv.setMaxWidth(mx);
         });
     }
     byte[] readUpTo(InputStream in) throws IOException {
@@ -347,6 +362,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         return o.toByteArray();
     }
     void loadText(String cs0, JSONObject o) {
+        loaded = false;
         new Thread(() -> {
             byte[] b = null;
             if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { b = readUpTo(in); } catch (Exception ignored) { }
@@ -356,7 +372,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (isDestroyed()) return;
                 if (s == null) { fail(new IOException("unreadable file")); return; }
                 charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
-                tbm.clear();
+                tbm.clear(); loaded = true;
                 if (s.length() > LARGE) { showBig(s, o); return; }
                 if (big != null) { big = null; lv = null; Ui.content(this, sv); } // back from the large-file view (encoding change)
                 tv.setText(s); tv.index(); dirty = false; md.clear();
@@ -418,9 +434,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         savedOff = o.optInt("pos");
         tv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t2, int r, int b, int ol, int ot, int or, int ob) {
-                v.removeOnLayoutChangeListener(this);
                 Layout L = tv.getLayout();
-                if (L != null && savedOff > 0) sv.post(() -> sv.scrollTo(0, L.getLineTop(L.getLineForOffset(Math.min(savedOff, tv.length())))));
+                if (L == null || tv.getMinWidth() != sv.getWidth() - sv.getPaddingLeft() - sv.getPaddingRight()) return; // not the final wrap width yet
+                v.removeOnLayoutChangeListener(this);
+                int y = L.getLineTop(L.getLineForOffset(Math.min(savedOff, tv.length()))) + tv.getTotalPaddingTop();
+                if (savedOff > 0) sv.post(() -> sv.scrollTo(0, y));
             }
         });
     }
@@ -440,7 +458,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         Arrays.sort(a, (x, y) -> t.getSpanStart(x) - t.getSpanStart(y));
         return a;
     }
-    void mark(int s, int e, String note) { if (e > s) { tv.getText().setSpan(new Mark(Ui.prefs(this).getInt("hl", COLORS[0]), note), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); dirty |= editing; } }
+    void mark(int s, int e, String note) { if (e > s) { tv.getText().setSpan(new Mark(Ui.prefs(this).getInt("hl", COLORS[0]), note), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); } }
     void unmark(int s, int e) { Editable t = tv.getText(); for (Mark m : t.getSpans(s, Math.max(e, s + 1), Mark.class)) t.removeSpan(m); }
     String snip(int s, int e) { String t = all(); s = Math.min(s, t.length()); return t.substring(s, Math.min(Math.min(Math.max(e, s), t.length()), s + 80)).replace('\n', ' '); }
     void jump(int s, int e) {
@@ -489,28 +507,56 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             tv.setHorizontallyScrolling(!Ui.prefs(this).getBoolean("wrap", true));
             tv.setFocusable(true); tv.setFocusableInTouchMode(true); tv.setCursorVisible(true); tv.requestFocus();
             editing = true; // only after the resets above, which re-set the text but are not user edits
-            if (!writable || uri == null) Ui.toast(this, "This file can't be saved in place; use Save as… to keep your changes");
+            if (!canSave()) Ui.toast(this, "This file can't be saved in place; use Save as… to keep your changes");
             im.showSoftInput(tv, 0);
         } else {
             editing = false;
             im.hideSoftInputFromWindow(tv.getWindowToken(), 0);
             tv.setKeyListener(null); tv.setTextIsSelectable(true); tv.setCursorVisible(false);
             applyMd();
-            if (dirty && writable && !truncated && uri != null) saveText(uri);
+            if (dirty && canSave()) saveText(uri, false);
+            else if (dirty) Ui.toast(this, "Not saved yet: use Save as… to keep your changes");
         }
         invalidateOptionsMenu();
     }
-    void saveText(Uri dest) {
-        String s = all(), cs = charset == null ? "UTF-8" : charset; boolean b = bom;
-        new Thread(() -> {
+    boolean canSave() { return writable && !truncated && uri != null; }
+    void saveAs() { if (loaded && !truncated) create(RQ_SAVEAS, mime(name), name); }
+    /** MIME type from the file extension, so the system picker keeps the name instead of appending ".txt". */
+    static String mime(String name) {
+        int dot = name.lastIndexOf('.');
+        String m = dot < 0 ? "text/plain" : MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+        return m == null ? "application/octet-stream" : m;
+    }
+    /** Writes the text in its encoding, or in UTF-8 when that encoding can't store every character (never "?"). */
+    void saveText(Uri dest, boolean sync) {
+        if (!loaded) return; // never write an empty buffer over a file that is still loading
+        String s = all();
+        final boolean fits = charset != null && Charset.forName(charset).newEncoder().canEncode(s);
+        if (!fits) { charset = "UTF-8"; bom = false; }
+        String cs = charset; boolean b = bom; int r = rev;
+        Runnable job = () -> {
             String err = null;
             try (OutputStream o = getContentResolver().openOutputStream(dest, "wt")) {
                 if (b) o.write(cs.equals("UTF-8") ? new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF} : cs.equals("UTF-16LE") ? new byte[]{(byte) 0xFF, (byte) 0xFE} : new byte[]{(byte) 0xFE, (byte) 0xFF});
                 o.write(s.getBytes(Charset.forName(cs)));
             } catch (Exception e) { err = String.valueOf(e.getMessage()); }
             String m = err;
-            runOnUiThread(() -> { if (m == null) dirty = false; Ui.toast(this, m == null ? "Saved" : "Save failed: " + m); });
-        }).start();
+            runOnUiThread(() -> {
+                if (m == null && r == rev) dirty = false;              // nothing was typed while saving
+                if (m != null && dest.equals(uri)) writable = false;   // offer "Save as…" from now on
+                Ui.toast(this, m != null ? "Save failed: " + m : fits ? "Saved" : "Saved as UTF-8 (the old encoding can't store some characters)");
+                invalidateOptionsMenu();
+            });
+        };
+        if (sync) job.run(); else new Thread(job).start();
+    }
+    /** Leaves the document; asks first when edits would be lost (text that can't be saved in place, form entries). */
+    void leave() {
+        boolean text = tv != null && dirty && !canSave(), forms = pv != null && pv.formsDirty;
+        if (!text && !forms) { finish(); return; }
+        new AlertDialog.Builder(this).setMessage(text ? "Your changes to this file are not saved." : "Your form entries are not saved.")
+                .setPositiveButton(text ? "Save as…" : "Save copy…", (d, w) -> { if (text) saveAs(); else act(SAVE); })
+                .setNegativeButton("Discard", (d, w) -> finish()).setNeutralButton(android.R.string.cancel, null).show();
     }
     void toggleTextBookmark() {
         if (big != null) { int off = topOffset(); boolean had = tbm.remove(off); if (!had) tbm.add(off); Ui.toast(this, had ? "Bookmark removed" : "Bookmarked"); return; }
@@ -591,14 +637,21 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }).show();
     }
     void print() {
-        CharSequence snap = big != null ? big : tv != null ? new SpannableStringBuilder(tv.getText()) : null;
+        SpannableStringBuilder sb = big == null && tv != null ? new SpannableStringBuilder(tv.getText()) : null;
+        if (sb != null) for (Object o : sb.getSpans(0, sb.length(), ForegroundColorSpan.class)) sb.removeSpan(o); // theme colours don't belong on white paper
+        CharSequence snap = big != null ? big : sb;
         Typeface tf = tv != null ? tv.getTypeface() : null;
         getSystemService(PrintManager.class).print(name, new PrintDocumentAdapter() {
             @Override public void onLayout(PrintAttributes o, PrintAttributes nw, CancellationSignal c, LayoutResultCallback cb, Bundle x) {
                 cb.onLayoutFinished(new PrintDocumentInfo.Builder(base() + ".pdf").setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true);
             }
             @Override public void onWrite(PageRange[] r, ParcelFileDescriptor fd, CancellationSignal c, WriteResultCallback cb) {
-                if (pv != null) pv.saveBytes((b, m) -> { if (b == null) cb.onWriteFailed(m); else write(b, null, fd, cb); });
+                if (pv != null) pv.saveBytes(true, (b, m) -> { // drawings as page content: the preview and every printer show them
+                    if (b != null && !pv.lossy) { write(b, null, fd, cb); return; }
+                    try { // encrypted or unusual PDF, or non-Latin text boxes: print the rendered pages instead
+                        pv.export(new ParcelFileDescriptor.AutoCloseOutputStream(fd.dup()), err -> { if (err == null) cb.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES}); else cb.onWriteFailed(err); });
+                    } catch (IOException e) { cb.onWriteFailed(e.getMessage()); }
+                });
                 else write(null, snap, fd, cb);
             }
             void write(byte[] b, CharSequence t, ParcelFileDescriptor fd, WriteResultCallback cb) {
@@ -616,21 +669,23 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     // ---------- menu ----------
     static void item(Menu m, int id, String title, boolean bar) { m.add(0, id, 0, title).setShowAsAction(bar ? MenuItem.SHOW_AS_ACTION_IF_ROOM : MenuItem.SHOW_AS_ACTION_NEVER); }
+    /** Action-bar item: the symbol shows in the bar, the full title in the overflow menu on narrow screens. */
+    static void bar(Menu m, int id, String title, String symbol) { m.add(0, id, 0, title).setTitleCondensed(symbol).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM); }
     static void check(Menu m, int id, String title, boolean on) { m.add(0, id, 0, title).setCheckable(true).setChecked(on); }
     boolean pref(String k, boolean def) { return Ui.prefs(this).getBoolean(k, def); }
     @Override public boolean onCreateOptionsMenu(Menu m) {
         boolean pdf = pv != null;
         if (pdf) {
-            SubMenu t = m.addSubMenu(0, TOOL, 0, SYM[pv.tool]);
-            t.getItem().setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            SubMenu t = m.addSubMenu(0, TOOL, 0, "Tool: " + TOOLS[pv.tool]);
+            t.getItem().setTitleCondensed(SYM[pv.tool]).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
             for (int i = 0; i < TOOLS.length; i++) t.add(1, 100 + i, i, SYM[i] + "   " + TOOLS[i]).setCheckable(true).setChecked(i == pv.tool);
             t.setGroupCheckable(1, true, true);
-        } else { item(m, SMALLER, "A−", true); item(m, BIGGER, "A+", true); }
-        if (pdf || editing) { item(m, UNDO, "↶", true); item(m, REDO, "↷", true); }
-        item(m, FIND, "🔍", true); item(m, NEXT, "Next match", false); item(m, PREV, "Previous match", false); item(m, RESULTS, "Search results…", false);
+        } else { bar(m, SMALLER, "Smaller text", "A−"); bar(m, BIGGER, "Larger text", "A+"); }
+        if (pdf || editing) { bar(m, UNDO, "Undo", "↶"); bar(m, REDO, "Redo", "↷"); }
+        bar(m, FIND, "Find", "🔍"); item(m, NEXT, "Next match", false); item(m, PREV, "Previous match", false); item(m, RESULTS, "Search results…", false);
         if (pdf) { item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false); }
         else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); }
-        else item(m, SAVEAS, "Save as…", false);
+        else if (!truncated) item(m, SAVEAS, "Save as…", false);
         check(m, BMARK, pdf ? "Bookmark this page" : "Bookmark this spot", pdf && pv.n > 0 && pv.marks.contains(pv.curPage()));
         item(m, BMARKS, "Bookmarks…", false);
         item(m, SPEAK, speaking ? "Stop reading aloud" : "Read aloud", false);
@@ -649,7 +704,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     @Override public boolean onOptionsItemSelected(MenuItem it) {
         int id = it.getItemId();
-        if (id == android.R.id.home) { finish(); return true; }
+        if (id == android.R.id.home) { leave(); return true; }
         if (id == TOOL || id == VIEW) return super.onOptionsItemSelected(it);
         if (id >= 100 && id < 100 + TOOLS.length) {
             pv.tool = id - 100; invalidateOptionsMenu();
@@ -687,13 +742,18 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case COLOR: pickColor(); break;
             case NOTES: notesList(); break;
             case SHARE: share(); break;
-            case SAVE: if (pv != null) create(RQ_SAVE, "application/pdf", base() + "-annotated.pdf");
-                else if (writable && !truncated && uri != null) saveText(uri); else create(RQ_SAVEAS, "text/plain", name);
+            case SAVE: if (pv != null) new AlertDialog.Builder(this).setTitle("Save copy with annotations")
+                        .setItems(new CharSequence[]{"Part of the page\nShows in every app and when printed", "Editable annotations\nFor desktop PDF editors"},
+                                (d, i) -> { editableSave = i == 1; create(RQ_SAVE, "application/pdf", base() + "-annotated.pdf"); }).show();
+                else if (big != null || !dirty) Ui.toast(this, "No changes to save");
+                else if (canSave()) saveText(uri, false); else saveAs();
                 break;
-            case SAVEAS: create(RQ_SAVEAS, "text/plain", name); break;
+            case SAVEAS: saveAs(); break;
             case FLAT: create(RQ_FLAT, "application/pdf", base() + "-flattened.pdf"); break;
             case PRINT: print(); break;
-            case THEME: Ui.pickTheme(this); break;
+            case THEME: if (tv != null && dirty && !canSave()) Ui.toast(this, "Save your changes first (Save as…)"); // the theme change restarts this screen
+                else Ui.pickTheme(this);
+                break;
             case ABOUT: Ui.about(this); break;
             case BIGGER: case SMALLER: {
                 float z = Math.max(10, Math.min(40, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)));
@@ -731,7 +791,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null || d.getData() == null) return;
         Uri out = d.getData();
-        if (rq == RQ_SAVEAS && tv != null) { saveText(out); return; }
+        if (rq == RQ_SAVEAS && tv != null) { saveText(out, false); return; }
         if (pv == null) return;
         if (rq == RQ_FLAT) try {
             OutputStream os = getContentResolver().openOutputStream(out, "w");
@@ -740,13 +800,17 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         } catch (Exception e) { Ui.toast(this, "Export failed"); }
         if (rq == RQ_SAVE) {
             Ui.toast(this, "Saving…");
-            pv.saveBytes((bytes, msg) -> {
-                if (bytes == null) { Ui.toast(this, msg); return; }
+            pv.saveBytes(!editableSave, (bytes, msg) -> {
+                if (bytes == null) { // don't leave the empty file the picker created
+                    try { DocumentsContract.deleteDocument(getContentResolver(), out); } catch (Exception ignored) { }
+                    Ui.toast(this, msg); return;
+                }
                 new Thread(() -> {
                     String err = null;
                     try (OutputStream os = getContentResolver().openOutputStream(out, "w")) { os.write(bytes); } catch (Exception e) { err = e.getMessage(); }
-                    String m = err != null ? "Save failed: " + err : msg != null ? msg : "Saved PDF with editable annotations";
-                    runOnUiThread(() -> Ui.toast(this, m));
+                    String m = err != null ? "Save failed: " + err : msg != null ? msg : "Saved copy";
+                    boolean ok = err == null;
+                    runOnUiThread(() -> { if (ok && pv != null) pv.formsDirty = false; Ui.toast(this, m); });
                 }).start();
             });
         }
@@ -760,10 +824,14 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         else if (tv != null && (big != null || tv.getLayout() != null)) {
             o = textState();
             prog = (big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
-            if (editing && dirty && writable && !truncated && uri != null) saveText(uri);
+            if (dirty && canSave()) saveText(uri, true); // synchronous: must be on disk before this screen can restart
         }
         if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
         if (inRecents && prog != null) { Ui.addRecent(this, uri, name, pv != null ? "PDF" : "TEXT", prog); Ui.shortcut(this, uri, name); }
+    }
+    @Override protected void onSaveInstanceState(Bundle o) { // form entries live only in the renderer: replay them after a restart
+        super.onSaveInstanceState(o);
+        if (pv != null && !pv.edits.isEmpty()) { o.putParcelableArrayList("forms", pv.edits); o.putBoolean("formsDirty", pv.formsDirty); }
     }
     JSONObject readSide() {
         try (FileInputStream f = new FileInputStream(side)) { return new JSONObject(new String(f.readAllBytes(), StandardCharsets.UTF_8)); }
