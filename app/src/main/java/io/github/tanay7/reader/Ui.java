@@ -26,6 +26,7 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.style.ForegroundColorSpan;
 import android.view.View;
+import android.view.textclassifier.TextClassifier;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -148,6 +149,8 @@ final class Ui {
     /** Text prompt. ok receives the text, or null when the neutral button (e.g. "Delete") is pressed. */
     static EditText prompt(Context c, String title, String init, String neutral, Consumer<String> ok) {
         EditText e = new EditText(c);
+        e.setTextClassifier(TextClassifier.NO_OP); // see ViewerActivity.TextPane
+        if (gone(c)) return e; // asked for by a background result after the screen was left
         e.setText(init == null ? "" : init); e.setSelectAllOnFocus(true);
         FrameLayout f = new FrameLayout(c);
         int p = dp(c, 22); f.setPadding(p, dp(c, 8), p, 0); f.addView(e);
@@ -182,6 +185,8 @@ final class Ui {
         for (Object o : spans) s.setSpan(o, st, s.length(), 0);
     }
 
+    /** True when c is an activity that is finishing or destroyed: no dialog or popup may be shown on it any more. */
+    static boolean gone(Context c) { return c instanceof Activity && (((Activity) c).isFinishing() || ((Activity) c).isDestroyed()); }
     static void toast(Context c, String s) { Toast.makeText(c, s, Toast.LENGTH_SHORT).show(); }
     static GradientDrawable round(int color, float radius) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(radius); return g; }
     static CharSequence dot(int color, String label) { SpannableString s = new SpannableString("●  " + label); s.setSpan(new ForegroundColorSpan(color), 0, 1, 0); return s; }

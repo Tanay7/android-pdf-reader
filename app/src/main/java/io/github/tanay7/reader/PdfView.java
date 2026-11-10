@@ -541,6 +541,7 @@ public final class PdfView extends View {
         ui.post(() -> { if (host != null) host.toggleFocus(); });
     }
     void link(String u) {
+        if (Ui.gone(getContext())) return;
         AlertDialog.Builder b = new AlertDialog.Builder(getContext()).setTitle("Link").setMessage(u)
                 .setNeutralButton("Copy", (d, w) -> copy(u)).setNegativeButton(android.R.string.cancel, null);
         if (u.matches("(?i)(https?|mailto):.*")) // other schemes (file, intent, tel...) can only be copied
@@ -549,6 +550,7 @@ public final class PdfView extends View {
     }
     void copy(String s) { getContext().getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Lean Reader", s)); }
     void form(int p, FormWidgetInfo w, float x, float y) {
+        if (Ui.gone(getContext())) return;
         int t = w.getWidgetType(), idx = w.getWidgetIndex();
         if (t == FormWidgetInfo.WIDGET_TYPE_TEXTFIELD)
             Ui.prompt(getContext(), "Fill in field", w.getTextValue(), null, v -> { if (v != null) formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_SET_TEXT, p, idx).setText(v).build(), p); });
@@ -603,6 +605,7 @@ public final class PdfView extends View {
     void endSel() {
         selecting = false;
         if (selBusy) return; // the pending answer calls endSel again
+        if (Ui.gone(getContext()) || !isAttachedToWindow()) { clearSel(); return; } // the answer came after the screen was left
         if (selRects.length == 0) { clearSel(); return; }
         int p = selPage; float[] q = selRects; String t = selText;
         selMode = startActionMode(new ActionMode.Callback2() {

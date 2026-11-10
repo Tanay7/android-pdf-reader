@@ -76,8 +76,8 @@ echo "screenshots: $(ls shots | wc -l)"
 for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf; do view "$f"; done
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "Shared text check" -n $PKG/.ViewerActivity >/dev/null; sleep 3
 adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 3
-for seed in 11 22 33 44 55; do
-  adb shell monkey -p $PKG -s $seed --throttle 40 --pct-syskeys 2 -v 2000 > monkey-$seed.txt 2>&1
+for seed in 11 22 33 44 55 66 77 88; do
+  adb shell monkey -p $PKG -s $seed --throttle 40 --pct-syskeys 2 -v 2500 > monkey-$seed.txt 2>&1
   grep -h "Events injected" monkey-$seed.txt || true
   view sample.pdf 2                                                      # restart from a PDF for the next seed
 done

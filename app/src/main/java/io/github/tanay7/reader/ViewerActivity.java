@@ -55,6 +55,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.textclassifier.TextClassifier;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -109,7 +110,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Text pane: read-only selectable or editable, with optional line numbers in the left gutter. */
     static final class TextPane extends EditText {
         boolean numbers; int[] nl = {}; ScrollView sv; final Paint np = new Paint(Paint.ANTI_ALIAS_FLAG);
-        TextPane(Context c) { super(c); setBackground(null); setGravity(Gravity.TOP | Gravity.START); }
+        TextPane(Context c) {
+            super(c); setBackground(null); setGravity(Gravity.TOP | Gravity.START);
+            // No "smart selection": its lookup is asynchronous, and Android crashes (BadTokenException) if the view has left
+            // the window when it returns. It also keeps selected text away from the system's text classifier.
+            setTextClassifier(TextClassifier.NO_OP);
+        }
         void index() {
             CharSequence t = getText(); int[] a = new int[1024]; int k = 0;
             for (int i = 0; i < t.length(); i++) if (t.charAt(i) == '\n') { if (k == a.length) a = Arrays.copyOf(a, k * 2); a[k++] = i; }
@@ -175,6 +181,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     String base() { return name.replaceAll("\\.[A-Za-z0-9]{1,8}$", ""); }
     void copy(String s) { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(name, s)); }
     void list(String title, List<? extends CharSequence> items, IntConsumer click) {
+        if (Ui.gone(this)) return; // e.g. the contents arrive after the document was closed
         if (items.isEmpty()) { Ui.toast(this, "Nothing here yet"); return; }
         new AlertDialog.Builder(this).setTitle(title).setItems(items.toArray(new CharSequence[0]), (d, i) -> click.accept(i)).show();
     }
@@ -201,6 +208,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         ParcelFileDescriptor fd;
         try { fd = getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { fail(e); return; }
         pv.open(fd, pass, e -> {
+            if (Ui.gone(this)) return;
             if (e == null) { invalidateOptionsMenu(); return; }
             if (e instanceof SecurityException)
                 Ui.prompt(this, pass == null ? "Password required" : "Wrong password, try again", "", null, this::openPdf)
@@ -215,9 +223,10 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         list("Contents", items, i -> { int p = (Integer) toc.get(i)[1]; if (p >= 0) pv.go(p); });
     }
     void showText(String title, String s) {
+        if (Ui.gone(this)) return; // OCR can finish after the document was closed
         if (s == null || s.trim().isEmpty()) { Ui.toast(this, "No text recognized"); return; }
         TextView t = new TextView(this);
-        t.setText(s); t.setTextIsSelectable(true);
+        t.setText(s); t.setTextClassifier(TextClassifier.NO_OP); t.setTextIsSelectable(true);
         int p = Ui.dp(this, 22); t.setPadding(p, p / 2, p, 0);
         ScrollView w = new ScrollView(this); w.addView(t);
         new AlertDialog.Builder(this).setTitle(title).setView(w).setPositiveButton("Copy", (d, i) -> copy(s))
@@ -397,7 +406,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View v, ViewGroup g) {
                 TextView t = v != null ? (TextView) v : new TextView(ViewerActivity.this);
-                if (v == null) { t.setTextIsSelectable(true); t.setLineSpacing(0, 1.3f); t.setTextColor(th[2]); t.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); }
+                if (v == null) { t.setTextClassifier(TextClassifier.NO_OP); t.setTextIsSelectable(true); t.setLineSpacing(0, 1.3f); t.setTextColor(th[2]); t.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); }
                 t.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(ViewerActivity.this).getFloat("ts", 17));
                 t.setTypeface(FONTS[Ui.prefs(ViewerActivity.this).getInt("font", 0) % 3]);
                 int pad = Ui.dp(ViewerActivity.this, 18), p = Math.max(pad, (g.getWidth() - Ui.dp(ViewerActivity.this, 760)) / 2);

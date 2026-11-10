@@ -28,7 +28,7 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 |---|---|
 | JVM unit tests (19): the PDF engine (parsing, outline, every page rotation, both save modes, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search) | `./gradlew testDebugUnitTest` |
 | Cross-engine check: MuPDF and poppler must open PDFs written by the app's engine in both save modes without repairs and draw each annotation where the app placed it | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
-| On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, scripted screenshots of the main screens, then 10,000 random GUI events (monkey); fails on any crash or ANR. Contact sheets of the screenshots from the last tagged run are in `docs/screenshots/`. An Android 17 emulator job also runs, but it is experimental: GitHub's Android 17 image has not yet booted and run the test reliably | `scripts/device-test.sh` (CI) |
+| On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, scripted screenshots of the main screens, then 20,000 random GUI events (monkey); fails on any crash or ANR. Contact sheets of the screenshots from the last tagged run are in `docs/screenshots/`. An Android 17 emulator job also runs, but it is experimental: GitHub's Android 17 image has not yet booted and run the test reliably | `scripts/device-test.sh` (CI) |
 | Static analysis: Android lint | `./gradlew lintDebug` |
 
 ## Code
