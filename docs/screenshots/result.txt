@@ -1,13 +1,40 @@
-SDK 36, ABIs x86_64,arm64-v8a
-installed previous release
-fixtures in /sdcard/Download: annotated-editable.pdf annotated-page.pdf latin1.txt locked.pdf long.log notes.md sample.pdf wrap.txt 
-Performing Streamed Install
-Success
-screenshots: 18
-Events injected: 2000
-Events injected: 2000
-Events injected: 2000
-Events injected: 2000
-Events injected: 2000
-crashes=0 anrs=0 monkey-reports=0
-DEVICE TEST PASSED
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper$$ExternalSyntheticLambda0.run(D8$$SyntheticClass:0)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper.startSelectionActionModeWithSmartSelectAnimation(SelectionActionModeHelper.java:349)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper.$r8$lambda$WxwcOVXRkmcO5hEAhdpLDMsPIw4(Unknown Source:0)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper$$ExternalSyntheticLambda4.accept(D8$$SyntheticClass:0)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper$TextClassificationAsyncTask.onPostExecute(SelectionActionModeHelper.java:1054)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper$TextClassificationAsyncTask.onTimeOut(SelectionActionModeHelper.java:1060)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper$TextClassificationAsyncTask.$r8$lambda$SB5JBJp0_xCi0h--A-jC5hqpfcI(Unknown Source:0)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.widget.SelectionActionModeHelper$TextClassificationAsyncTask$$ExternalSyntheticLambda0.run(D8$$SyntheticClass:0)
+11-10 10:51:32.246  3312  3312 E AndroidRuntime: 	at android.os.Handler.handleCallback(Handler.java:995)
+// CRASH: io.github.tanay7.reader (pid 3312)
+// Short Msg: android.view.WindowManager$BadTokenException
+// Long Msg: android.view.WindowManager$BadTokenException: Unable to add window -- token null is not valid; is your activity running?
+// Build Label: google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys
+// Build Changelist: 13894323
+// Build Time: 1754516369000
+// android.view.WindowManager$BadTokenException: Unable to add window -- token null is not valid; is your activity running?
+// 	at android.view.ViewRootImpl.setView(ViewRootImpl.java:1689)
+// 	at android.view.WindowManagerGlobal.addView(WindowManagerGlobal.java:490)
+// 	at android.view.WindowManagerImpl.addView(WindowManagerImpl.java:158)
+// 	at android.widget.PopupWindow.invokePopup(PopupWindow.java:1580)
+// 	at android.widget.PopupWindow.showAtLocation(PopupWindow.java:1346)
+// 	at android.widget.PopupWindow.showAtLocation(PopupWindow.java:1312)
+// 	at com.android.internal.widget.floatingtoolbar.LocalFloatingToolbarPopup.show(LocalFloatingToolbarPopup.java:371)
+// 	at com.android.internal.widget.floatingtoolbar.LocalFloatingToolbarPopup.show(LocalFloatingToolbarPopup.java:346)
+// 	at com.android.internal.widget.floatingtoolbar.FloatingToolbar.doShow(FloatingToolbar.java:227)
+// 	at com.android.internal.widget.floatingtoolbar.FloatingToolbar.show(FloatingToolbar.java:167)
+// 	at com.android.internal.view.FloatingActionMode$FloatingToolbarVisibilityHelper.updateToolbarVisibility(FloatingActionMode.java:387)
+// 	at com.android.internal.view.FloatingActionMode.repositionToolbar(FloatingActionMode.java:217)
+// 	at com.android.internal.view.FloatingActionMode.updateViewLocationInWindow(FloatingActionMode.java:167)
+// 	at com.android.internal.view.FloatingActionMode.invalidateContentRect(FloatingActionMode.java:151)
+// 	at com.android.internal.view.FloatingActionMode.invalidate(FloatingActionMode.java:145)
+// 	at com.android.internal.policy.DecorView.setHandledFloatingActionMode(DecorView.java:2117)
+// 	at com.android.internal.policy.DecorView.setHandledActionMode(DecorView.java:1957)
+// 	at com.android.internal.policy.DecorView.startActionMode(DecorView.java:903)
+// 	at com.android.internal.policy.DecorView.startActionModeForChild(DecorView.java:858)
+// 	at android.view.ViewGroup.startActionModeForChild(ViewGroup.java:1045)
+// 	at android.view.ViewGroup.startActionModeForChild(ViewGroup.java:1045)
+// 	at android.view.ViewGroup.startActionModeForChild(ViewGroup.java:1045)
+// 	at android.view.ViewGroup.startActionModeForChild(ViewGroup.java:1045)
+// 	at android.view.View.startActionMode(View.java:8288)
