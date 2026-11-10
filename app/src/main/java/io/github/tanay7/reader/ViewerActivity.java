@@ -408,7 +408,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 return t;
             }
         });
-        Ui.content(this, lv);
+        FrameLayout box = new FrameLayout(this); // insets pad this container; padding the list itself would leave its first rows scrolled under the bar
+        box.addView(lv);
+        Ui.content(this, box);
         if (o != null) {
             keepMarks = o.optJSONArray("marks"); // kept as they are; highlights are not shown in this view
             JSONArray bm = o.optJSONArray("bm");
