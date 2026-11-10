@@ -265,7 +265,8 @@ public final class PdfView extends View {
                 boolean re = !edits.isEmpty(); // form entries made before the activity was recreated
                 for (FormEditRecord r : edits) try (PdfRenderer.Page p = rr.openPage(r.getPageNumber())) { p.applyEdit(r); } catch (Exception ignored) { }
                 pdf = rr; fd = f;
-                ui.post(() -> { size(w, h); n = c; formsEdited |= re; relayout(); invalidate(); done.accept(null); });
+                ui.post(() -> { size(w, h); layout(); n = c; formsEdited |= re; // layout() first: page positions must exist as soon as n > 0, even before the view has a size
+                    relayout(); invalidate(); done.accept(null); });
             } catch (Exception e) {
                 try { f.close(); } catch (Exception ignored) { }
                 ui.post(() -> done.accept(e));
