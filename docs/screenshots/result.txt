@@ -1,0 +1,21 @@
+SDK 36, ABIs x86_64,arm64-v8a
+installed previous release
+fixtures in /sdcard/Download: annotated-editable.pdf annotated-page.pdf latin1.txt locked.pdf long.log notes.md sample.pdf wrap.txt 
+Performing Streamed Install
+Success
+shots: "Highlight" not on screen
+shots: "✋" not on screen
+shots: "Pen" not on screen
+shots: "OK" not on screen
+shots: "Contents" not on screen
+shots: "Rotated page" not on screen
+shots: "Theme" not on screen
+shots: "Mission control" not on screen
+screenshots: 18
+Events injected: 2000
+Events injected: 2000
+Events injected: 2000
+Events injected: 2000
+Events injected: 2000
+crashes=0 anrs=0 monkey-reports=0
+DEVICE TEST PASSED
