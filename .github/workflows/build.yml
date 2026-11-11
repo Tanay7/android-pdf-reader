@@ -117,7 +117,7 @@ jobs:
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash -c 'set -o pipefail; bash scripts/device-test.sh apk/app-release.apk old.apk 2>&1 | tee device-output.txt'
       - name: Screenshot contact sheets
-        if: always() && matrix.api == 36
+        if: always()
         run: pip install -q pillow && python scripts/sheet.py shots sheets || true
       - uses: actions/upload-artifact@v4
         if: always()
@@ -131,14 +131,15 @@ jobs:
             sheets/
       - name: Publish the sheets and the test output to docs/screenshots (only for commits tagged [shots])
         # not when cancelled: a superseded run must not replace the published sheets with nothing
-        if: (success() || failure()) && matrix.api == 36 && contains(github.event.head_commit.message, '[shots]')
+        if: (success() || failure()) && contains(github.event.head_commit.message, '[shots]')
         run: |
           ls sheets/*.png > /dev/null 2>&1 || { echo "no screenshots to publish"; exit 0; }
+          D=docs/screenshots; [ "${{ matrix.api }}" = 37 ] && D=docs/screenshots/android17 # Android 16 in docs/screenshots
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch -q origin "$GITHUB_REF_NAME" && git checkout -q -B publish FETCH_HEAD
-          mkdir -p docs/screenshots && rm -f docs/screenshots/* && cp sheets/*.png docs/screenshots/
-          tail -40 device-output.txt > docs/screenshots/result.txt || true
+          mkdir -p $D && rm -f $D/*.png $D/result.txt && cp sheets/*.png $D/
+          tail -60 device-output.txt > $D/result.txt || true
           git add docs/screenshots && git commit -q -m "Update device-test screenshots [skip ci]" || exit 0
           for i in 1 2 3 4 5; do git push -q origin HEAD:"$GITHUB_REF_NAME" && exit 0; sleep $((2 * i)); git pull -q --rebase origin "$GITHUB_REF_NAME" || exit 1; done
           exit 1

@@ -51,6 +51,17 @@ mkdir -p shots; N=0
 shot() { sleep "${2:-2}"; N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png" 2>/dev/null || true; }
 ui() { timeout 60 adb shell "rm -f /data/local/tmp/ui.xml; uiautomator dump --windows /data/local/tmp/ui.xml >/dev/null 2>&1; [ -s /data/local/tmp/ui.xml ] || uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml" 2>/dev/null; }
 tap_text() { local xy; xy=$(ui | python3 scripts/uinode.py "$1"); if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; else echo "shots: \"$1\" not on screen"; fi; }
+# exact text only; scrolls an open menu or list (up to 4 times) when the item is further down
+tap_menu() {
+  local xy b t
+  for t in 1 2 3 4 5; do
+    xy=$(ui | python3 scripts/uinode.py --exact "$1")
+    if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; return; fi
+    b=$(ui | python3 scripts/uinode.py --scroll); [ -z "$b" ] && break
+    read -r a1 b1 c1 d1 <<< "$b"; adb shell input swipe $(((a1+c1)/2)) $((d1-60)) $(((a1+c1)/2)) $((b1+60)) 400; sleep 1
+  done
+  echo "shots: \"$1\" not found"
+}
 adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; shot home 4
 view sample.pdf 5; shot pdf 0
 read -r X0 Y0 X1 Y1 <<< "$(ui | python3 scripts/uinode.py --view)"
@@ -62,17 +73,17 @@ if [ -n "${Y1:-}" ]; then
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
   # new tools on the same page: edit text (cover and replace on Android 16 without QPR2), a stamp with its handles
-  tap_text "Pen"; tap_text "Edit PDF text"; adb shell input tap $(pt 135 74); sleep 3; adb shell input text "Edited"; tap_text Replace; shot edit-text 2
-  tap_text "More options"; tap_text Insert; tap_text "Stamp…"; tap_text APPROVED; shot stamp-select 2
+  tap_text "✎"; tap_text "Edit PDF text"; adb shell input tap $(pt 135 74); sleep 3; adb shell input text "Edited"; tap_menu Replace; shot edit-text 3
+  tap_text "More options"; tap_menu Insert; tap_menu "Stamp…"; tap_menu APPROVED; shot stamp-select 2
 else echo "shots: PDF view not found"; fi
-tap_text "More options"; tap_text "Pen & highlighter"; shot pen-dialog 1; tap_text OK
-tap_text "More options"; tap_text "Pages (thumbnails"; shot pages-grid 4
+tap_text "More options"; tap_menu "Pen & highlighter…"; shot pen-dialog 1; tap_menu OK
+tap_text "More options"; tap_menu "Pages (thumbnails, rotate, delete, merge…)"; shot pages-grid 4
 adb shell input keyevent KEYCODE_BACK; sleep 1
-tap_text "More options"; tap_text "Text-only view"; shot text-only 3; adb shell input keyevent KEYCODE_BACK; sleep 1
-tap_text "More options"; tap_text View; tap_text "Trim white margins"; shot trimmed 4
-tap_text "More options"; tap_text View; tap_text "Trim white margins"; sleep 2
-tap_text "More options"; tap_text View; tap_text "Rotate view"; shot rotated-view 3
-for i in 1 2 3; do tap_text "More options"; tap_text View; tap_text "Rotate view"; done
+tap_text "More options"; tap_menu "Text-only view"; shot text-only 3; adb shell input keyevent KEYCODE_BACK; sleep 2
+tap_text "More options"; tap_menu View; tap_menu "Trim white margins"; shot trimmed 4
+tap_text "More options"; tap_menu View; tap_menu "Trim white margins"; sleep 2
+tap_text "More options"; tap_menu View; tap_text "Rotate view ↻"; shot rotated-view 3
+for i in 1 2 3; do tap_text "More options"; tap_menu View; tap_text "Rotate view ↻"; done
 adb shell input keycombination CTRL_LEFT F; sleep 2; adb shell input text needle; tap_text OK; shot search 3
 tap_text "More options"; tap_text Contents; shot contents 1
 tap_text "Rotated page"; shot rotated-page 3
@@ -85,7 +96,7 @@ for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 view notes.md 4; tap_text "More options"; tap_text "Word count"; shot word-count 1; tap_text OK
 tap_text "More options"; tap_text "Find and replace"; shot find-replace 1; tap_text Close
 adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; sleep 3
-XY=$(ui | python3 scripts/uinode.py "sample.pdf"); [ -n "$XY" ] && { adb shell input swipe $XY $XY 900; shot file-actions 2; adb shell input keyevent KEYCODE_BACK; }
+XY=$(ui | python3 scripts/uinode.py --exact "annotated-page.pdf"); [ -n "$XY" ] && { adb shell input swipe $XY $XY 900; shot file-actions 2; adb shell input keyevent KEYCODE_BACK; }
 # ---- a 1,700-page PDF: the first page must show at once (pages are measured in the background) ----
 if adb shell ls "$DL/big1700.pdf" >/dev/null 2>&1; then
   view big1700.pdf 8; shot big-pdf 0
@@ -94,6 +105,7 @@ if adb shell ls "$DL/big1700.pdf" >/dev/null 2>&1; then
   if [ -z "$ms" ] || [ "$ms" -gt 10000 ]; then echo "FAIL: the 1,700-page PDF took ${ms:-?} ms to open"; exit 1; fi
   if [ -n "${Y1:-}" ]; then adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+60)) $((X1-8)) $((Y1-10)) 700"; shot big-pdf-end 3; fi
 fi
+grep -oE "LeanReader: (edit|edge touch|thumb).*" logcat.txt | tail -12   # which text-edit path ran; scroll-thumb grabs
 view locked.pdf 4; shot password 0
 adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; sleep 3; tap_text Theme; tap_text "Mission control"; shot dark-home 3
 view sample.pdf 5; shot dark-pdf 0

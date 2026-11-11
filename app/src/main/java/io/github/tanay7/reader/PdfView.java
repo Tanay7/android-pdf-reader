@@ -273,6 +273,8 @@ public final class PdfView extends View {
         if (act == MotionEvent.ACTION_DOWN) {
             barDrag = b != null && barVisible() && e.getX() >= getWidth() - 28 * dp && y >= b[0] - 8 * dp && y <= b[0] + b[1] + 8 * dp;
             if (barDrag) { fling.forceFinished(true); barGrab = y - b[0]; invalidate(); }
+            if (e.getX() >= getWidth() - 28 * dp) Log.d(TAG, "edge touch at y " + Math.round(y) + ", thumb " + (b == null ? "none" : Math.round(b[0]) + "+" + Math.round(b[1]))
+                    + (barVisible() ? " shown" : " hidden") + (barDrag ? ", grabbed" : ", not grabbed"));
             return barDrag;
         }
         if (!barDrag) return false;
@@ -280,7 +282,7 @@ public final class PdfView extends View {
             float p = Core.thumbPos(getHeight(), b[1], b[2], y - barGrab);
             if (b[3] > 0) sx = p; else sy = p;
             clamp(); moved();
-        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) { barDrag = false; snap(0); moved(); }
+        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) { barDrag = false; snap(0); moved(); Log.d(TAG, "thumb released on page " + (curPage() + 1) + " of " + n); }
         return true;
     }
     void zoomBy(float f) { zoomTo(zoom * f, getWidth() / 2f, getHeight() / 2f); }
@@ -992,7 +994,11 @@ public final class PdfView extends View {
                 .setMessage(OBJ ? "Replace changes the text in the PDF itself. If letters go missing (the file may lack them), undo and use Cover & replace."
                         : "The new text is written over a white box that hides the old text. The old text stays in the file underneath.")
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton("Replace", (d, w) -> { String v = e.getText().toString(); if (OBJ) bg(() -> objEdit(p, q, old, v)); else coverText(p, q, v); });
+                .setPositiveButton("Replace", (d, w) -> {
+                    String v = e.getText().toString();
+                    if (OBJ) bg(() -> objEdit(p, q, old, v));
+                    else { Log.i(TAG, "edit: covered and replaced on page " + (p + 1) + " (this Android has no text-object editing)"); coverText(p, q, v); }
+                });
         if (OBJ) b.setNeutralButton("Cover & replace", (d, w) -> coverText(p, q, e.getText().toString()));
         b.show(); e.requestFocus();
     }
@@ -1019,6 +1025,7 @@ public final class PdfView extends View {
         } catch (Exception e) { why = "Android's PDF engine refused the change"; }
         String w = why, b0 = before, a0 = after; int id0 = id;
         ui.post(() -> {
+            Log.i(TAG, w == null ? "edit: changed the PDF's own text on page " + (p + 1) : "edit: covered and replaced on page " + (p + 1) + " (" + w + ")");
             if (w != null) { Ui.toast(getContext(), "Covered and replaced instead: " + w); coverText(p, q, now); return; }
             objEdits.add(new Object[]{p, id0, a0});
             undo.push(new Object[]{"obj", new int[]{p, id0}, b0, a0}); redo.clear();
