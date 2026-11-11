@@ -70,12 +70,12 @@ if [ -n "${Y1:-}" ]; then
   pt() { python3 -c "f=($X1-$X0)/806; k=782/595; print(round($X0+(12+$1*k)*f), round($Y0+(12+$2*k)*f))"; }
   P=$(pt 135 74); adb shell input swipe $P $P 900; shot select-word 2                            # long-press "Reader" in the title
   tap_text Highlight; shot highlighted 1
+  ui | grep -q 'text="Copy"' && { adb shell input tap $(pt 300 700); sleep 1; } # toolbar taps can miss (Android 17): a page tap clears the selection
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
   # new tools on the same page: edit text (cover and replace on Android 16 without QPR2), a stamp with its handles
-  ui | grep -q 'text="Copy"' && { adb shell input tap $(pt 300 700); sleep 1; } # a selection still open would take the next tap
   tap_text "✎"; tap_text "Edit PDF text"; adb shell input tap $(pt 135 74); sleep 3; adb shell input text "Edited"
-  adb shell input keyevent KEYCODE_BACK; sleep 1                                  # hides the keyboard (the dialog stays)
+  adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; } # hide the keyboard only
   tap_menu Replace; shot edit-text 3
   tap_text "More options"; tap_menu Insert; tap_menu "Stamp…"; tap_menu APPROVED; shot stamp-select 2
 else echo "shots: PDF view not found"; fi

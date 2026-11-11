@@ -132,7 +132,7 @@ public final class PdfView extends View {
     }
     /** Mark on selected text: kind 0 highlight, 1 underline, 2 strike-out, 3 squiggly. */
     static final class Hl { final int p, c, kind; final float[] r; final String t; Hl(int p, int c, float[] r, String t, int kind) { this.p = p; this.c = c; this.r = r; this.t = t; this.kind = kind; } }
-    /** Cover and replace: white boxes over text rectangles r, new text t on top (size s, colour c). */
+    /** Cover and replace: white boxes over text rectangles r, new text t on top (size s, colour c), its first baseline on the bottom of r's first box. */
     static final class Cover { final int p, c; final float[] r; final float s; String t; Cover(int p, int c, float[] r, float s, String t) { this.p = p; this.c = c; this.r = r; this.s = s; this.t = t; } }
     /** Picture from filesDir/img/f, w x h points with its top-left corner at x,y. */
     static final class Img { final int p; final String f; float x, y, w, h; Img(int p, String f, float x, float y, float w, float h) { this.p = p; this.f = f; this.x = x; this.y = y; this.w = w; this.h = h; } }
@@ -636,7 +636,7 @@ public final class PdfView extends View {
             cover.setStyle(Paint.Style.FILL); cover.setColor(Color.WHITE); rects(c, v.r, cover);
             cover.setColor(v.c); cover.setTextSize(v.s);
             String[] ls = v.t.split("\n", -1);
-            for (int j = 0; j < ls.length; j++) c.drawText(ls[j], v.r[0], v.r[1] + v.s * (.9f + 1.25f * j), cover);
+            for (int j = 0; j < ls.length; j++) c.drawText(ls[j], v.r[0], v.r[3] + v.s * 1.25f * j, cover);
         }
     }
     static void rects(Canvas c, float[] q, Paint p) { for (int j = 0; j + 3 < q.length; j += 4) c.drawRect(q[j], q[j + 1], q[j + 2], q[j + 3], p); }
@@ -1002,7 +1002,8 @@ public final class PdfView extends View {
         if (OBJ) b.setNeutralButton("Cover & replace", (d, w) -> coverText(p, q, e.getText().toString()));
         b.show(); e.requestFocus();
     }
-    void coverText(int p, float[] q, String v) { add(new Cover(p, Color.BLACK, q.clone(), Math.max(4, (q[3] - q[1]) / 1.2f), v)); }
+    /** Text boxes are tight around the glyphs (about cap height), so the font is 1.3x a box's height to match the old text. */
+    void coverText(int p, float[] q, String v) { add(new Cover(p, Color.BLACK, q.clone(), Math.max(4, (q[3] - q[1]) * 1.3f), v)); }
     static String norm(String s) { return s.replaceAll("\\s+", " ").trim(); }
     /** Worker: replace old with now inside the one text object holding it; when that is not clear-cut, cover and replace instead. */
     @SuppressLint("NewApi")
@@ -1401,7 +1402,7 @@ public final class PdfView extends View {
         else if (o instanceof Box || o instanceof Cover) {
             String t;
             if (o instanceof Box) { Box b = (Box) o; t = b.t; L.box(b.p, b.x, b.y, b.s, b.c, b.t, b.st, 0, null); }
-            else { Cover v = (Cover) o; t = v.t; L.box(v.p, v.r[0], v.r[1], v.s, v.c, v.t, false, Color.WHITE, v.r); }
+            else { Cover v = (Cover) o; t = v.t; L.box(v.p, v.r[0], v.r[3] - .9f * v.s, v.s, v.c, v.t, false, Color.WHITE, v.r); } // box() puts the baseline 0.9 size below its top
             if (!WIN.newEncoder().canEncode(t)) return "Saved. Text with non-Latin characters shows as “?” in this copy; Export flattened PDF keeps it.";
         } else if (o instanceof Img) {
             Img m = (Img) o; File f = new File(imgDir(c), m.f);
