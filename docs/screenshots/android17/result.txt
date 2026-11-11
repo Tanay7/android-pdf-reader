@@ -4,9 +4,9 @@ fixtures in /sdcard/Download: annotated-editable.pdf annotated-page.pdf big1700.
 Performing Streamed Install
 Success
 shots: "Highlight" not on screen
-shots: "Replace" not found
-big PDF: opened 1700 pages in 52 ms; measured all 1700 pages in 410 ms
-LeanReader: edge touch at y 60, thumb 13+157 shown, grabbed
+big PDF: opened 1700 pages in 109 ms; measured all 1700 pages in 500 ms
+LeanReader: edit: changed the PDF's own text on page 1
+LeanReader: edge touch at y 60, thumb 14+157 shown, grabbed
 LeanReader: thumb released on page 5 of 5
 LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
 LeanReader: thumb released on page 1699 of 1700
@@ -16,7 +16,7 @@ Events injected: 2500
 Events injected: 2500
 Events injected: 2500
 Events injected: 2500
-Events injected: 899
+Events injected: 2500
 Events injected: 2500
 Events injected: 2500
 crashes=0 anrs=0 monkey-reports=0
