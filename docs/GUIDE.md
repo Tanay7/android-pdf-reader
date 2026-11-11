@@ -139,7 +139,7 @@ Open **⋮ → Pages (thumbnails, rotate, delete, merge…)**. Long-press thumbn
 - **◀ Earlier / Later ▶**: move the selected pages one place.
 - **+ Blank page**: insert an empty page after the selection (the size of the page before it).
 - **+ Add PDF…**: append the pages of other PDFs (merge). Password-protected files can't be added; open one and save a copy without a password first.
-- **Save as new PDF…**: writes the result as a new file, either all pages or only the selected ones (**extract**). The open document never changes. The new file keeps the pages' text, links, form fields and outline (from the first document); your annotations, form entries and text edits become part of the pages; password protection is removed. Pages that were deleted or not extracted are really gone from the new file, not just hidden. When it is done, *Open it* opens the new file.
+- **Save as new PDF…**: writes the result as a new file, either all pages or only the selected ones (**extract**). The open document never changes. The new file keeps the pages' text, links, form fields and outline (from the first document); your annotations become part of the pages, and your form entries and text edits are included; password protection is removed. Pages that were deleted or not extracted are really gone from the new file, not just hidden. When it is done, *Open it* opens the new file.
 
 ---
 
