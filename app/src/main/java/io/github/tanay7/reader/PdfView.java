@@ -887,7 +887,10 @@ public final class PdfView extends View {
         return true;
     }
     void tap(float x, float y) {
-        if (selPage >= 0) { if (selMode != null) selMode.finish(); else clearSel(); return; } // a tap dismisses the selection
+        if (selPage >= 0) { // a tap dismisses the selection; with the Edit tool it also edits the word tapped
+            if (selMode != null) selMode.finish(); else clearSel();
+            if (tool != EDIT) return;
+        }
         if (tool == SELECT) return; // handled in selTouch
         Object it = itemAt(x, y, true);
         if (it != null && tool != EDIT) { editItem(it); return; }
