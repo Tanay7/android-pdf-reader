@@ -44,7 +44,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add release/LeanReader.apk
           if git commit -q -m "Update release/LeanReader.apk [skip ci]"; then
-            git push || { git fetch -q origin "$GITHUB_REF_NAME"; [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ] && echo "branch moved on; the newer run publishes its APK" || exit 1; }
+            # Another commit may have landed meanwhile (screenshots, docs, a newer push): put the APK commit on top and retry.
+            # It only touches release/, so the rebase cannot conflict. Never hand the device test a commit GitHub doesn't have.
+            ok=0
+            for i in 1 2 3 4 5; do git push -q && { ok=1; break; }; sleep $((2 * i)); git pull -q --rebase origin "$GITHUB_REF_NAME" || break; done
+            [ $ok = 1 ] || { echo "could not publish the APK"; exit 1; }
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT" # the commit that holds this run's APK
   device-test:
@@ -126,11 +130,15 @@ jobs:
             monkey-*.txt
             sheets/
       - name: Publish the sheets and the test output to docs/screenshots (only for commits tagged [shots])
-        if: always() && matrix.api == 36 && contains(github.event.head_commit.message, '[shots]')
+        # not when cancelled: a superseded run must not replace the published sheets with nothing
+        if: (success() || failure()) && matrix.api == 36 && contains(github.event.head_commit.message, '[shots]')
         run: |
+          ls sheets/*.png > /dev/null 2>&1 || { echo "no screenshots to publish"; exit 0; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch -q origin "$GITHUB_REF_NAME" && git checkout -q -B publish FETCH_HEAD
-          mkdir -p docs/screenshots && rm -f docs/screenshots/* && cp sheets/*.png docs/screenshots/ || true
+          mkdir -p docs/screenshots && rm -f docs/screenshots/* && cp sheets/*.png docs/screenshots/
           tail -40 device-output.txt > docs/screenshots/result.txt || true
-          git add docs/screenshots && git commit -q -m "Update device-test screenshots [skip ci]" && git push -q origin HEAD:"$GITHUB_REF_NAME"
+          git add docs/screenshots && git commit -q -m "Update device-test screenshots [skip ci]" || exit 0
+          for i in 1 2 3 4 5; do git push -q origin HEAD:"$GITHUB_REF_NAME" && exit 0; sleep $((2 * i)); git pull -q --rebase origin "$GITHUB_REF_NAME" || exit 1; done
+          exit 1
