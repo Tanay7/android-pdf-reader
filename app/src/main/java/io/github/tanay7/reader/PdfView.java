@@ -180,11 +180,12 @@ public final class PdfView extends View {
     final HashSet<String> picLoading = new HashSet<>();
     static final Charset WIN = Charset.forName("windows-1252");
     static final float BIG = 1.6e7f; // pixels (64 MB): the largest page image kept; Android refuses to draw bitmaps over 100 MB
-    /** Highlight + text annotations, plus stamp (8) and free-text (16) annotations where the OS has those flags. */
+    /** Highlight + text annotations, plus stamp and free-text annotations where the OS has those flags (else they are refused). */
     static final RenderParams PARAMS = params();
+    @SuppressLint("InlinedApi") // constants are copied in at build time; an OS without them throws, and the fallback applies
     static RenderParams params() {
         int base = RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS | RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS;
-        try { return new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).setRenderFlags(base | 8 | 16).build(); }
+        try { return new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).setRenderFlags(base | RenderParams.FLAG_RENDER_STAMP_ANNOTATIONS | RenderParams.FLAG_RENDER_FREETEXT_ANNOTATIONS).build(); }
         catch (RuntimeException e) { return new RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY).setRenderFlags(base).build(); }
     }
     /** Android 16 QPR2 (36.1) and later, or the matching system update: the PDF's own text objects can be changed. */
@@ -1450,6 +1451,7 @@ public final class PdfView extends View {
         });
     }
     /** Page p as a PNG picture at up to 2x (16 megapixels), annotations included. */
+    @SuppressLint("ThreadConstraint") // lint takes every View method for UI-thread code; drawPage is made for the renderer thread, where this runs
     void savePng(int p, OutputStream os, Consumer<String> done) {
         ArrayList<Object> its = new ArrayList<>(items);
         bg(() -> {
