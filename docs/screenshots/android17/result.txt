@@ -1,60 +1,23 @@
-11-11 02:59:32.589  8734  8744 W Monkey  : PID: 3756
-11-11 02:59:32.589  8734  8744 W Monkey  : Reason: Input dispatching timed out (Application does not have a focused window).
-11-11 02:59:32.589  8734  8744 W Monkey  : Parent: io.github.tanay7.reader/.ViewerActivity
-11-11 02:59:32.589  8734  8744 W Monkey  : ErrorId: 0f607f76-71e0-44f5-8b6e-e58af5e2dba3
-11-11 02:59:32.589  8734  8744 W Monkey  : Frozen: false
-11-11 02:59:32.589  8734  8744 W Monkey  : Load: 9.28 / 7.65 / 5.15
-11-11 02:59:32.589  8734  8744 W Monkey  : ----- Output from /proc/pressure/memory -----
-11-11 02:59:32.589  8734  8744 W Monkey  : some avg10=0.02 avg60=0.07 avg300=0.02 total=912293
-11-11 02:59:32.589  8734  8744 W Monkey  : full avg10=0.00 avg60=0.03 avg300=0.00 total=610736
-11-11 02:59:32.589  8734  8744 W Monkey  : ----- End output from /proc/pressure/memory -----
-11-11 02:59:32.589  8734  8744 W Monkey  : ----- Output from /proc/pressure/cpu -----
-11-11 02:59:32.589  8734  8744 W Monkey  : some avg10=24.07 avg60=34.86 avg300=25.67 total=204507077
-11-11 02:59:32.589  8734  8744 W Monkey  : full avg10=0.00 avg60=0.00 avg300=0.00 total=0
-11-11 02:59:32.589  8734  8744 W Monkey  : ----- End output from /proc/pressure/cpu -----
-trace: /data/anr/anr_2026-11-11-02-59-31-674
-"main" prio=5 tid=1 Native
-  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72284f78 self=0x7b0e28607380
-  | sysTid=3756 nice=-10 cgrp=top-app sched=0/0 handle=0x7b0ffc094038
-  | state=S schedstat=( 11685080857 20454172735 47963 ) utm=700 stm=468 core=3 HZ=100
-  | stack=0x7ffe4aaee000-0x7ffe4aaf0000 stackSize=8188KB
-  | held mutexes=
-  native: #00 pc 0005dfea  /apex/com.android.runtime/lib64/bionic/libc.so (__epoll_pwait+10) (BuildId: aa76614279c09bc4bbbbbec6ba4a811e)
-  native: #01 pc 00017780  /system/lib64/libutils.so (android::Looper::pollOnce+352) (BuildId: b7a1c04525d0c043cfcd4ee3f13e4762)
-  native: #02 pc 00207056  /system/lib64/libandroid_runtime.so (android::android_os_MessageQueue_nativePollOnce +38) (BuildId: e2564b9361f25203d4d8bb218bfef57e)
-  at android.os.MessageQueue.nativePollOnce(Native method)
-  at android.os.MessageQueue.nextDeliQueue(MessageQueue.java:791)
-  at android.os.MessageQueue.next(MessageQueue.java:771)
-  at android.os.Looper.loopOnce(Looper.java:232)
-  at android.os.Looper.loop(Looper.java:397)
-  at android.app.ActivityThread.main(ActivityThread.java:9523)
-  at java.lang.reflect.Method.invoke(Native method)
-  at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:575)
-  at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:939)
-DumpLatencyMs: 0.513925
-
-"FinalizerDaemon" daemon prio=5 tid=6 Waiting
-  | group="system" sCount=1 ucsCount=0 flags=1 obj=0x2000298 self=0x7b0e28624c50
-  | sysTid=3767 nice=4 cgrp=top-app sched=0/0 handle=0x7b0d096d40c0
-  | state=S schedstat=( 75490431 63039137 88 ) utm=4 stm=2 core=0 HZ=100
-  | stack=0x7b0d095d1000-0x7b0d095d3000 stackSize=1036KB
-  | held mutexes=
-  at java.lang.Object.wait(Native method)
-  - waiting on <0x0aa85630> (a java.lang.Object)
-  at java.lang.Object.wait(Object.java:405)
-  at java.lang.ref.ReferenceQueue.remove(ReferenceQueue.java:207)
-  - locked <0x0aa85630> (a java.lang.Object)
-  at java.lang.ref.ReferenceQueue.remove(ReferenceQueue.java:228)
-  at java.lang.Daemons$FinalizerDaemon.runInternal(Daemons.java:350)
-  at java.lang.Daemons$Daemon.run(Daemons.java:135)
-  at java.lang.Thread.run(Thread.java:1572)
-DumpLatencyMs: 97.7255
-
-"FinalizerWatchdogDaemon" daemon prio=5 tid=7 Waiting
-  | group="system" sCount=1 ucsCount=0 flags=1 obj=0x2000338 self=0x7b0e28629fc0
-  | sysTid=3768 nice=4 cgrp=top-app sched=0/0 handle=0x7b0d095c40c0
-  | state=S schedstat=( 4701894 112638324 78 ) utm=0 stm=0 core=1 HZ=100
---
-"main" prio=6 tid=1 Native
-  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72284f78 self=0x7b0e28607380
-  | sysTid=662 nice=-2 cgrp=foreground sched=0/0 handle=0x7b0ffc094038
+SDK 37, ABIs x86_64,arm64-v8a
+installed previous release
+fixtures in /sdcard/Download: annotated-editable.pdf annotated-page.pdf big1700.pdf latin1.txt locked.pdf long.log notes.md sample.pdf wrap.txt 
+Performing Streamed Install
+Success
+shots: "Highlight" not on screen
+shots: "Replace" not found
+big PDF: opened 1700 pages in 52 ms; measured all 1700 pages in 410 ms
+LeanReader: edge touch at y 60, thumb 13+157 shown, grabbed
+LeanReader: thumb released on page 5 of 5
+LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
+LeanReader: thumb released on page 1699 of 1700
+screenshots: 30
+Events injected: 2500
+Events injected: 2500
+Events injected: 2500
+Events injected: 2500
+Events injected: 2500
+Events injected: 899
+Events injected: 2500
+Events injected: 2500
+crashes=0 anrs=0 monkey-reports=0
+DEVICE TEST PASSED
