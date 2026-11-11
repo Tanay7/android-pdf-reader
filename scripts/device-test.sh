@@ -73,7 +73,10 @@ if [ -n "${Y1:-}" ]; then
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
   # new tools on the same page: edit text (cover and replace on Android 16 without QPR2), a stamp with its handles
-  tap_text "✎"; tap_text "Edit PDF text"; adb shell input tap $(pt 135 74); sleep 3; adb shell input text "Edited"; tap_menu Replace; shot edit-text 3
+  ui | grep -q 'text="Copy"' && { adb shell input tap $(pt 300 700); sleep 1; } # a selection still open would take the next tap
+  tap_text "✎"; tap_text "Edit PDF text"; adb shell input tap $(pt 135 74); sleep 3; adb shell input text "Edited"
+  adb shell input keyevent KEYCODE_BACK; sleep 1                                  # hides the keyboard (the dialog stays)
+  tap_menu Replace; shot edit-text 3
   tap_text "More options"; tap_menu Insert; tap_menu "Stamp…"; tap_menu APPROVED; shot stamp-select 2
 else echo "shots: PDF view not found"; fi
 tap_text "More options"; tap_menu "Pen & highlighter…"; shot pen-dialog 1; tap_menu OK
@@ -103,7 +106,7 @@ if adb shell ls "$DL/big1700.pdf" >/dev/null 2>&1; then
   ms=$(grep -o "opened 1700 pages in [0-9]* ms" logcat.txt | tail -1 | grep -o "[0-9]* ms" | grep -o "[0-9]*")
   echo "big PDF: $(grep -o "opened 1700 pages in [0-9]* ms" logcat.txt | tail -1); $(grep -o "measured all 1700 pages in [0-9]* ms" logcat.txt | tail -1)"
   if [ -z "$ms" ] || [ "$ms" -gt 10000 ]; then echo "FAIL: the 1,700-page PDF took ${ms:-?} ms to open"; exit 1; fi
-  if [ -n "${Y1:-}" ]; then adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+60)) $((X1-8)) $((Y1-10)) 700"; shot big-pdf-end 3; fi
+  if [ -n "${Y1:-}" ]; then adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+24)) $((X1-8)) $((Y1-10)) 700"; shot big-pdf-end 3; fi
 fi
 grep -oE "LeanReader: (edit|edge touch|thumb).*" logcat.txt | tail -12   # which text-edit path ran; scroll-thumb grabs
 view locked.pdf 4; shot password 0
@@ -129,7 +132,8 @@ echo "crashes=$crash anrs=$anr monkey-reports=$mon"
 if [ "$crash" -gt 0 ] || [ "$anr" -gt 0 ] || [ "$mon" -gt 0 ]; then
   grep -B2 -A40 "FATAL EXCEPTION" logcat.txt | grep -A40 "Process: $PKG" | head -120
   grep -h -A30 "CRASH: $PKG" monkey-*.txt | head -80
-  if [ "$anr" -gt 0 ]; then                                   # what blocked the main thread
+  if [ "$anr" -gt 0 ]; then                                   # what blocked the main thread, and what monkey started just before
+    grep -h "Allowing start\|NOT RESPONDING" monkey-*.txt | grep -B6 "NOT RESPONDING" | head -30
     grep -A14 "ANR in $PKG" logcat.txt | head -45
     adb root >/dev/null 2>&1; sleep 3; timeout 60 adb wait-for-device
     adb shell 'f=$(ls -t /data/anr/anr_* 2>/dev/null | head -1); echo "trace: $f"; [ -n "$f" ] && grep -A40 "^\"main\"" "$f" | head -45'

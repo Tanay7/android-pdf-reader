@@ -457,10 +457,13 @@ public class MainActivity extends Activity {
         try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
         open(u, false);
     }
-    /** newWindow: its own task and window, side by side on tablets, foldables and in desktop windowing. */
+    /** newWindow: its own task and window (a separate window in desktop windowing; beside this one in split screen). */
     void open(Uri u, boolean newWindow) {
         Intent i = new Intent(this, ViewerActivity.class).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        if (newWindow) i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK | Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+        if (newWindow) { // its own task and window; side by side only when the screen is already split
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            if (isInMultiWindowMode()) i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+        }
         startActivity(i);
     }
 

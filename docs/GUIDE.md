@@ -237,7 +237,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 ---
 
 ## Known limits
-- **Android 17:** the app is built and checked against Android 17's SDK, but the automated on-device test only runs on Android 16 (GitHub's Android 17 emulator does not boot reliably yet).
+- **Android 17:** the app is built against Android 17's SDK and the automated on-device test runs on both Android 16 and Android 17 emulators. The Android 17 one is still marked experimental because GitHub's Android 17 image is slow and flaky.
 - **Very large PDFs** are read where they are (memory-mapped), so the contents, saving and page tools work at any size the phone can store. Files over 2 GB are the exception: those can only be read.
 - **Editing PDF text** in the PDF itself needs Android 17 or Android 16 QPR2; see [Editing PDF text](#editing-pdf-text) for its other limits. Elsewhere the app covers and replaces.
 - **Trim white margins** uses one crop for all pages, so a page with content close to its edge can be cut; turn it off for such pages.
