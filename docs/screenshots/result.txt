@@ -3,25 +3,16 @@ installed previous release
 fixtures in /sdcard/Download: annotated-editable.pdf annotated-page.pdf big1700.pdf latin1.txt locked.pdf long.log notes.md sample.pdf wrap.txt 
 Performing Streamed Install
 Success
-shots: "More options" not on screen
-shots: "Insert" not found
-shots: "Stamp…" not found
-shots: "APPROVED" not found
-shots: "More options" not on screen
-shots: "Pen & highlighter…" not found
-shots: "OK" not found
-shots: "More options" not on screen
-shots: "Pages (thumbnails, rotate, delete, merge…)" not found
-shots: "More options" not on screen
-shots: "Text-only view" not found
-big PDF: opened 1700 pages in 72 ms; measured all 1700 pages in 483 ms
+big PDF: opened 1700 pages in 33 ms; measured all 1700 pages in 270 ms
+LeanReader: edit: covered and replaced on page 1 (this Android has no text-object editing)
 LeanReader: edge touch at y 60, thumb 12+144 shown, grabbed
 LeanReader: thumb released on page 5 of 5
-LeanReader: edge touch at y 60, thumb 0+48 shown, not grabbed
+LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
+LeanReader: thumb released on page 1699 of 1700
 screenshots: 30
 Events injected: 2500
 Events injected: 2500
-Events injected: 2500
+Events injected: 2282
 Events injected: 2500
 Events injected: 2500
 Events injected: 2500
