@@ -1,23 +1,23 @@
-11-11 02:29:35.881  8200  8223 W Monkey  : PID: 3671
-11-11 02:29:35.881  8200  8223 W Monkey  : Reason: Input dispatching timed out (Application does not have a focused window).
-11-11 02:29:35.881  8200  8223 W Monkey  : Parent: io.github.tanay7.reader/.ViewerActivity
-11-11 02:29:35.881  8200  8223 W Monkey  : ErrorId: 4336586b-d064-40ad-a5b7-e26e6adbbefd
-11-11 02:29:35.881  8200  8223 W Monkey  : Frozen: false
-11-11 02:29:35.881  8200  8223 W Monkey  : Load: 8.9 / 7.25 / 5.73
-11-11 02:29:35.881  8200  8223 W Monkey  : ----- Output from /proc/pressure/memory -----
-11-11 02:29:35.881  8200  8223 W Monkey  : some avg10=0.00 avg60=0.00 avg300=0.00 total=785314
-11-11 02:29:35.881  8200  8223 W Monkey  : full avg10=0.00 avg60=0.00 avg300=0.00 total=499590
-11-11 02:29:35.881  8200  8223 W Monkey  : ----- End output from /proc/pressure/memory -----
-11-11 02:29:35.881  8200  8223 W Monkey  : ----- Output from /proc/pressure/cpu -----
-11-11 02:29:35.881  8200  8223 W Monkey  : some avg10=25.56 avg60=30.80 avg300=24.11 total=227844679
-11-11 02:29:35.881  8200  8223 W Monkey  : full avg10=0.00 avg60=0.00 avg300=0.00 total=0
-11-11 02:29:35.881  8200  8223 W Monkey  : ----- End output from /proc/pressure/cpu -----
-trace: /data/anr/anr_2026-11-11-02-29-34-842
+11-11 02:59:32.589  8734  8744 W Monkey  : PID: 3756
+11-11 02:59:32.589  8734  8744 W Monkey  : Reason: Input dispatching timed out (Application does not have a focused window).
+11-11 02:59:32.589  8734  8744 W Monkey  : Parent: io.github.tanay7.reader/.ViewerActivity
+11-11 02:59:32.589  8734  8744 W Monkey  : ErrorId: 0f607f76-71e0-44f5-8b6e-e58af5e2dba3
+11-11 02:59:32.589  8734  8744 W Monkey  : Frozen: false
+11-11 02:59:32.589  8734  8744 W Monkey  : Load: 9.28 / 7.65 / 5.15
+11-11 02:59:32.589  8734  8744 W Monkey  : ----- Output from /proc/pressure/memory -----
+11-11 02:59:32.589  8734  8744 W Monkey  : some avg10=0.02 avg60=0.07 avg300=0.02 total=912293
+11-11 02:59:32.589  8734  8744 W Monkey  : full avg10=0.00 avg60=0.03 avg300=0.00 total=610736
+11-11 02:59:32.589  8734  8744 W Monkey  : ----- End output from /proc/pressure/memory -----
+11-11 02:59:32.589  8734  8744 W Monkey  : ----- Output from /proc/pressure/cpu -----
+11-11 02:59:32.589  8734  8744 W Monkey  : some avg10=24.07 avg60=34.86 avg300=25.67 total=204507077
+11-11 02:59:32.589  8734  8744 W Monkey  : full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+11-11 02:59:32.589  8734  8744 W Monkey  : ----- End output from /proc/pressure/cpu -----
+trace: /data/anr/anr_2026-11-11-02-59-31-674
 "main" prio=5 tid=1 Native
-  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72d98f88 self=0x77ae32409be0
-  | sysTid=3671 nice=-10 cgrp=top-app sched=0/0 handle=0x77b02f21d038
-  | state=S schedstat=( 12305612459 20585088617 46414 ) utm=740 stm=490 core=3 HZ=100
-  | stack=0x7fffe12ed000-0x7fffe12ef000 stackSize=8188KB
+  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72284f78 self=0x7b0e28607380
+  | sysTid=3756 nice=-10 cgrp=top-app sched=0/0 handle=0x7b0ffc094038
+  | state=S schedstat=( 11685080857 20454172735 47963 ) utm=700 stm=468 core=3 HZ=100
+  | stack=0x7ffe4aaee000-0x7ffe4aaf0000 stackSize=8188KB
   | held mutexes=
   native: #00 pc 0005dfea  /apex/com.android.runtime/lib64/bionic/libc.so (__epoll_pwait+10) (BuildId: aa76614279c09bc4bbbbbec6ba4a811e)
   native: #01 pc 00017780  /system/lib64/libutils.so (android::Looper::pollOnce+352) (BuildId: b7a1c04525d0c043cfcd4ee3f13e4762)
@@ -31,30 +31,30 @@ trace: /data/anr/anr_2026-11-11-02-29-34-842
   at java.lang.reflect.Method.invoke(Native method)
   at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:575)
   at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:939)
-DumpLatencyMs: 0.335645
+DumpLatencyMs: 0.513925
 
-"ReferenceQueueDaemon" daemon prio=5 tid=6 Waiting
-  | group="system" sCount=1 ucsCount=0 flags=1 obj=0x20001f8 self=0x77ae324126f0
-  | sysTid=3683 nice=4 cgrp=top-app sched=0/0 handle=0x77ad336260c0
-  | state=S schedstat=( 196090846 263735568 531 ) utm=9 stm=10 core=2 HZ=100
-  | stack=0x77ad33523000-0x77ad33525000 stackSize=1036KB
+"FinalizerDaemon" daemon prio=5 tid=6 Waiting
+  | group="system" sCount=1 ucsCount=0 flags=1 obj=0x2000298 self=0x7b0e28624c50
+  | sysTid=3767 nice=4 cgrp=top-app sched=0/0 handle=0x7b0d096d40c0
+  | state=S schedstat=( 75490431 63039137 88 ) utm=4 stm=2 core=0 HZ=100
+  | stack=0x7b0d095d1000-0x7b0d095d3000 stackSize=1036KB
   | held mutexes=
   at java.lang.Object.wait(Native method)
-  - waiting on <0x0128339e> (a java.lang.Class<java.lang.ref.ReferenceQueue>)
+  - waiting on <0x0aa85630> (a java.lang.Object)
   at java.lang.Object.wait(Object.java:405)
-  at java.lang.Object.wait(Object.java:543)
-  at java.lang.Daemons$ReferenceQueueDaemon.runInternal(Daemons.java:262)
-  - locked <0x0128339e> (a java.lang.Class<java.lang.ref.ReferenceQueue>)
+  at java.lang.ref.ReferenceQueue.remove(ReferenceQueue.java:207)
+  - locked <0x0aa85630> (a java.lang.Object)
+  at java.lang.ref.ReferenceQueue.remove(ReferenceQueue.java:228)
+  at java.lang.Daemons$FinalizerDaemon.runInternal(Daemons.java:350)
   at java.lang.Daemons$Daemon.run(Daemons.java:135)
   at java.lang.Thread.run(Thread.java:1572)
-DumpLatencyMs: 112.499
+DumpLatencyMs: 97.7255
 
-"FinalizerDaemon" daemon prio=5 tid=7 Waiting
-  | group="system" sCount=1 ucsCount=0 flags=1 obj=0x2000298 self=0x77ae324142c0
-  | sysTid=3684 nice=4 cgrp=top-app sched=0/0 handle=0x77ad335160c0
-  | state=S schedstat=( 108731323 125457096 90 ) utm=4 stm=6 core=0 HZ=100
-  | stack=0x77ad33413000-0x77ad33415000 stackSize=1036KB
+"FinalizerWatchdogDaemon" daemon prio=5 tid=7 Waiting
+  | group="system" sCount=1 ucsCount=0 flags=1 obj=0x2000338 self=0x7b0e28629fc0
+  | sysTid=3768 nice=4 cgrp=top-app sched=0/0 handle=0x7b0d095c40c0
+  | state=S schedstat=( 4701894 112638324 78 ) utm=0 stm=0 core=1 HZ=100
 --
 "main" prio=6 tid=1 Native
-  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72d98f88 self=0x77ae32409be0
-  | sysTid=661 nice=-2 cgrp=foreground sched=0/0 handle=0x77b02f21d038
+  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72284f78 self=0x7b0e28607380
+  | sysTid=662 nice=-2 cgrp=foreground sched=0/0 handle=0x7b0ffc094038
