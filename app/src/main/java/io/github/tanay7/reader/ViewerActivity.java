@@ -842,6 +842,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     // ---------- text-only view of a PDF (reflow) ----------
     void setReflow(boolean on) {
         if (on == reflow || pv == null || pv.n == 0) return;
+        stopAuto(); // each view has its own auto-scroll
         reflow = on;
         if (on) {
             int start = pv.curPage();
@@ -910,6 +911,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         textAcc += textAuto * getResources().getDisplayMetrics().density * dt;
         int px = (int) textAcc; textAcc -= px;
         View v = scroller();
+        if (v == null) { textAuto = 0; return; }
         if (px > 0) { if (v instanceof ListView) ((ListView) v).scrollListBy(px); else v.scrollBy(0, px); }
         if (dt > 0 && !v.canScrollVertically(1)) { stopAuto(); return; }
         v.postOnAnimation(textScroll);
@@ -978,7 +980,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             long t0 = SystemClock.uptimeMillis();
             AlertDialog d = new AlertDialog.Builder(this).setTitle("Recognizing text").setCancelable(false)
                     .setMessage("0 of " + pages.length + " pages · " + threads + " in parallel (" + cores + " cores)").setNegativeButton("Stop", null).create();
-            AtomicBoolean stop = pv.ocrPages(pages, threads, (k, t) -> { if (d.isShowing()) d.setMessage(k + " of " + t + " pages · " + threads + " in parallel (" + cores + " cores)"); }, res -> {
+            AtomicBoolean stop = pv.ocrPages(pages, threads, (k, t) -> { if (!Ui.gone(this) && d.isShowing()) d.setMessage(k + " of " + t + " pages · " + threads + " in parallel (" + cores + " cores)"); }, res -> {
+                if (Ui.gone(this)) return;
                 if (d.isShowing()) d.dismiss();
                 if (res == null) { Ui.toast(this, "Stopped"); return; }
                 showText("Text of " + pages.length + " pages · " + (SystemClock.uptimeMillis() - t0) / 1000 + " s", res);
@@ -1151,7 +1154,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case STOPFIND: if (pv != null) pv.stopSearch(); break;
             case PAGES: if (pv != null && pv.n > 0) { pages = new Pages(this, pv); pages.show(); } break;
             case REFLOW: setReflow(!reflow); break;
-            case TRIM: if (pv != null) { boolean on = !pv.trimmed(); if (on) Ui.toast(this, "Finding the margins…"); pv.trim(on, this::invalidateOptionsMenu); } break;
+            case TRIM: if (pv != null) { boolean on = !pv.trimmed(); if (on) Ui.toast(this, "Finding the margins…"); pv.trimMargins(on, this::invalidateOptionsMenu); } break;
             case TURN: if (pv != null) { pv.turn = (pv.turn + 90) % 360; frame.deg = pv.turn; frame.requestLayout(); invalidateOptionsMenu(); } break;
             case VOL: toggle("vol", false); break;
             case AUTO: autoScroll(); break;

@@ -371,7 +371,7 @@ public final class PdfView extends View {
                 ui.post(() -> { size(w, h); layout(); n = c; formsEdited |= re; // layout() first: page positions must exist as soon as n > 0, even before the view has a size
                     relayout(); invalidate(); done.accept(null);
                     Log.i(TAG, "opened " + c + " pages in " + (SystemClock.uptimeMillis() - t0) + " ms"); });
-                if (c > 0) bg(() -> measure(rr, kn, 0, t0));
+                if (c > 0) bg(() -> measurePages(rr, kn, 0, t0));
             } catch (Exception e) {
                 try { f.close(); } catch (Exception ignored) { }
                 ui.post(() -> done.accept(e));
@@ -379,7 +379,7 @@ public final class PdfView extends View {
         });
     }
     /** Worker: real sizes of pages not measured yet, about 40 ms at a time, then the next slice queues behind page renders. */
-    void measure(PdfRenderer rr, boolean[] kn, int from, long t0) {
+    void measurePages(PdfRenderer rr, boolean[] kn, int from, long t0) {
         if (rr != pdf || closed) return;
         long end = SystemClock.uptimeMillis() + 40; int i = from;
         ArrayList<float[]> got = new ArrayList<>();
@@ -388,7 +388,7 @@ public final class PdfView extends View {
             try (PdfRenderer.Page p = rr.openPage(i)) { got.add(new float[]{i, p.getWidth(), p.getHeight()}); kn[i] = true; } catch (Exception e) { return; }
         }
         if (!got.isEmpty()) ui.post(() -> resized(got));
-        if (i < kn.length) { int nx = i; bg(() -> measure(rr, kn, nx, t0)); }
+        if (i < kn.length) { int nx = i; bg(() -> measurePages(rr, kn, nx, t0)); }
         else Log.i(TAG, "measured all " + kn.length + " pages in " + (SystemClock.uptimeMillis() - t0) + " ms");
     }
     /** Real page sizes arrived: re-layout where they differ from the estimate, keeping the reading position. */
@@ -442,7 +442,7 @@ public final class PdfView extends View {
 
     // ---------- trimmed margins ----------
     /** One crop for all pages from the ink on up to 8 sample pages (the current ones and some spread through the file). */
-    void trim(boolean on, Runnable done) {
+    void trimMargins(boolean on, Runnable done) {
         if (!on || n == 0) { setCrop(new float[]{0, 0, 1, 1}); done.run(); return; }
         int c = n, cur = curPage();
         bg(() -> {
@@ -1206,7 +1206,7 @@ public final class PdfView extends View {
                 Bitmap bb = b;
                 pool.execute(() -> {
                     try { if (!stop.get()) { String s = Ocr.run(c, bb); out[idx] = s == null ? "" : s.trim(); } }
-                    finally { bb.recycle(); free.release(); int d = fin.incrementAndGet(); ui.post(() -> progress.accept(d, pages.length)); }
+                    finally { bb.recycle(); free.release(); int d = fin.incrementAndGet(); ui.post(() -> { if (!closed) progress.accept(d, pages.length); }); }
                 });
             }
             free.acquireUninterruptibly(threads); // every worker has finished
@@ -1214,7 +1214,7 @@ public final class PdfView extends View {
             StringBuilder s = new StringBuilder();
             for (int k = 0; k < pages.length; k++) if (out[k] != null && !out[k].isEmpty()) s.append("--- Page ").append(pages[k] + 1).append(" ---\n").append(out[k]).append("\n\n");
             String res = s.toString().trim();
-            ui.post(() -> done.accept(stop.get() ? null : res));
+            ui.post(() -> { if (!closed) done.accept(stop.get() ? null : res); }); // nothing is shown once the document is closed
         }, "ocr-feeder").start();
         return stop;
     }
