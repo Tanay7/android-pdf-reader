@@ -1,32 +1,23 @@
+SDK 36, ABIs x86_64,arm64-v8a
+installed previous release
+fixtures in /sdcard/Download: annotated-editable.pdf annotated-page.pdf big1700.pdf latin1.txt locked.pdf long.log notes.md sample.pdf wrap.txt 
+Performing Streamed Install
 Success
-shots: "Pen" not on screen
-shots: "Edit PDF text" not on screen
-shots: "Replace" not on screen
-shots: "Insert" not on screen
-shots: "Stamp…" not on screen
-shots: "APPROVED" not on screen
 shots: "More options" not on screen
-shots: "Pen & highlighter" not on screen
-shots: "Trim white margins" not on screen
-shots: "View" not on screen
-shots: "Trim white margins" not on screen
+shots: "Insert" not found
+shots: "Stamp…" not found
+shots: "APPROVED" not found
 shots: "More options" not on screen
-shots: "View" not on screen
-shots: "Rotate view" not on screen
+shots: "Pen & highlighter…" not found
+shots: "OK" not found
 shots: "More options" not on screen
-shots: "View" not on screen
-shots: "Rotate view" not on screen
+shots: "Pages (thumbnails, rotate, delete, merge…)" not found
 shots: "More options" not on screen
-shots: "View" not on screen
-shots: "Rotate view" not on screen
-shots: "More options" not on screen
-shots: "View" not on screen
-shots: "Rotate view" not on screen
-shots: "OK" not on screen
-shots: "More options" not on screen
-shots: "Contents" not on screen
-shots: "Rotated page" not on screen
-big PDF: opened 1700 pages in 57 ms; measured all 1700 pages in 367 ms
+shots: "Text-only view" not found
+big PDF: opened 1700 pages in 72 ms; measured all 1700 pages in 483 ms
+LeanReader: edge touch at y 60, thumb 12+144 shown, grabbed
+LeanReader: thumb released on page 5 of 5
+LeanReader: edge touch at y 60, thumb 0+48 shown, not grabbed
 screenshots: 30
 Events injected: 2500
 Events injected: 2500
