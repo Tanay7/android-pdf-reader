@@ -10,6 +10,11 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- apps that offer "process text" actions (e.g. an offline dictionary), listed in the PDF text-selection menu -->
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
     </queries>
     <application
         android:allowBackup="false"

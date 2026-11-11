@@ -1,6 +1,6 @@
 # Lean Reader
 
-## [⬇ Download the latest APK (v2.5)](release/LeanReader.apk?raw=true)
+## [⬇ Download the latest APK (v3.0)](release/LeanReader.apk?raw=true)
 
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
@@ -11,10 +11,11 @@ Developed by **Tanay C**. A lightweight PDF and text reader, viewer and annotato
 It works **fully offline**. The manifest removes the internet permission, so Android blocks every connection from the app. Everything it needs, including the OCR engine and its English model, is inside the APK.
 
 ## Features at a glance
-- **Built-in file browser** (Downloads, Documents, internal storage, SD cards), recent files with reading progress, Share and Open-with support, and a "Continue reading" launcher shortcut
-- **PDF reading:** scroll or page-by-page, two-page spreads, sharp zoom, a draggable scroll bar, table of contents, links, bookmarks, search with a results list, focus mode, theme tinting (night mode), read aloud and OCR
-- **PDF annotating:** pen, highlighter, shapes, text boxes, sticky notes, text-selection highlights, eraser, undo/redo, form filling. Save a copy with your annotations (drawn into the pages so every app shows them, or as editable annotations), export a flattened copy, or print.
-- **Text files:** highlights and notes, editing with save, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print
+- **Built-in file browser** (Downloads, Documents, internal storage, SD cards, and folders picked with Android's folder picker, which need no "All files access"), sort by name, date or size, rename, delete, open in a new window, new text file, pictures to PDF, recent files with reading progress, Share and Open-with support, and a "Continue reading" launcher shortcut
+- **PDF reading:** big documents open at once (1,700 pages are no slower than 1), scroll or page-by-page, two-page spreads, sharp zoom, page thumbnails, a draggable scroll bar, table of contents, links with a way back, bookmarks, search that shows matches as it finds them, text-only view, trimmed margins, rotate view, auto-scroll, volume-key page turns, focus mode, theme tinting (night mode), read aloud, and OCR of many pages on every processor core
+- **PDF annotating:** pen and highlighter with thickness, shapes, text boxes, stamps, signatures, pictures, sticky notes, highlight / underline / strike-out / squiggly on text, select-move-resize, eraser, undo/redo, form filling, and editing the PDF's own text (Android 17 and 16 QPR2) or cover and replace (any Android 16). Save a copy with your annotations, export a flattened copy, save a page as a picture, or print.
+- **Page tools:** rotate, delete, reorder and insert blank pages, merge PDFs, extract pages, all saved as a new PDF
+- **Text files:** highlights and notes, editing with save, find and replace, word count, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print
 - 45 themes, any screen size, and keyboard and mouse support
 
 Every feature, gesture and menu is described in the **[guide](docs/GUIDE.md)**.
@@ -26,19 +27,20 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 ## Tests
 | What | How |
 |---|---|
-| JVM unit tests (20): the PDF engine (parsing, outline, every page rotation, both save modes, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search) | `./gradlew testDebugUnitTest` |
-| Cross-engine check: MuPDF and poppler must open PDFs written by the app's engine in both save modes without repairs and draw each annotation where the app placed it | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
-| On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, scripted screenshots of the main screens, then 20,000 random GUI events (monkey); fails on any crash or ANR. Contact sheets of the screenshots from the last tagged run are in `docs/screenshots/`. An Android 17 emulator job also runs, but it is experimental: GitHub's Android 17 image has not yet booted and run the test reliably | `scripts/device-test.sh` (CI) |
+| JVM unit tests (31): the PDF engine (parsing in place from heap and memory-mapped buffers, objects across the scanner's 1 MB window, outline, every page rotation, both save modes, underline/strike-out/squiggly, stamps, cover boxes, pictures, rewriting chosen pages, merging, pictures to PDF, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search, word count, page ranges, margin trimming, thread count) | `./gradlew testDebugUnitTest` |
+| Cross-engine check: MuPDF and poppler must open PDFs written by the app's engine without repairs and draw every annotation kind where the app placed it, on every page rotation and in both save modes; rewritten and merged files must keep their pages' size, rotation, text and outline; pictures to PDF must show the picture | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
+| On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, a 1,700-page PDF must show its first page within 10 s, scripted screenshots of the main screens and new tools, then 20,000 random GUI events (monkey); fails on any crash or ANR. Contact sheets of the screenshots from the last tagged run are in `docs/screenshots/`. An Android 17 emulator job also runs, but it is experimental: GitHub's Android 17 image has not yet booted and run the test reliably | `scripts/device-test.sh` (CI) |
 | Static analysis: Android lint | `./gradlew lintDebug` |
 
 ## Code
 | File | What it does |
 |---|---|
-| `PdfView.java` | rendering, layouts, gestures, annotations, selection, links, forms, search |
-| `PdfLite.java` | small built-in PDF engine: outline (TOC) and the editable-annotation writer |
-| `Core.java` | pure helpers: page layout, tint matrix, text decoding, search, point encoding |
+| `PdfView.java` | rendering, lazy page sizes, layouts, gestures, annotations, select/move/resize, text editing, selection, links and back history, forms, search, auto-scroll, parallel OCR, saving |
+| `PdfLite.java` | small built-in PDF engine: reads files in place, outline (TOC), the annotation writer, page rewriting (rotate, delete, reorder, merge, extract) and pictures to PDF |
+| `Pages.java` | page thumbnails and page tools |
+| `Core.java` | pure helpers: page layout, tint matrix, text decoding, search, point encoding, counts, page ranges, margin trimming |
 | `ViewerActivity.java` | PDF/text UI, menus, text editing/Markdown, read aloud, print, persistence |
-| `MainActivity.java` / `Ui.java` | file browser and recents, themes, dialogs, About, shortcut |
-| `Ocr.java` | offline OCR (Tesseract + `assets/tessdata/eng.traineddata`) |
+| `MainActivity.java` / `Ui.java` | file browser (incl. picked folders), file actions, new text file, pictures to PDF, recents, themes, dialogs, About, shortcut |
+| `Ocr.java` | offline OCR (Tesseract + `assets/tessdata/eng.traineddata`), one engine per thread |
 
 Third-party code in the APK, used only for OCR: Tesseract4Android (Apache-2.0), which bundles Tesseract (Apache-2.0), Leptonica (BSD-2-Clause), libpng (libpng licence) and libjpeg. This software is based in part on the work of the Independent JPEG Group.

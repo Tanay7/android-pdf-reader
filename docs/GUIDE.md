@@ -2,7 +2,7 @@
 
 Lean Reader is a PDF and text reader, viewer and annotator for **Android 16 and 17**. It runs completely offline: the app has no internet permission, so nothing you open ever leaves your device.
 
-**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
+**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -18,15 +18,24 @@ Lean Reader is a PDF and text reader, viewer and annotator for **Android 16 and 
 ## Home & file browser
 The app opens straight into a **built-in file browser**.
 
-- **First launch:** tap the banner **"Allow file access…"**, switch on *Allow access to manage all files*, and go back. Android 11+ requires this permission for an app to list documents in Downloads, Documents and similar folders. Lean Reader only uses it to show and open your files, and it cannot go online.
+- **First launch:** tap the banner **"Allow file access…"**, switch on *Allow access to manage all files*, and go back. Android 11+ requires this permission for an app to list documents in Downloads, Documents and similar folders. Lean Reader only uses it to show and open your files, and it cannot go online. **Prefer not to?** Tap **+ Add folder** instead and pick just the folders the app may see.
 - **Places bar** (top row, swipe sideways for more):
   - **★ Recent**: files you opened, with progress ("p. 42/300", "37%") and when you last read them.
   - **Downloads**, **Documents**, **Internal shared storage**, **SD card / USB drive** (one chip per storage volume).
-  - **Open with system picker…**: the Android picker, which also reaches Google Drive and other providers. Use it if you prefer not to grant file access.
+  - **📁 folders you added** with **+ Add folder** (Android's own folder picker): browse, open, rename and delete inside them without *All files access*. Long-press such a chip to remove it from the bar; the folder itself is not touched.
+  - **Open with system picker…**: the Android picker, which also reaches Google Drive and other providers.
 - **Browsing:** tap a folder to enter it. **⬆ Up one level** (or the back gesture) goes up. Back from the top of a storage goes to Recent, and back from Recent leaves the app. The app reopens in the last folder you used.
 - Folders are listed first, then PDFs and text files (`pdf, txt, md, log, json, xml, csv, yaml, ini, html, srt, tex`, source code and more). Each card shows type, size and date. Hidden files are not shown.
-- **Menu (⋮):** *Sort by date* (newest first; off = A–Z) and *Theme*.
-- **Recent:** long-press a card to remove it from the list. This doesn't delete the file.
+- **Menu (⋮):**
+  - **New text file…** (Ctrl+N): creates an empty file in the folder you're browsing (or wherever you choose in the system's save screen) and opens it ready to type.
+  - **Pictures to PDF…**: pick one or more photos or images; each becomes one page of a new PDF, upright and shaped like the picture (long side 842 pt, the height of A4), saved where you choose.
+  - **Sort by: Name / Date / Size**: tap to switch. Folders always come first; Date is newest first, Size largest first.
+  - **Theme** and **About**.
+- **Long-press a file or folder** for more:
+  - **Open in new window**: the document gets its own window, so two can sit side by side on tablets, foldables and in desktop windowing.
+  - **Rename…**: the file keeps its notes, bookmarks and place in Recent.
+  - **Delete…**: asks first. Folders can only be deleted when empty.
+- **Recent:** long-press a card for **Open in new window** or **Remove from recent files** (this doesn't delete the file).
 - **Other ways to open files:**
   - *Open with → Lean Reader* from any file manager.
   - **Share → Lean Reader** from WhatsApp, Gmail, Drive and other apps. Shared plain text opens too.
@@ -43,7 +52,7 @@ The app opens straight into a **built-in file browser**.
 | Pinch | Zoom 0.5×–8× (pages re-render sharp after you stop) |
 | Drag the bar on the right edge | Move quickly through the document. The bar appears whenever you scroll and hides after a moment; in page-by-page mode it flips through the pages. |
 | Double-tap | Toggle 2.5× zoom at that spot |
-| Tap a link | Internal links jump to their page. Web links ask *Open in browser? / Copy*. |
+| Tap a link | Internal links jump to their page (the back gesture returns, see below). Web links ask *Open in browser? / Copy*. |
 | Tap a form field | Fill it in (see [Forms](#filling-in-pdf-forms)) |
 | Tap a sticky note or text box | Edit or delete it |
 | Tap anywhere else | Toggle **focus mode** (full screen, no bars) |
@@ -51,17 +60,22 @@ The app opens straight into a **built-in file browser**.
 
 The pill at the bottom shows **page / total**. Your position and zoom are remembered for every document.
 
+**Big documents open at once.** Only the first page (and the page you were reading) is measured before the document appears; the other pages are measured in the background between page drawings. If a page turns out to be a different size, the layout adjusts without moving what you are reading.
+
 **Navigation (⋮ menu):**
+- **Pages (thumbnails, rotate, delete, merge…)**: a grid of page thumbnails. Tap one to go there. The same screen holds the [page tools](#page-tools-rotate-delete-reorder-merge-extract).
 - **Contents…**: the PDF's table of contents, indented by level with page numbers. Tap an entry to jump. Some PDFs simply don't include one.
 - **Go to page…**: type a page number.
+- **Back to page N**: after any jump (a link, Contents, Go to page, Bookmarks, Notes & highlights, a thumbnail or a search), the **back gesture** and this menu item return to where you were, step by step.
 - **Bookmark this page**: toggles a red ribbon on the page corner. **Bookmarks…** lists them; tap to jump. Ctrl+B also toggles.
+- **Text-only view**: shows each page's text as plain, wrapped text at your text size, handy on a phone. Back (or *Page view*) returns to the pages. It works best on simple one-column documents; tables and columns can come out mixed, and scanned pages have no text (use OCR).
 
 **Search:**
-1. Tap **🔍**, type a word or phrase and tap OK. All matches are highlighted, the first is selected in orange, and the match count is shown.
+1. Tap **🔍**, type a word or phrase and tap OK. The first match is shown as soon as it is found; the search continues in the background with a progress pill ("Searching… page 340 of 1700 · 12 found") while you keep reading. All matches are highlighted, the current one in orange, and the count is shown at the end. **Stop search** in the ⋮ menu stops it.
 2. **Next match / Previous match** step through them (Ctrl+G / Shift+Ctrl+G).
 3. **Search results…** lists every match with page number and surrounding text. Tap one to jump.
 
-**Selecting text:** long-press a word (Pan tool), keep your finger down and drag to extend, then lift. A floating menu offers **Copy**, **Highlight** (exactly on the text, in the highlight colour), **Note** (highlight plus a sticky note) and **Read aloud**. **Copy page text** in the ⋮ menu copies the whole current page.
+**Selecting text:** long-press a word (Pan tool), keep your finger down and drag to extend, then lift. A floating menu offers **Copy**, **Highlight** (exactly on the text, in the highlight colour), **Edit text** (see [Editing PDF text](#editing-pdf-text)), **Note** (highlight plus a sticky note), **Underline**, **Strike out**, **Squiggly** (in the pen colour), **Read aloud**, **Share**, and the "process text" actions of apps you have installed, such as an offline dictionary or translator. **Copy page text** in the ⋮ menu copies the whole current page.
 
 **Password-protected PDFs** ask for the password when opened.
 
@@ -69,6 +83,10 @@ The pill at the bottom shows **page / total**. Your position and zoom are rememb
 - **Page by page**: horizontal book-style paging that snaps to each page. The ←/→ keys turn pages.
 - **Two-page spread**: pages side by side (1–2, 3–4, …), great on tablets, foldables and landscape. It combines with either scrolling or paging.
 - **Tint pages with theme** (on by default): recolours pages to the theme's paper and ink. Dark themes become a true night mode. Turn it off to see original colours, including photos.
+- **Trim white margins**: hides the empty margins so the text fills the screen. The app looks at the ink on the current pages and a few others and uses one crop for every page, so pages line up. Turn it off if a page with content near its edge gets cut.
+- **Rotate view ↻**: turns the whole view by 90° at a time, for pages printed sideways. It doesn't change the file (see [page tools](#page-tools-rotate-delete-reorder-merge-extract) for that).
+- **Auto-scroll…**: scrolls by itself at the speed you pick (1–20); in page-by-page mode it turns a page every few seconds instead. Touching the page stops it.
+- **Volume keys turn pages**: volume down = next page, volume up = previous.
 - **Focus mode** and **Keep screen on** (on by default).
 
 ---
@@ -85,14 +103,43 @@ Choose a tool with the **tool button** (first icon in the toolbar; it shows the 
 | 📝 Sticky note | Tap where it should go, then type. It shows as a yellow dot. |
 | T Text box | Tap, then type text that sits visibly on the page |
 | ╱ Line · ➚ Arrow · ▭ Rectangle · ◯ Oval | Drag from start to end (or corner to corner) |
+| ⬚ Select · move · resize | Tap an annotation to choose it, then drag it to move it. The **blue dot** resizes it (pen drawings, shapes, text boxes, stamps, pictures, signatures) and the **red dot** deletes it. Tap a chosen note, text box or stamp again to edit its text. Highlights and other text marks can be chosen and deleted. |
+| Aa Edit PDF text | Tap a word to change it (see [Editing PDF text](#editing-pdf-text)). Long-press and drag to choose more text. |
 
 - With a drawing tool active, **two fingers** scroll and zoom.
 - **Stylus:** once a pen is detected, the stylus draws and your fingers pan, so a resting palm won't draw. The stylus's eraser end always erases.
-- **↶ Undo / ↷ Redo** cover drawing, erasing and adding notes (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z).
-- **Colour…** sets the pen colour when Pen, a shape or Text box is active. Otherwise it sets the highlight colour, which is used by the highlighter and by text highlights. There are 8 colours.
-- **Edit or delete** a note or text box by tapping it. Clearing the text or pressing *Delete* removes it.
-- **Notes & highlights…** lists sticky notes, text boxes and text highlights by page; tap to jump. **Share notes (Markdown)** sends them as a Markdown list to any app.
+- **↶ Undo / ↷ Redo** cover drawing, erasing, adding, moving, resizing and editing annotations, and text edits (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z).
+- **Pen & highlighter…**: 8 colours and a thickness slider for each. The pen colour is used by the pen, shapes, text boxes, underline, strike-out and squiggly lines; the highlighter colour by the highlighter and text highlights.
+- **Insert ▸**
+  - **Signature…**: draw your signature once in the white box; it is remembered. Next time choose *Place my signature*. It lands in the middle of the page, ready to drag into place and resize. It is a drawn signature, not a certificate-based digital signature.
+  - **Picture…**: pick a photo or image (logo, scanned signature…). It is placed in the middle of the page to drag and resize. Pictures with transparency keep it.
+  - **Stamp…**: APPROVED, REJECTED, DRAFT, CONFIDENTIAL, PAID, FINAL, RECEIVED, today's date, or your own text, as a framed bold stamp.
+- **Edit or delete** a note, text box or stamp by tapping it. Clearing the text or pressing *Delete* removes it.
+- **Notes & highlights…** lists sticky notes, text boxes, stamps, replaced text and text marks by page; tap to jump. **Share notes (Markdown)** sends them, grouped by page, to any app; **Save notes as a file…** saves the same summary as a Markdown file.
 - Annotations save automatically inside the app as you work. Your PDF file is only changed when you save a copy (next sections).
+
+---
+
+## Editing PDF text
+Choose the **Aa Edit PDF text** tool and tap a word, or select text with a long-press and choose **Edit text**. Type the new text and choose:
+- **Replace** changes the text inside the PDF itself, **on Android 17, and on Android 16 with the QPR2 update** (or the matching Google Play system update), which added this to Android's own PDF engine. Nothing is added to the app's size. The change is saved with **Save copy with annotations…**, and Undo reverts it. Limits:
+  - The edited text keeps the document's own font. PDFs usually contain only the letters they use, so a letter the original never used may show as blank. If that happens, undo and use *Cover & replace*.
+  - PDFs store text in pieces (a line, a word, sometimes single letters). Replace works when the chosen text sits inside one piece and appears there only once; otherwise the app uses cover and replace and says why.
+  - Paragraphs do not re-flow as in a word processor.
+- **Cover & replace** (the only choice on other Android 16 phones) paints a white box over the old text and writes the new text on top in a Helvetica-like font. It works in every app and when printed, and you can edit or delete it like a text box. **The old text is still in the file underneath**, so it is not a way to remove private information.
+- Scanned pages are pictures with no text to edit: use a text box, or OCR to get the text.
+- Any change to a PDF breaks a digital signature it may carry. This is true in every editor.
+
+---
+
+## Page tools: rotate, delete, reorder, merge, extract
+Open **⋮ → Pages (thumbnails, rotate, delete, merge…)**. Long-press thumbnails to select them (tap selects more once one is chosen), then use the buttons at the bottom:
+- **↻ Rotate / ↺ Rotate**: turn the selected pages a quarter turn.
+- **Delete**: drop the selected pages.
+- **◀ Earlier / Later ▶**: move the selected pages one place.
+- **+ Blank page**: insert an empty page after the selection (the size of the page before it).
+- **+ Add PDF…**: append the pages of other PDFs (merge). Password-protected files can't be added; open one and save a copy without a password first.
+- **Save as new PDF…**: writes the result as a new file, either all pages or only the selected ones (**extract**). The open document never changes. The new file keeps the pages' text, links, form fields and outline (from the first document); your annotations, form entries and text edits become part of the pages; password protection is removed. Pages that were deleted or not extracted are really gone from the new file, not just hidden. When it is done, *Open it* opens the new file.
 
 ---
 
@@ -112,6 +159,7 @@ Form entries stay with the open document and survive screen rotation and theme c
   - **Editable annotations:** they are stored as PDF annotations that desktop editors such as Acrobat can move or delete. Android's built-in PDF engine, which Lean Reader uses, does not draw pen annotations, so pen drawings in such a copy do not show in Lean Reader or in other Android apps that rely on it. Highlights, text boxes and notes do show.
   - Either way the original content is kept byte-for-byte and the additions are appended, so the file stays a normal PDF.
 - **Export flattened PDF…**: every page is redrawn as an image (~144 dpi) with annotations baked in. It looks the same everywhere, but text in the copy is no longer selectable. Use it for encrypted PDFs, where annotations can't be embedded.
+- **Save page as picture (PNG)…**: the current page as an image (up to twice its size, 16 megapixels at most), with your annotations.
 - **Print…** (Ctrl+P): the system print dialog. PDFs print with your annotations (as part of the page) and form entries, and you can also *Save as PDF* from here. Password-protected PDFs print as rendered pages.
 
 ---
@@ -126,6 +174,8 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 - **Notes & highlights…** lists every highlight with its note; tap to jump and select it. **Share notes (Markdown)** exports them as quotes plus notes.
 - **Bookmark this spot / Bookmarks…** bookmarks the line at the top of the screen.
 - **Find / Next / Previous / Search results…** work as for PDFs, with case-insensitive matching and results shown as lines.
+- **Find and replace…**: *Replace next* replaces the next match after the cursor and selects the result; *Replace all* replaces every match at once (case-insensitive). Editing turns on by itself; Undo reverts.
+- **Word count**: words, characters (with and without spaces) and lines, plus the selection's counts when text is selected.
 - **Editing:**
   1. Tap **Edit text** to type. Undo/redo appear in the toolbar, and highlights move with the text.
   2. Tap **Done editing** to save back to the file, if it's writable (files opened from the built-in browser usually are).
@@ -136,6 +186,7 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
   - **Line numbers**: shown in the left margin.
   - **Markdown formatting** (.md files): styles headings, **bold**, *italic*, `code`, quotes, links and lists. The markup stays visible.
   - **Encoding…**: the app detects UTF-8, UTF-16 with BOM, and Windows-1252. If characters look wrong, pick the right one (UTF-16, Cyrillic, Japanese, Chinese, Korean…). Saving keeps that encoding.
+  - **Auto-scroll…** and **Volume keys turn pages** (one screen at a time), as for PDFs.
   - **Focus mode** (press back to exit) and **Keep screen on**.
 - **Print…** lays the text out on A4 pages, including your highlights.
 
@@ -143,7 +194,8 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 
 ## Read aloud & OCR
 - **Read aloud** (⋮ menu, or on a selection): PDFs are read from the current page and continue page after page, following along. Text files are read from the top of the screen. Tap **Stop reading aloud** to stop. Only **voices already installed on the phone** are used. The app picks the best offline voice for your device language.
-- **Recognize text (OCR)…**: reads the text of a scanned page or photo PDF using the bundled Tesseract engine and English model. A dialog shows the text with **Copy** and **Read aloud**. It takes a few seconds per page and works best on clear, upright scans. Read aloud uses OCR automatically on pages without a text layer.
+- **Recognize text (OCR)…**: reads the text of the current page of a scanned or photo PDF using the bundled Tesseract engine and English model. A dialog shows the text with **Copy** and **Save…** (a text file). It takes a few seconds per page and works best on clear, upright scans. Read aloud uses OCR automatically on pages without a text layer.
+- **Recognize text on many pages…**: type pages such as `1-20, 25`. The app uses **every processor core** at once: it counts the cores when you start and runs one recognizer per core, fewer if free memory is short, and shows how many run in parallel. Pages are prepared one at a time, so memory stays bounded. **Stop** ends it after the pages in progress. The result shows each page under a heading, ready to copy or save.
 
 ---
 
@@ -163,7 +215,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 ## Keyboard & mouse
 | Keys | Action |
 |---|---|
-| Ctrl+O | Open with system picker (home) |
+| Ctrl+O · Ctrl+N | Open with system picker · new text file (home) |
 | Ctrl+F · Ctrl+G · Shift+Ctrl+G | Find · next · previous |
 | Ctrl+Z · Ctrl+Y / Ctrl+Shift+Z | Undo · redo |
 | Ctrl+S · Ctrl+P · Ctrl+B | Save · print · bookmark |
@@ -178,14 +230,18 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **No internet:** the app's manifest removes the network permissions, so Android blocks every connection from the app. The OCR engine and language model are bundled inside the APK.
 - **Annotations, bookmarks and reading positions** are stored privately inside the app, one small file per document. Your documents are not modified unless you *Save*, *Save as* or *Save copy*.
 - **Recent files and settings** are also stored privately. Cloud backup and phone-to-phone transfer of app data are both switched off, so this data stays on the device.
-- Annotations belong to a file's location. If you move or rename a file, or open it through a different route (picker vs browser), it starts without them. Embed them with *Save copy with annotations* to keep them with the file.
+- Annotations belong to a file's location. Renaming a file in the app's browser keeps them, and deleting it there removes them. If you move or rename a file in another app, or open it through a different route (picker vs browser), it starts without them. Embed them with *Save copy with annotations* to keep them with the file.
+- **Signature, pictures:** your saved signature (strokes only) and inserted pictures are kept privately inside the app, like annotations.
 - Uninstalling removes all of the app's private data.
 
 ---
 
 ## Known limits
 - **Android 17:** the app is built and checked against Android 17's SDK, but the automated on-device test only runs on Android 16 (GitHub's Android 17 emulator does not boot reliably yet).
-- **Very large PDFs (over roughly 60 MB):** reading works, but the table of contents and *Save copy with annotations* are unavailable. Use *Export flattened PDF*.
+- **Very large PDFs** are read where they are (memory-mapped), so the contents, saving and page tools work at any size the phone can store. Files over 2 GB are the exception: those can only be read.
+- **Editing PDF text** in the PDF itself needs Android 17 or Android 16 QPR2; see [Editing PDF text](#editing-pdf-text) for its other limits. Elsewhere the app covers and replaces.
+- **Trim white margins** uses one crop for all pages, so a page with content close to its edge can be cut; turn it off for such pages.
+- **Signatures** are drawn signatures, not certificate-based digital signatures.
 - **Password-protected PDFs:** annotations cannot be added to a copy. *Export flattened PDF* and *Print* still include them.
 - **Text boxes with non-Latin characters** (for example Hindi or Chinese) are saved as "?" by *Save copy with annotations*; the app tells you when that happens. *Export flattened PDF* keeps them.
 - **OCR** recognises English only.
@@ -201,5 +257,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 | Read aloud does nothing | Install or enable a text-to-speech engine and download an offline voice: Settings › System › Languages › Text-to-speech output |
 | OCR returns nothing | The page may be blank or very low resolution. Only English is bundled. |
 | Copy page text is empty | It's a scanned page with no text layer. Use *Recognize text (OCR)*. |
+| Edited PDF text has missing letters | The PDF's font lacks them. Undo, then use *Cover & replace*. |
+| Text-only view shows "No text on this page" | It's a scanned page. Use *Recognize text (OCR)*. |
 | Annotations missing after moving a file | They're tied to the old location. Open it from the old place, or embed them with *Save copy with annotations*. |
 | Couldn't embed annotations | The PDF is encrypted or unusual. Use *Export flattened PDF*. |

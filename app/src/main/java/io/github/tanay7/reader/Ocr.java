@@ -10,7 +10,8 @@ import java.io.OutputStream;
 
 /** Offline OCR: bundled Tesseract engine + English model from assets/tessdata. Never touches the network. */
 final class Ocr {
-    static synchronized String run(Context c, Bitmap b) {
+    /** Copies the model out of the APK once; returns the folder Tesseract reads, or null. */
+    static synchronized File model(Context c) {
         try {
             File dir = new File(c.getFilesDir(), "ocr"), f = new File(dir, "tessdata/eng.traineddata");
             if (!f.exists()) {
@@ -19,12 +20,19 @@ final class Ocr {
                 try (InputStream in = c.getAssets().open("tessdata/eng.traineddata"); OutputStream o = new FileOutputStream(tmp)) { in.transferTo(o); }
                 if (!tmp.renameTo(f)) return null;
             }
-            TessBaseAPI t = new TessBaseAPI();
-            if (!t.init(dir.getAbsolutePath(), "eng")) { t.recycle(); return null; }
-            t.setImage(b);
-            String s = t.getUTF8Text();
-            t.recycle();
-            return s;
+            return dir;
         } catch (Throwable e) { return null; }
+    }
+    /** Text in the picture. Thread-safe: each call has its own engine, so pages can be recognized on several cores at once. */
+    static String run(Context c, Bitmap b) {
+        File dir = model(c);
+        if (dir == null) return null;
+        TessBaseAPI t = new TessBaseAPI();
+        try {
+            if (!t.init(dir.getAbsolutePath(), "eng")) return null;
+            t.setImage(b);
+            return t.getUTF8Text();
+        } catch (Throwable e) { return null; }
+        finally { t.recycle(); }
     }
 }

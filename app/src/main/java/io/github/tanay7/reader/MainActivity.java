@@ -1,13 +1,23 @@
 package io.github.tanay7.reader;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
 import android.provider.Settings;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
@@ -30,19 +40,33 @@ import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/** Home: built-in file browser (Downloads, Documents, every storage volume) plus recent files, as an adaptive grid. */
+/**
+ * Home: built-in file browser (Downloads, Documents, every storage volume, and folders chosen with Android's folder
+ * picker, which need no "All files access"), recent files, file actions, new text files and pictures-to-PDF.
+ */
 public class MainActivity extends Activity {
     static final Pattern DOCS = Pattern.compile("(?i).+\\.(pdf|txt|text|md|markdown|mdown|log|json|xml|csv|tsv|ini|cfg|conf|yaml|yml|toml|html?|srt|vtt|tex|rst|org|adoc"
             + "|java|kts?|py|js|ts|c|cc|cpp|h|hpp|cs|go|rs|rb|php|swift|sh|bat|gradle|properties|sql|lua)$");
     static final String UP = "UP";
+    static final int RQ_PICK = 1, RQ_TREE = 2, RQ_NEW = 3, RQ_IMGS = 4, RQ_IMGPDF = 5;
+    static final String[] SORTS = {"Name", "Date", "Size"};
+    /** A file or folder inside a folder chosen with the system folder picker. */
+    static final class Doc { final String id, name, mime; final long size, mod; Doc(String id, String name, String mime, long size, long mod) { this.id = id; this.name = name; this.mime = mime; this.size = size; this.mod = mod; } boolean dir() { return Document.MIME_TYPE_DIR.equals(mime); } }
+
     GridView grid; LinearLayout chips; TextView path, empty; Button grant; int[] t;
-    File dir; // null = recent files
+    File dir;                                        // a folder on storage (all-files access), or
+    Uri tree; final ArrayList<String[]> crumbs = new ArrayList<>(); // a picked folder: {document id, name} from its top to here; neither = recent files
     boolean asked, backOn;
+    ArrayList<Uri> imgs = new ArrayList<>();         // pictures waiting for "Pictures to PDF"'s destination
     final ArrayList<Object> rows = new ArrayList<>();
     final ArrayList<String> roots = new ArrayList<>(); // storage volume roots: "Up" stops there
     final OnBackInvokedCallback back = this::up;
@@ -55,12 +79,15 @@ public class MainActivity extends Activity {
             TextView tv = v != null ? (TextView) v : new TextView(MainActivity.this);
             Object o = rows.get(i);
             String meta, title;
-            if (o == UP) { meta = "⬆  Up one level"; title = label(dir.getParentFile()); }
+            if (o == UP) { meta = "⬆  Up one level"; title = tree != null ? crumbs.get(crumbs.size() - 2)[1] : label(dir.getParentFile()); }
             else if (o instanceof File) {
                 File f = (File) o;
                 title = f.getName();
-                meta = f.isDirectory() ? "📁  Folder" : (title.toLowerCase(Locale.ROOT).endsWith(".pdf") ? "PDF" : "TEXT") + "  ·  "
-                        + Formatter.formatShortFileSize(MainActivity.this, f.length()) + "  ·  " + DateUtils.getRelativeTimeSpanString(f.lastModified());
+                meta = f.isDirectory() ? "📁  Folder" : kind(title) + "  ·  " + Formatter.formatShortFileSize(MainActivity.this, f.length()) + "  ·  " + DateUtils.getRelativeTimeSpanString(f.lastModified());
+            } else if (o instanceof Doc) {
+                Doc d = (Doc) o;
+                title = d.name;
+                meta = d.dir() ? "📁  Folder" : kind(title) + "  ·  " + Formatter.formatShortFileSize(MainActivity.this, d.size) + (d.mod > 0 ? "  ·  " + DateUtils.getRelativeTimeSpanString(d.mod) : "");
             } else {
                 JSONArray r = (JSONArray) o; String prog = r.optString(3, ""); long when = r.optLong(4, 0);
                 title = r.optString(1);
@@ -77,6 +104,7 @@ public class MainActivity extends Activity {
             return tv;
         }
     };
+    static String kind(String name) { return name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? "PDF" : "TEXT"; }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -87,7 +115,7 @@ public class MainActivity extends Activity {
         HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); hs.addView(chips);
         root.addView(hs);
         grant = new Button(this); grant.setAllCaps(false); grant.setTextSize(15);
-        grant.setText("Allow file access to browse your PDFs and text files here\nLean Reader has no internet access, so your files never leave this device");
+        grant.setText("Allow file access to browse all your PDFs and text files here, or use “+ Add folder” to pick just some folders\nLean Reader has no internet access, so your files never leave this device");
         grant.setOnClickListener(v -> askAccess());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(p, p / 2, p, 0);
         root.addView(grant, lp);
@@ -100,13 +128,7 @@ public class MainActivity extends Activity {
         grid.setHorizontalSpacing(p / 2); grid.setVerticalSpacing(p / 2); grid.setPadding(p, p / 2, p, p);
         grid.setClipToPadding(false); grid.setDrawSelectorOnTop(true); grid.setEmptyView(empty); grid.setAdapter(adapter);
         grid.setOnItemClickListener((a, v, i, id) -> click(rows.get(i)));
-        grid.setOnItemLongClickListener((a, v, i, id) -> {
-            if (!(rows.get(i) instanceof JSONArray)) return false;
-            String key = ((JSONArray) rows.get(i)).optString(0); JSONArray rec = Ui.recents(this), keep = new JSONArray();
-            for (int k = 0; k < rec.length(); k++) if (rec.optJSONArray(k) != null && !key.equals(rec.optJSONArray(k).optString(0))) keep.put(rec.optJSONArray(k));
-            Ui.saveRecents(this, keep); refresh(); Ui.toast(this, "Removed from recent files");
-            return true;
-        });
+        grid.setOnItemLongClickListener((a, v, i, id) -> { actions(rows.get(i)); return true; });
         root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
         Ui.content(this, root);
         if (Environment.isExternalStorageManager()) { // land straight in the file browser
@@ -117,7 +139,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (asked && dir == null && Environment.isExternalStorageManager()) { asked = false; dir = downloads(); }
+        if (asked && dir == null && tree == null && Environment.isExternalStorageManager()) { asked = false; dir = downloads(); }
         Ui.apply(this); refresh();
     }
     static File downloads() { return Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS); }
@@ -134,23 +156,51 @@ public class MainActivity extends Activity {
     static String label(File d) {
         return d.getPath().replace(Environment.getExternalStorageDirectory().getPath(), "Internal storage").replaceAll("^/+", "").replace("/", "  ›  ");
     }
-    void up() { go(parent()); } // above a storage root: back to recent files
+    /** Up one folder; above a storage root or a picked folder's top: back to recent files. */
+    void up() {
+        if (tree != null) { if (crumbs.size() > 1) { crumbs.remove(crumbs.size() - 1); refresh(); grid.setSelection(0); } else { tree = null; refresh(); } return; }
+        go(parent());
+    }
     void go(File d) {
-        dir = d;
+        dir = d; tree = null;
         if (d != null) Ui.prefs(this).edit().putString("dir", d.getPath()).apply();
         refresh(); grid.setSelection(0);
     }
+    void goTree(Uri u, String name) {
+        dir = null; tree = u; crumbs.clear();
+        crumbs.add(new String[]{DocumentsContract.getTreeDocumentId(u), name});
+        refresh(); grid.setSelection(0);
+    }
+    Uri docUri(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree, id); }
     void click(Object o) {
         if (o == UP) up();
-        else if (o instanceof File) { File f = (File) o; if (f.isDirectory()) go(f); else open(Uri.fromFile(f)); }
-        else if (o instanceof JSONArray) open(Uri.parse(((JSONArray) o).optString(0)));
+        else if (o instanceof File) { File f = (File) o; if (f.isDirectory()) go(f); else open(Uri.fromFile(f), false); }
+        else if (o instanceof Doc) { Doc d = (Doc) o; if (d.dir()) { crumbs.add(new String[]{d.id, d.name}); refresh(); grid.setSelection(0); } else open(docUri(d.id), false); }
+        else if (o instanceof JSONArray) open(Uri.parse(((JSONArray) o).optString(0)), false);
+    }
+    /** Folders picked with the system picker: {uri, name}, still permitted. */
+    ArrayList<String[]> trees() {
+        ArrayList<String[]> out = new ArrayList<>();
+        JSONArray a; try { a = new JSONArray(Ui.prefs(this).getString("trees", "[]")); } catch (Exception e) { a = new JSONArray(); }
+        for (int i = 0; i < a.length(); i++) {
+            JSONArray e = a.optJSONArray(i);
+            if (e == null) continue;
+            String u = e.optString(0);
+            for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) if (p.getUri().toString().equals(u)) { out.add(new String[]{u, e.optString(1)}); break; }
+        }
+        return out;
+    }
+    void saveTrees(ArrayList<String[]> l) {
+        JSONArray a = new JSONArray();
+        for (String[] e : l) a.put(new JSONArray().put(e[0]).put(e[1]));
+        Ui.prefs(this).edit().putString("trees", a.toString()).apply();
     }
 
     void refresh() {
         t = Ui.colors(this);
         boolean ok = Environment.isExternalStorageManager();
         if (!ok) dir = null;
-        // places: Recent, Downloads, Documents, every storage volume; the most specific match is highlighted
+        // places: Recent, Downloads, Documents, every storage volume, picked folders; the most specific match is highlighted
         ArrayList<Object[]> places = new ArrayList<>();
         places.add(new Object[]{"★ Recent", null});
         if (ok) {
@@ -160,81 +210,306 @@ public class MainActivity extends Activity {
             for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes())
                 if (v.getDirectory() != null) { places.add(new Object[]{v.getDescription(this), v.getDirectory()}); roots.add(v.getDirectory().getPath()); }
         }
-        int sel = 0, best = -1;
+        int sel = tree != null ? -1 : 0, best = -1;
         for (int i = 1; i < places.size() && dir != null; i++) {
             String root = ((File) places.get(i)[1]).getPath();
             if ((dir.getPath() + "/").startsWith(root + "/") && root.length() > best) { best = root.length(); sel = i; }
         }
         chips.removeAllViews();
-        for (int i = 0; i < places.size(); i++) { File d = (File) places.get(i)[1]; chip((CharSequence) places.get(i)[0], i == sel, () -> go(d)); }
-        chip("Open with system picker…", false, this::pick);
+        for (int i = 0; i < places.size(); i++) { File d = (File) places.get(i)[1]; chip((CharSequence) places.get(i)[0], i == sel, () -> go(d), null); }
+        for (String[] tr : trees()) {
+            Uri u = Uri.parse(tr[0]);
+            chip("📁 " + tr[1], u.equals(tree), () -> goTree(u, tr[1]), () -> new AlertDialog.Builder(this).setMessage("Remove “" + tr[1] + "” from this list? Its files are not touched.")
+                    .setPositiveButton("Remove", (x, w) -> {
+                        try { getContentResolver().releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+                        ArrayList<String[]> l = trees(); l.removeIf(e -> e[0].equals(tr[0])); saveTrees(l);
+                        if (u.equals(tree)) tree = null;
+                        refresh();
+                    }).setNegativeButton(android.R.string.cancel, null).show());
+        }
+        chip("+ Add folder", false, () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), RQ_TREE), null);
+        chip("Open with system picker…", false, this::pick, null);
         grant.setVisibility(ok ? View.GONE : View.VISIBLE);
         grant.setBackground(Ui.round(t[3], Ui.dp(this, 16))); grant.setTextColor(Ui.dark(t[3]) ? 0xFFFFFFFF : 0xFF000000);
         path.setTextColor(t[2]); empty.setTextColor(t[2]);
         rows.clear();
-        if (dir == null) {
-            path.setText("Recent files · long-press to remove");
+        int sort = sort();
+        if (tree != null) {
+            StringBuilder ps = new StringBuilder();
+            for (String[] c : crumbs) ps.append(ps.length() == 0 ? "" : "  ›  ").append(c[1]);
+            path.setText(ps + " · long-press for more");
+            ArrayList<Doc> l = new ArrayList<>();
+            String id = crumbs.get(crumbs.size() - 1)[0];
+            try (Cursor c = getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
+                    new String[]{Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
+                while (c != null && c.moveToNext()) {
+                    Doc d = new Doc(c.getString(0), c.getString(1) == null ? "?" : c.getString(1), c.getString(2), c.isNull(3) ? 0 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4));
+                    if (!d.name.startsWith(".") && (d.dir() || DOCS.matcher(d.name).matches())) l.add(d);
+                }
+            } catch (Exception e) { Ui.toast(this, "This folder can't be read any more; remove it and add it again"); }
+            l.sort(order(x -> x.dir(), x -> x.name, x -> x.mod, x -> x.size, sort));
+            if (crumbs.size() > 1) rows.add(UP);
+            rows.addAll(l);
+            empty.setText("No folders, PDFs or text files here.");
+        } else if (dir == null) {
+            path.setText("Recent files · long-press for more");
             JSONArray r = Ui.recents(this);
             for (int i = 0; i < r.length(); i++) if (r.optJSONArray(i) != null) rows.add(r.optJSONArray(i));
-            empty.setText(ok ? "No recent files yet.\nPick a place above to browse your files." : "No recent files yet.\nAllow file access above to browse, or use “Open with system picker…”.");
+            empty.setText(ok ? "No recent files yet.\nPick a place above to browse your files." : "No recent files yet.\nAllow file access above, add a folder, or use “Open with system picker…”.");
         } else {
-            path.setText(label(dir));
+            path.setText(label(dir) + " · long-press for more");
             File[] fs = dir.listFiles(); ArrayList<File> l = new ArrayList<>();
             if (fs != null) for (File f : fs) if (!f.getName().startsWith(".") && (f.isDirectory() || DOCS.matcher(f.getName()).matches())) l.add(f);
-            boolean byDate = Ui.prefs(this).getBoolean("byDate", false);
-            l.sort((x, y) -> x.isDirectory() != y.isDirectory() ? (x.isDirectory() ? -1 : 1)
-                    : byDate ? Long.compare(y.lastModified(), x.lastModified()) : x.getName().compareToIgnoreCase(y.getName()));
+            l.sort(order(File::isDirectory, File::getName, File::lastModified, File::length, sort));
             if (parent() != null) rows.add(UP);
             rows.addAll(l);
             empty.setText("No folders, PDFs or text files here.");
         }
         adapter.notifyDataSetChanged();
-        boolean want = dir != null; // back gesture goes up a folder while browsing
+        boolean want = dir != null || tree != null; // back gesture goes up a folder while browsing
         if (want != backOn) {
             backOn = want;
             if (want) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
             else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
         }
     }
-    void chip(CharSequence label, boolean on, Runnable r) {
+    int sort() { return Ui.prefs(this).getInt("sort", Ui.prefs(this).getBoolean("byDate", false) ? 1 : 0) % 3; } // "byDate" was the old setting
+    /** Folders first, then by name (A-Z), date (newest first) or size (largest first). */
+    static <T> Comparator<T> order(java.util.function.Predicate<T> isDir, java.util.function.Function<T, String> name,
+                                   java.util.function.ToLongFunction<T> date, java.util.function.ToLongFunction<T> size, int by) {
+        return (x, y) -> isDir.test(x) != isDir.test(y) ? (isDir.test(x) ? -1 : 1)
+                : by == 1 ? Long.compare(date.applyAsLong(y), date.applyAsLong(x)) : by == 2 && !isDir.test(x) ? Long.compare(size.applyAsLong(y), size.applyAsLong(x))
+                : name.apply(x).compareToIgnoreCase(name.apply(y));
+    }
+    void chip(CharSequence label, boolean on, Runnable r, Runnable longPress) {
         Button c = new Button(this);
         c.setAllCaps(false); c.setText(label); c.setTextSize(14); c.setMinHeight(0); c.setMinimumHeight(0);
         int p = Ui.dp(this, 14); c.setPadding(p, 0, p, 0);
         c.setBackground(Ui.round(on ? t[3] : t[1], Ui.dp(this, 20)));
         c.setTextColor(on ? (Ui.dark(t[3]) ? 0xFFFFFFFF : 0xFF000000) : t[2]);
         c.setOnClickListener(v -> r.run());
+        if (longPress != null) c.setOnLongClickListener(v -> { longPress.run(); return true; });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(this, 40)); lp.setMargins(0, 0, Ui.dp(this, 8), 0);
         chips.addView(c, lp);
     }
 
+    // ---------- long-press actions ----------
+    void actions(Object o) {
+        if (o == UP) return;
+        ArrayList<CharSequence> labels = new ArrayList<>(); ArrayList<Runnable> acts = new ArrayList<>();
+        if (o instanceof JSONArray) {
+            Uri u = Uri.parse(((JSONArray) o).optString(0));
+            labels.add("Open in new window"); acts.add(() -> open(u, true));
+            labels.add("Remove from recent files"); acts.add(() -> { forget(u.toString()); refresh(); Ui.toast(this, "Removed from recent files"); });
+        } else if (o instanceof File) {
+            File f = (File) o;
+            if (!f.isDirectory()) { labels.add("Open in new window"); acts.add(() -> open(Uri.fromFile(f), true)); }
+            labels.add("Rename…"); acts.add(() -> rename(f.getName(), n -> {
+                File to = new File(f.getParentFile(), n);
+                if (to.exists()) return "There is already a file called " + n;
+                if (!f.renameTo(to)) return "Can't rename this file";
+                moved(Uri.fromFile(f).toString(), Uri.fromFile(to).toString(), n); return null;
+            }));
+            labels.add("Delete…"); acts.add(() -> delete(f.getName(), f.isDirectory(), () -> {
+                String[] in = f.isDirectory() ? f.list() : null;
+                if (in != null && in.length > 0) return "Only empty folders can be deleted here";
+                if (!f.delete()) return "Can't delete it";
+                forget(Uri.fromFile(f).toString()); return null;
+            }));
+        } else if (o instanceof Doc) {
+            Doc d = (Doc) o; Uri u = docUri(d.id);
+            if (!d.dir()) { labels.add("Open in new window"); acts.add(() -> open(u, true)); }
+            labels.add("Rename…"); acts.add(() -> rename(d.name, n -> {
+                try { Uri to = DocumentsContract.renameDocument(getContentResolver(), u, n); moved(u.toString(), to == null ? u.toString() : to.toString(), n); return null; }
+                catch (Exception e) { return "Can't rename it here"; }
+            }));
+            labels.add("Delete…"); acts.add(() -> delete(d.name, d.dir(), () -> {
+                if (d.dir()) try (Cursor c = getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, d.id), new String[]{Document.COLUMN_DOCUMENT_ID}, null, null, null)) {
+                    if (c != null && c.getCount() > 0) return "Only empty folders can be deleted here";
+                } catch (Exception e) { return "Can't read the folder"; }
+                try { if (!DocumentsContract.deleteDocument(getContentResolver(), u)) return "Can't delete it"; } catch (Exception e) { return "Can't delete it here"; }
+                forget(u.toString()); return null;
+            }));
+        }
+        if (labels.isEmpty()) return;
+        new AlertDialog.Builder(this).setItems(labels.toArray(new CharSequence[0]), (x, i) -> acts.get(i).run()).show();
+    }
+    /** Asks for a new name; do returns an error to show, or null when done. */
+    void rename(String old, java.util.function.Function<String, String> doIt) {
+        Ui.prompt(this, "Rename", old, null, v -> {
+            String n = v == null ? "" : v.trim();
+            if (n.isEmpty() || n.equals(old)) return;
+            if (n.contains("/") || n.equals(".") || n.equals("..")) { Ui.toast(this, "A name can't contain “/”"); return; }
+            String err = doIt.apply(n);
+            Ui.toast(this, err != null ? err : "Renamed"); refresh();
+        });
+    }
+    void delete(String name, boolean folder, java.util.function.Supplier<String> doIt) {
+        new AlertDialog.Builder(this).setMessage("Delete " + (folder ? "the folder " : "") + "“" + name + "”? This can't be undone.")
+                .setPositiveButton("Delete", (x, w) -> { String err = doIt.get(); Ui.toast(this, err != null ? err : "Deleted"); refresh(); })
+                .setNegativeButton(android.R.string.cancel, null).show();
+    }
+    /** Drops a deleted file from the recent files, with its notes, so a new file of the same name starts clean. */
+    void forget(String key) {
+        if (!side(key).delete() && side(key).exists()) Ui.toast(this, "Its notes could not be removed");
+        JSONArray rec = Ui.recents(this), keep = new JSONArray();
+        for (int k = 0; k < rec.length(); k++) if (rec.optJSONArray(k) != null && !key.equals(rec.optJSONArray(k).optString(0))) keep.put(rec.optJSONArray(k));
+        Ui.saveRecents(this, keep);
+    }
+    /** Notes, bookmarks and position of a document (ViewerActivity's sidecar file, named by the document's address). */
+    File side(String key) { return new File(getFilesDir(), Integer.toHexString(key.hashCode()) + ".json"); }
+    /** A renamed file keeps its place in the recent files and its notes. */
+    void moved(String from, String to, String name) {
+        File a = side(from), b = side(to);
+        if (a.exists() && !b.exists() && !a.renameTo(b)) Ui.toast(this, "Its notes could not be moved to the new name");
+        JSONArray rec = Ui.recents(this);
+        for (int k = 0; k < rec.length(); k++) {
+            JSONArray e = rec.optJSONArray(k);
+            if (e != null && from.equals(e.optString(0))) try { e.put(0, to); e.put(1, name); } catch (Exception ignored) { }
+        }
+        Ui.saveRecents(this, rec);
+    }
+
+    // ---------- menu ----------
     @Override public boolean onCreateOptionsMenu(Menu m) {
-        m.add(0, 2, 0, "Sort by date").setCheckable(true).setChecked(Ui.prefs(this).getBoolean("byDate", false));
         m.add(0, 1, 0, "Theme").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        m.add(0, 4, 0, "New text file…");
+        m.add(0, 5, 0, "Pictures to PDF…");
+        m.add(0, 2, 0, "Sort by: " + SORTS[sort()]);
         m.add(0, 3, 0, "About");
         return true;
     }
     @Override public boolean onOptionsItemSelected(MenuItem it) {
-        if (it.getItemId() == 1) Ui.pickTheme(this);
-        else if (it.getItemId() == 3) Ui.about(this);
-        else if (it.getItemId() == 2) { Ui.prefs(this).edit().putBoolean("byDate", !Ui.prefs(this).getBoolean("byDate", false)).apply(); invalidateOptionsMenu(); refresh(); }
+        int id = it.getItemId();
+        if (id == 1) Ui.pickTheme(this);
+        else if (id == 3) Ui.about(this);
+        else if (id == 2) { Ui.prefs(this).edit().putInt("sort", (sort() + 1) % 3).apply(); invalidateOptionsMenu(); refresh(); Ui.toast(this, "Sorted by " + SORTS[sort()].toLowerCase(Locale.ROOT)); }
+        else if (id == 4) newText();
+        else if (id == 5) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), RQ_IMGS);
         else return super.onOptionsItemSelected(it);
         return true;
     }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_O) { pick(); return true; }
+        if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_N) { newText(); return true; }
         return super.onKeyDown(k, e);
     }
+    /** New empty text file: in the folder being browsed, else wherever the system "save" screen puts it; opens ready to type. */
+    void newText() {
+        if (dir == null && tree == null) {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain").putExtra(Intent.EXTRA_TITLE, "Notes.txt"), RQ_NEW);
+            return;
+        }
+        Ui.prompt(this, "New text file", "Notes.txt", null, v -> {
+            String n = v == null ? "" : v.trim();
+            if (n.isEmpty()) return;
+            if (n.contains("/")) { Ui.toast(this, "A name can't contain “/”"); return; }
+            if (!n.contains(".")) n += ".txt";
+            try {
+                if (tree != null) {
+                    Uri u = DocumentsContract.createDocument(getContentResolver(), docUri(crumbs.get(crumbs.size() - 1)[0]), ViewerActivity.mime(n), n);
+                    if (u == null) throw new Exception();
+                    refresh(); edit(u);
+                } else {
+                    File f = new File(dir, n);
+                    if (f.exists()) { Ui.toast(this, "There is already a file called " + n); return; }
+                    if (!f.createNewFile()) throw new Exception();
+                    refresh(); edit(Uri.fromFile(f));
+                }
+            } catch (Exception e) { Ui.toast(this, "Can't create a file here"); }
+        });
+    }
+    void edit(Uri u) { startActivity(new Intent(this, ViewerActivity.class).setData(u).putExtra("edit", true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)); }
 
     void pick() {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "text/*", "application/json", "application/xml"}), 1);
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "text/*", "application/json", "application/xml"}), RQ_PICK);
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
-        if (rs != RESULT_OK || d == null || d.getData() == null) return;
-        try { getContentResolver().takePersistableUriPermission(d.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
-        open(d.getData());
+        if (rs != RESULT_OK || d == null) return;
+        Uri u = d.getData();
+        if (rq == RQ_IMGS) {
+            imgs = new ArrayList<>();
+            if (d.getClipData() != null) for (int i = 0; i < d.getClipData().getItemCount(); i++) imgs.add(d.getClipData().getItemAt(i).getUri());
+            else if (u != null) imgs.add(u);
+            if (!imgs.isEmpty()) startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf").putExtra(Intent.EXTRA_TITLE, "Pictures.pdf"), RQ_IMGPDF);
+            return;
+        }
+        if (u == null) return;
+        if (rq == RQ_IMGPDF) { picturesPdf(new ArrayList<>(imgs), u); return; }
+        if (rq == RQ_TREE) {
+            try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
+            catch (Exception e) { try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { } }
+            String name = "Folder";
+            try (Cursor c = getContentResolver().query(DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u)), new String[]{Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
+            } catch (Exception ignored) { }
+            ArrayList<String[]> l = trees(); String key = u.toString();
+            l.removeIf(e -> e[0].equals(key)); l.add(new String[]{key, name}); saveTrees(l);
+            goTree(u, name);
+            return;
+        }
+        if (rq == RQ_NEW) {
+            try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+            edit(u);
+            return;
+        }
+        try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
+        open(u, false);
     }
-    void open(Uri u) {
-        startActivity(new Intent(this, ViewerActivity.class).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    /** newWindow: its own task and window, side by side on tablets, foldables and in desktop windowing. */
+    void open(Uri u, boolean newWindow) {
+        Intent i = new Intent(this, ViewerActivity.class).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (newWindow) i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK | Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+        startActivity(i);
+    }
+
+    // ---------- pictures to PDF ----------
+    /** One page per picture, in the order picked: upright (EXIF), at most 2500 px, transparency on white, JPEG inside. */
+    void picturesPdf(ArrayList<Uri> list, Uri dest) {
+        Ui.toast(this, "Making a PDF of " + list.size() + (list.size() == 1 ? " picture…" : " pictures…"));
+        new Thread(() -> {
+            String err = null; int pages = 0;
+            try (OutputStream os = getContentResolver().openOutputStream(dest, "w")) {
+                pages = PdfLite.imagesPdf(list.size(), i -> jpeg(list.get(i)), new java.io.BufferedOutputStream(os, 1 << 16));
+                if (pages == 0) err = "none of the pictures could be read";
+            } catch (Throwable e) { err = e.getMessage(); }
+            if (err != null) try { DocumentsContract.deleteDocument(getContentResolver(), dest); } catch (Exception ignored) { }
+            String m = err; int n = pages;
+            runOnUiThread(() -> {
+                if (Ui.gone(this)) return;
+                if (m != null) { Ui.toast(this, "Can't make the PDF: " + m); return; }
+                new AlertDialog.Builder(this).setMessage("Made a PDF with " + n + (n == 1 ? " page." : " pages.")).setNegativeButton("Close", null)
+                        .setPositiveButton("Open it", (x, w) -> open(dest, false)).show();
+            });
+        }).start();
+    }
+    /** {JPEG bytes, width, height} of a picture, or null if it can't be read. */
+    Object[] jpeg(Uri u) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(u)) { BitmapFactory.decodeStream(in, null, o); }
+            if (o.outWidth <= 0) return null;
+            int ss = 1; while (Math.max(o.outWidth, o.outHeight) / ss > 2500) ss *= 2;
+            BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = ss;
+            Bitmap b;
+            try (InputStream in = getContentResolver().openInputStream(u)) { b = BitmapFactory.decodeStream(in, null, o2); }
+            if (b == null) return null;
+            int deg = 0;
+            try (InputStream in = getContentResolver().openInputStream(u)) {
+                int r = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                deg = r == ExifInterface.ORIENTATION_ROTATE_90 ? 90 : r == ExifInterface.ORIENTATION_ROTATE_180 ? 180 : r == ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0;
+            } catch (Exception ignored) { }
+            Bitmap w = Bitmap.createBitmap(deg % 180 == 0 ? b.getWidth() : b.getHeight(), deg % 180 == 0 ? b.getHeight() : b.getWidth(), Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(w); c.drawColor(Color.WHITE);
+            Matrix m = new Matrix(); m.postRotate(deg); // then back into view: (x,y) turned 90 lands at (-y,x), 180 at (-x,-y), 270 at (y,-x)
+            m.postTranslate(deg == 90 ? b.getHeight() : deg == 180 ? b.getWidth() : 0, deg == 180 ? b.getHeight() : deg == 270 ? b.getWidth() : 0);
+            c.drawBitmap(b, m, null); b.recycle();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            w.compress(Bitmap.CompressFormat.JPEG, 88, bo);
+            Object[] r = {bo.toByteArray(), w.getWidth(), w.getHeight()};
+            w.recycle();
+            return r;
+        } catch (Throwable e) { return null; }
     }
 }

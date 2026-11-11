@@ -15,6 +15,7 @@ def make(path, objstm):
         p = d.new_page(width=w, height=h); p.insert_text((40, 60), "Lean Reader test page", fontsize=14)
         if crop: p.set_cropbox(fitz.Rect(*crop))
         p.set_rotation(rot)
+    d[0].draw_rect(fitz.Rect(60, 240, 240, 320), color=(0, 0, 0), fill=(0, 0, 0))  # dark area for the cover-and-replace check (page 1, upright, no crop)
     x = d[2].get_contents()[0]  # page 3 leaves a tiny clip region set: drawings added as page content must not inherit it
     d.update_stream(x, b"0 0 1 1 re W n\n" + d.xref_stream(x))
     d.set_toc([[1, "One", 1], [2, "Two (child)", 2], [1, "Three", 3], [1, "Four", 4]])
@@ -68,5 +69,69 @@ for objstm, flat in ((False, False), (True, False), (False, True), (True, True))
         print(f"page {i} rot {specs[i][2]:3} display {pb.width}x{pb.height}: {'PASS' if not bad else 'FAIL ' + str(bad)}  annots={types}")
         ok &= not bad
         subprocess.run("rm -f pop*.ppm", shell=True)
+def near(px, rgb, tol=40): return all(abs(int(px[k]) - rgb[k]) <= tol for k in range(3))
+def band(pm, x0, x1, y0, y1, test):  # any pixel in the box (fractions of the page) passes test: every row, every 3rd column
+    return any(test(pm.pixel(x, y)) for y in range(int(y0 * pm.height), min(pm.height, int(y1 * pm.height) + 1)) for x in range(int(x0 * pm.width), int(x1 * pm.width), 3))
+def popper(path, i):
+    subprocess.run(["pdftoppm", "-r", "72", "-cropbox", "-f", str(i + 1), "-l", str(i + 1), path, "pp"], check=True)
+    f = sorted(glob.glob("pp*.ppm"))[-1]; w, h, data = ppm(f); subprocess.run("rm -f pp*.ppm", shell=True)
+    class PM:  # poppler pixels with the same interface as a MuPDF pixmap
+        width, height = w, h
+        def pixel(self, x, y): o = (y * w + x) * 3; return tuple(data[o:o + 3])
+    return PM()
+blue = lambda p: p[2] > 150 and p[0] < 110
+# ---- markup, stamp, cover and picture on every rotation, as annotations and as page content ----
+for flat in (False, True):
+    out = f"more{int(flat)}.pdf"
+    r = subprocess.run(["java", "-cp", "cls", "io.github.tanay7.reader.E2E", "more", "in00.pdf", out] + (["flat"] if flat else []), capture_output=True, text=True)
+    if r.returncode: print("JAVA FAIL", r.stderr[-800:]); ok = False; continue
+    a, b = fitz.open("in00.pdf"), fitz.open(out)
+    info = subprocess.run(["pdfinfo", out], capture_output=True, text=True)
+    good = (not b.is_repaired) and b.page_count == 4 and info.returncode == 0 and not info.stderr.strip()
+    print(f"\n== more annotations, page-content={flat}: MuPDF repaired {b.is_repaired}, poppler rc {info.returncode}")
+    for i in range(4):
+        types = sorted(x.type[1] for x in b[i].annots())
+        want = [] if flat else sorted(['FreeText', 'FreeText', 'Stamp', ['Underline', 'StrikeOut', 'Squiggly'][i % 3]])
+        checks = {"types": types == want}
+        for eng, pm in (("mupdf", b[i].get_pixmap()), ("poppler", popper(out, i))):
+            # the 2x2 picture keeps its corners: red top-left, blue top-right, green bottom-left, yellow bottom-right
+            checks[eng + "_pic"] = near(pm.pixel(int(.65 * pm.width), int(.125 * pm.height)), (255, 0, 0)) and near(pm.pixel(int(.75 * pm.width), int(.125 * pm.height)), (0, 0, 255)) \
+                and near(pm.pixel(int(.65 * pm.width), int(.175 * pm.height)), (0, 160, 0)) and near(pm.pixel(int(.75 * pm.width), int(.175 * pm.height)), (255, 255, 0))
+            checks[eng + "_line"] = band(pm, .4, .6, .80, .87, blue)
+            if i == 0: checks[eng + "_cover"] = not band(pm, .12, .38, .31, .39, lambda p: p[0] < 120)  # the dark area is hidden
+        if i == 0: checks["dark_before"] = band(a[0].get_pixmap(), .12, .38, .31, .39, lambda p: p[0] < 120)
+        bad = [k for k, v in checks.items() if not v]
+        print(f"page {i} rot {specs[i][2]:3}: {'PASS' if not bad else 'FAIL ' + str(bad)}  annots={types}")
+        good &= not bad
+    ok &= good
+# ---- chosen pages of two files: rotated, blank, reordered, merged ----
+r = subprocess.run(["java", "-cp", "cls", "io.github.tanay7.reader.E2E", "asm", "asm.pdf", "in00.pdf:3:90", "blank:200:300", "in10.pdf:0:0", "in10.pdf:2:180"], capture_output=True, text=True)
+if r.returncode: print("JAVA FAIL", r.stderr[-800:]); ok = False
+else:
+    b = fitz.open("asm.pdf"); info = subprocess.run(["pdfinfo", "asm.pdf"], capture_output=True, text=True)
+    rots = [p.rotation for p in b]; sizes = [(round(p.rect.width), round(p.rect.height)) for p in b]
+    words = lambda p: sorted(w[4] for w in p.get_text("words"))
+    texts = [words(b[i]) == (words(fitz.open(f)[k]) if f else []) for i, (f, k) in enumerate([("in00.pdf", 3), (None, 0), ("in10.pdf", 0), ("in10.pdf", 2)])]
+    toc = b.get_toc()
+    checks = {"not_repaired": not b.is_repaired, "pages": b.page_count == 4, "poppler": info.returncode == 0 and not info.stderr.strip(),
+              "rotations": rots == [0, 0, 0, 0], "sizes": sizes == [(495, 722), (200, 300), (600, 800), (300, 400)],
+              "text": all(texts), "outline_follows_page": [t for t in toc if t[1] == "Four"][0][2] == 1,
+              "renders": all(popper("asm.pdf", i).width > 0 for i in range(4))}
+    bad = [k for k, v in checks.items() if not v]
+    print(f"\n== assembled pages: {'PASS' if not bad else 'FAIL ' + str(bad)} rotations={rots} sizes={sizes} text={texts}")
+    ok &= not bad
+# ---- pictures to PDF ----
+pm = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 30), False); pm.set_rect(pm.irect, (0, 160, 0))
+open("g.jpg", "wb").write(pm.tobytes("jpeg"))
+r = subprocess.run(["java", "-cp", "cls", "io.github.tanay7.reader.E2E", "img", "img.pdf", "g.jpg", "40", "30"], capture_output=True, text=True)
+if r.returncode: print("JAVA FAIL", r.stderr[-800:]); ok = False
+else:
+    b = fitz.open("img.pdf"); info = subprocess.run(["pdfinfo", "img.pdf"], capture_output=True, text=True)
+    checks = {"not_repaired": not b.is_repaired, "pages": b.page_count == 1, "size": (round(b[0].rect.width), round(b[0].rect.height)) == (842, 632),
+              "poppler": info.returncode == 0 and not info.stderr.strip(), "mupdf_green": near(b[0].get_pixmap().pixel(400, 300), (0, 160, 0)),
+              "poppler_green": near(popper("img.pdf", 0).pixel(400, 300), (0, 160, 0))}
+    bad = [k for k, v in checks.items() if not v]
+    print(f"\n== pictures to PDF: {'PASS' if not bad else 'FAIL ' + str(bad)}")
+    ok &= not bad
 print("\nE2E RESULT:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

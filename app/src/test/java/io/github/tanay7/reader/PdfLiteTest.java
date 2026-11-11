@@ -188,8 +188,8 @@ public class PdfLiteTest {
         List<?> cs = R.list(page.get("/Contents"));
         assertEquals(2, cs.size());                                          // "q", then the drawings (this page had no content)
         PdfLite.Stream q = (PdfLite.Stream) R.resolve(cs.get(0)), ops = (PdfLite.Stream) R.resolve(cs.get(1));
-        assertEquals("q", new String(q.a, q.off, q.len, StandardCharsets.ISO_8859_1).trim());
-        String o = new String(ops.a, ops.off, ops.len, StandardCharsets.ISO_8859_1);
+        assertEquals("q", new String(q.raw(), StandardCharsets.ISO_8859_1).trim());
+        String o = new String(ops.raw(), StandardCharsets.ISO_8859_1);
         assertTrue(o.startsWith("Q\n"));
         Map<String, Object> xo = R.dict(R.dict(page.get("/Resources")).get("/XObject"));
         assertEquals(3, xo.size());
@@ -217,5 +217,102 @@ public class PdfLiteTest {
             for (int p = 0; p < L.pages.size(); p++) L.geom(p);
         }
         assertEquals(0, new PdfLite(new byte[0]).pages.size());
+    }
+
+    // ---------- reading in place, new builders, new files ----------
+    @Test(timeout = 20000) public void directAndPaddedBuffersParseLikeArrays() {
+        byte[] src = classic(fixture());
+        java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(src.length); direct.put(src); direct.flip(); // as a mapped file is read
+        checkStructure(new PdfLite(direct));
+        for (int shift = -12; shift <= 12; shift += 3) {   // objects across the scanner's 1 MB window boundary
+            byte[] pad = new byte[(1 << 20) + shift]; Arrays.fill(pad, (byte) 'x'); pad[0] = '%'; pad[pad.length - 1] = '\n';
+            byte[] all = new byte[pad.length + src.length];
+            System.arraycopy(pad, 0, all, 0, pad.length); System.arraycopy(src, 0, all, pad.length, src.length);
+            checkStructure(new PdfLite(all));
+        }
+    }
+
+    @Test public void numbersAreCopiedExactly() {
+        assertEquals("0.00048828125", PdfLite.exact(0.00048828125));
+        assertEquals("3", PdfLite.exact(3.0)); assertEquals("-2.5", PdfLite.exact(-2.5)); assertEquals("0.0000001", PdfLite.exact(1e-7));
+        StringBuilder sb = new StringBuilder(); PdfLite.ser(Arrays.asList(0.001, 612.0, -0.5), sb);
+        assertEquals("[0.001 612 -0.5 ]", sb.toString());
+    }
+
+    static String text(byte[] b) { return new String(b, StandardCharsets.ISO_8859_1); }
+    static byte[] run(PdfLite L) throws Exception { ByteArrayOutputStream o = new ByteArrayOutputStream(); L.write(o); return o.toByteArray(); }
+
+    @Test public void markupStampCoverAndPictureAnnotations() throws Exception {
+        PdfLite L = new PdfLite(classic(fixture()));
+        float[] r = {50, 60, 150, 72};
+        L.markup(0, 1, 0xFF0000FF, r, "under"); L.markup(1, 2, 0xFFFF0000, r, "strike"); L.markup(2, 3, 0xFF00FF00, r, "squiggle");
+        L.box(0, 10, 10, 20, 0xFFC62828, "PAID", true, 0, null);
+        L.box(1, 50, 60, 10, 0xFF000000, "new", false, 0xFFFFFFFF, r);
+        L.image(2, 5, 5, 40, 30, new byte[]{1, 2, 3, 4, 5, 6}, false, 2, 1, new byte[]{(byte) 255, 0});
+        String out = text(run(L));
+        for (String k : new String[]{"/Subtype /Underline", "/Subtype /StrikeOut", "/Subtype /Squiggly", "/Subtype /Stamp /Name /Image", "/SMask", "2 Tr", "/Border [0 0 2]"})
+            assertTrue(k, out.contains(k));
+        assertEquals(3, count(out, "/QuadPoints"));
+        PdfLite back = new PdfLite(latin1(out));
+        assertEquals(3, back.pages.size());
+        for (int p = 0; p < 3; p++) assertNotNull(back.list(back.dict(new PdfLite.Ref(back.pages.get(p), 0)).get("/Annots")));
+        PdfLite F = new PdfLite(classic(fixture())); F.flat = true;  // part of the page: no annotations, page content instead
+        F.markup(0, 1, 0xFF0000FF, r, "x"); F.image(0, 5, 5, 40, 30, new byte[]{9}, true, 1, 1, null);
+        String flat = text(run(F));
+        assertFalse(flat.contains("/Subtype /Underline")); assertTrue(flat.contains("/DCTDecode")); assertTrue(flat.contains("/LR"));
+    }
+    static int count(String s, String k) { int n = 0; for (int i = s.indexOf(k); i >= 0; i = s.indexOf(k, i + 1)) n++; return n; }
+
+    @Test public void assembledPagesKeepGeometryOutlineAndDropLeftOutPages() throws Exception {
+        PdfLite L = new PdfLite(classic(fixture()));
+        List<Object[]> spec = new ArrayList<>();
+        spec.add(new Object[]{L, 2, 90}); spec.add(new Object[]{null, 100f, 200f}); spec.add(new Object[]{L, 0, 0});
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        assertEquals(3, PdfLite.assemble(spec, o));
+        byte[] b = o.toByteArray(); String s = text(b);
+        PdfLite N = new PdfLite(b);
+        assertEquals(3, N.pages.size());
+        assertArrayEquals(new float[]{0, 0, 300, 400, 270}, N.geom(0), 0);   // own 180 + 90
+        assertArrayEquals(new float[]{0, 0, 100, 200, 0}, N.geom(1), 0);     // blank page
+        assertArrayEquals(new float[]{10, 20, 510, 720, 90}, N.geom(2), 0);  // inherited box and rotation now on the page
+        ArrayList<Object[]> ol = N.outline();
+        assertEquals(3, ol.size());
+        assertEquals(-1, ol.get(0)[1]);                                       // pointed at the page that was left out
+        assertEquals(0, ol.get(1)[1]);                                        // named destination follows its page
+        assertEquals(-1, ol.get(2)[1]);
+        int sx = Integer.parseInt(s.substring(s.lastIndexOf("startxref") + 10).trim().split("\\s")[0]);
+        assertEquals("xref", s.substring(sx, sx + 4));                       // valid xref offset
+        assertEquals(N.next - 1, count(s, " 0 obj\n"));                       // every object written once
+        Matcher m = Pattern.compile("(\\d{10}) 00000 n").matcher(s.substring(sx));
+        while (m.find()) { int at = Integer.parseInt(m.group(1)); assertTrue(s.startsWith(" 0 obj", s.indexOf(' ', at))); }
+        assertFalse(s.contains("/Type /Pages /Kids [3 0 R 6 0 R"));         // the old page tree is gone
+        assertEquals(3, count(s, "/Type /Page "));                          // pages left out are not in the file at all, not even linked to
+    }
+
+    @Test public void mergedDocumentsAndEncryptedRefusal() throws Exception {
+        PdfLite A = new PdfLite(classic(fixture())), B = new PdfLite(objectStream());
+        List<Object[]> spec = new ArrayList<>();
+        for (int i = 0; i < 3; i++) spec.add(new Object[]{A, i, 0});
+        for (int i = 0; i < 3; i++) spec.add(new Object[]{B, i, 0});
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        assertEquals(6, PdfLite.assemble(spec, o));
+        PdfLite N = new PdfLite(o.toByteArray());
+        assertEquals(6, N.pages.size());
+        for (int i = 0; i < 3; i++) assertArrayEquals(N.geom(i), N.geom(i + 3), 0);
+        String[] enc = fixture(); enc[0] = CATALOG;
+        byte[] e = text(classic(enc)).replace("/ID [<0a0b> <0a0b>]", "/ID [<0a0b> <0a0b>] /Encrypt 2 0 R").getBytes(StandardCharsets.ISO_8859_1);
+        List<Object[]> one = new ArrayList<>(); one.add(new Object[]{new PdfLite(e), 0, 0});
+        try { PdfLite.assemble(one, new ByteArrayOutputStream()); throw new AssertionError("encrypted input must be refused"); } catch (java.io.IOException ok) { }
+    }
+
+    @Test public void picturesBecomePagesOfTheirShape() throws Exception {
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        int n = PdfLite.imagesPdf(3, i -> i == 1 ? null : new Object[]{new byte[]{(byte) 0xFF, (byte) 0xD8, 1}, i == 0 ? 400 : 300, i == 0 ? 300 : 600}, o);
+        assertEquals(2, n);                                                   // the unreadable one is skipped
+        PdfLite N = new PdfLite(o.toByteArray());
+        assertEquals(2, N.pages.size());
+        assertArrayEquals(new float[]{0, 0, 842, 631.5f, 0}, N.geom(0), .01f);
+        assertArrayEquals(new float[]{0, 0, 421, 842, 0}, N.geom(1), .01f);
+        assertTrue(text(o.toByteArray()).contains("/Filter /DCTDecode"));
     }
 }

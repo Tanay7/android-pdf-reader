@@ -88,6 +88,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: A 1,700-page PDF for the load-time test (every 50th page landscape, so sizes must be corrected after opening)
+        run: |
+          pip install -q pymupdf
+          python - <<'PY'
+          import pymupdf as f
+          d = f.open(); txt = "The quick brown fox jumps over the lazy dog. " * 40
+          for i in range(1700):
+              p = d.new_page(width=842 if i % 50 == 49 else 595, height=595 if i % 50 == 49 else 842)
+              p.insert_text((72, 72), f"Page {i + 1} of the big test file", fontsize=14)
+              p.insert_textbox(f.Rect(72, 100, p.rect.width - 72, p.rect.height - 72), txt, fontsize=10)
+          d.save("testdata/big1700.pdf", garbage=3, deflate=True)
+          print(f"big1700.pdf: {d.page_count} pages")
+          PY
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ steps.img.outputs.api }}

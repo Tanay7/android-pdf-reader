@@ -7,6 +7,8 @@ import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import org.junit.Test;
 
@@ -176,5 +178,58 @@ public class CoreTest {
         assertArrayEquals(new float[]{1, 2}, Core.parse(" 1 x 2 "), 0); // junk tokens skipped
         assertEquals(0, Core.parse("").length);
         assertFalse(Core.pts(new float[]{5}, 0).contains("5"));
+    }
+
+    @Test public void wordCharacterAndLineCounts() {
+        assertArrayEquals(new int[]{0, 0, 0, 0}, Core.counts(""));
+        assertArrayEquals(new int[]{4, 21, 17, 2}, Core.counts("Hello  world\nnew line"));      // runs of spaces split once
+        assertArrayEquals(new int[]{2, 5, 3, 3}, Core.counts("a😀\n\nb"));                     // an emoji is one character
+        assertArrayEquals(new int[]{1, 4, 3, 2}, Core.counts("tab\n"));                          // a final newline starts a line
+        assertArrayEquals(new int[]{2, 3, 2, 1}, Core.counts("x y"));                       // no-break space separates words
+    }
+
+    @Test public void pageRanges() {
+        assertArrayEquals(new int[]{0, 1, 2, 4, 8, 9}, Core.ranges("1-3, 5, 9-", 10));
+        assertArrayEquals(new int[]{0, 1, 2}, Core.ranges("3-1", 10));                           // reversed range
+        assertArrayEquals(new int[]{1, 0}, Core.ranges("2, 2, 1-2", 10));                        // first-seen order, no repeats
+        assertArrayEquals(new int[]{0, 1}, Core.ranges("-2", 10));                               // open start
+        assertArrayEquals(new int[0], Core.ranges("0, 12", 10));                                 // nothing inside the document
+        assertArrayEquals(new int[0], Core.ranges("x", 10));
+        assertArrayEquals(new int[]{9}, Core.ranges(" 10 ,, ", 10));
+    }
+
+    @Test public void inkBoundsAndUniformTrim() {
+        int W = 0xFFFFFFFF, K = 0xFF000000;
+        int[] px = {W, W, W, W,  W, K, W, W,  W, W, 0xFFF0F0C0, W}; // 4 x 3; (2,2) is light yellow: blue 0xC0 < 235 counts as ink
+        assertArrayEquals(new int[]{1, 1, 3, 3}, Core.ink(px, 4, 3, 235));
+        assertEquals(null, Core.ink(new int[]{W, W, W, W}, 2, 2, 235));
+        List<int[]> boxes = new ArrayList<>();
+        boxes.add(new int[]{20, 10, 80, 90, 100, 100}); boxes.add(null); boxes.add(new int[]{30, 5, 90, 95, 100, 100});
+        assertArrayEquals(new float[]{.18f, .03f, .92f, .97f}, Core.trim(boxes, .02f), 1e-5f);   // union plus margin
+        List<int[]> narrow = new ArrayList<>(); narrow.add(new int[]{45, 40, 50, 60, 100, 100});
+        float[] t = Core.trim(narrow, 0);
+        assertEquals(.3f, t[2] - t[0], 1e-5f); assertEquals(.3f, t[3] - t[1], 1e-5f);             // never narrower than 30 %
+        assertTrue(t[0] <= .45f && t[2] >= .5f);                                                  // and still holds the ink
+        assertArrayEquals(new float[]{0, 0, 1, 1}, Core.trim(new ArrayList<>(), .02f), 0);        // blank pages: no crop
+        assertArrayEquals(new float[]{0, .3f}, Core.span(-.1f, .05f), 1e-5f);                    // pushed inside the page
+        assertArrayEquals(new float[]{.7f, 1}, Core.span(.95f, 1.2f), 1e-5f);
+    }
+
+    @Test public void threadCountFollowsCoresAndMemory() {
+        long mb = 1 << 20;
+        assertEquals(8, Core.threads(8, 4096 * mb, 160 * mb));
+        assertEquals(6, Core.threads(8, 1000 * mb, 160 * mb));
+        assertEquals(1, Core.threads(8, 0, 160 * mb));
+        assertEquals(1, Core.threads(1, 9999 * mb, 160 * mb));
+        assertEquals(2, Core.threads(2, -5, 0) + 1);                                              // nonsense input still gives 1
+    }
+
+    @Test public void findAllForReplace() {
+        assertArrayEquals(new int[]{0, 2, 5, 7}, Core.all("aXa xa A", "a"));
+        assertArrayEquals(new int[]{0, 2}, Core.all("aaaa", "aa"));                               // non-overlapping
+        assertArrayEquals(new int[0], Core.all("abc", ""));
+        assertArrayEquals(new int[0], Core.all("abc", "abcd"));
+        String big = "ab".repeat(40);
+        assertEquals(40, Core.all(big, "B").length);                                               // grows past its first buffer
     }
 }

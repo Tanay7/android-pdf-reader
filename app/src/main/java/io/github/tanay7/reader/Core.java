@@ -5,6 +5,8 @@ import java.nio.CharBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
 
 /** Pure-Java helpers (no Android types), shared by the UI and covered by JVM unit tests. */
 final class Core {
@@ -119,5 +121,78 @@ final class Core {
         int k = 0;
         for (String x : v) try { f[k] = Float.parseFloat(x); k++; } catch (NumberFormatException ignored) { }
         return Arrays.copyOf(f, k);
+    }
+
+    /** {words, characters, characters other than white space, lines}; characters are code points, so an emoji counts once. */
+    static int[] counts(String s) {
+        int w = 0, ns = 0, lines = s.isEmpty() ? 0 : 1; boolean in = false;
+        for (int i = 0; i < s.length(); ) {
+            int c = s.codePointAt(i); i += Character.charCount(c);
+            if (c == '\n') lines++;
+            if (Character.isWhitespace(c) || Character.isSpaceChar(c)) in = false;
+            else { ns++; if (!in) { w++; in = true; } }
+        }
+        return new int[]{w, s.codePointCount(0, s.length()), ns, lines};
+    }
+
+    /** Pages from text like "1-5, 8, 12-" (1-based, inclusive, an open end runs to the last page): 0-based, first-seen order, no repeats; empty if invalid. */
+    static int[] ranges(String spec, int n) {
+        LinkedHashSet<Integer> out = new LinkedHashSet<>();
+        for (String part : spec.split(",")) {
+            part = part.trim();
+            if (part.isEmpty()) continue;
+            int a, b, d = part.indexOf('-');
+            try {
+                if (d < 0) a = b = Integer.parseInt(part);
+                else { String x = part.substring(0, d).trim(), y = part.substring(d + 1).trim(); a = x.isEmpty() ? 1 : Integer.parseInt(x); b = y.isEmpty() ? n : Integer.parseInt(y); }
+            } catch (NumberFormatException e) { return new int[0]; }
+            if (a > b) { int t = a; a = b; b = t; }
+            for (int p = Math.max(1, a); p <= Math.min(n, b); p++) out.add(p - 1);
+        }
+        int[] r = new int[out.size()]; int k = 0;
+        for (int p : out) r[k++] = p;
+        return r;
+    }
+
+    /** Bounds {left, top, right, bottom} (right/bottom exclusive) of pixels with any channel below thr; null on a blank image. */
+    static int[] ink(int[] px, int w, int h, int thr) {
+        int l = w, t = h, r = -1, b = -1;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int c = px[y * w + x];
+                if (((c >> 16) & 255) < thr || ((c >> 8) & 255) < thr || (c & 255) < thr) { l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); }
+            }
+        return r < 0 ? null : new int[]{l, t, r + 1, b + 1};
+    }
+
+    /**
+     * One crop for every page, {left, top, right, bottom} as fractions of the page: the union of the sample pages' ink
+     * bounds ({l, t, r, b, width, height}, null = blank page) plus a margin, never narrower or shorter than 30 %.
+     */
+    static float[] trim(List<int[]> boxes, float margin) {
+        float l = 1, t = 1, r = 0, b = 0;
+        for (int[] x : boxes) {
+            if (x == null) continue;
+            l = Math.min(l, x[0] / (float) x[4]); t = Math.min(t, x[1] / (float) x[5]); r = Math.max(r, x[2] / (float) x[4]); b = Math.max(b, x[3] / (float) x[5]);
+        }
+        if (r <= l || b <= t) return new float[]{0, 0, 1, 1};
+        float[] h = span(l - margin, r + margin), v = span(t - margin, b + margin);
+        return new float[]{h[0], v[0], h[1], v[1]};
+    }
+    static float[] span(float a, float b) {
+        a = Math.max(0, a); b = Math.min(1, b);
+        if (b - a < .3f) { a = Math.max(0, Math.min(.7f, (a + b) / 2 - .15f)); b = a + .3f; }
+        return new float[]{a, b};
+    }
+
+    /** Worker threads for a parallel job: one per core, no more than free memory allows at perThread bytes each, at least one. */
+    static int threads(int cores, long freeMem, long perThread) { return (int) Math.max(1, Math.min(cores, freeMem / Math.max(1, perThread))); }
+
+    /** Start offsets of q in s (case-insensitive, non-overlapping, left to right). */
+    static int[] all(String s, String q) {
+        int[] r = new int[16]; int k = 0;
+        if (q.isEmpty()) return new int[0];
+        for (int i = scan(s, q, 0, 1); i >= 0; i = scan(s, q, i + q.length(), 1)) { if (k == r.length) r = Arrays.copyOf(r, k * 2); r[k++] = i; }
+        return Arrays.copyOf(r, k);
     }
 }
