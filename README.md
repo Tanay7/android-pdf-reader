@@ -1,13 +1,13 @@
 # Lean Reader
 
-## [⬇ Download the latest APK (v3.0)](release/LeanReader.apk?raw=true)
+## [⬇ Download the latest APK (v3.1)](release/LeanReader.apk?raw=true)
 
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
 Direct link: https://github.com/Tanay7/android-pdf-reader/raw/claude/practical-goodall-uzzjik/release/LeanReader.apk
 CI rebuilds this file on every code push, so the link always points to the newest build. The repo is private, so sign in to GitHub in your browser first.
 
-Developed by **Tanay C**. A lightweight PDF and text reader, viewer and annotator for **Android 16 and 17** (minSdk 36, targetSdk 37).
+Developed by **Tanay C**. A lightweight reader, viewer and annotator for PDFs, pictures, office documents, e-books and text files on **Android 16 and 17** (minSdk 36, targetSdk 37).
 It works **fully offline**. The manifest removes the internet permission, so Android blocks every connection from the app. Everything it needs, including the OCR engine and its English model, is inside the APK.
 
 ## Features at a glance
@@ -15,6 +15,8 @@ It works **fully offline**. The manifest removes the internet permission, so And
 - **PDF reading:** big documents open at once (1,700 pages are no slower than 1), scroll or page-by-page, two-page spreads, sharp zoom, page thumbnails, a draggable scroll bar, table of contents, links with a way back, bookmarks, search that shows matches as it finds them, text-only view, trimmed margins, rotate view, auto-scroll, volume-key page turns, focus mode, theme tinting (night mode), read aloud, and OCR of many pages on every processor core
 - **PDF annotating:** pen and highlighter with thickness, shapes, text boxes, stamps, signatures, pictures, sticky notes, highlight / underline / strike-out / squiggly on text, select-move-resize, eraser, undo/redo, form filling, and editing the PDF's own text (Android 17 and 16 QPR2) or cover and replace (any Android 16). Save as (an exact copy in any folder, e.g. of a PDF opened from Gmail or WhatsApp), save a copy with your annotations, export a flattened copy, save a page as a picture, or print.
 - **Page tools:** rotate, delete, reorder and insert blank pages, merge PDFs, extract pages, all saved as a new PDF
+- **Pictures:** JPEG, PNG, GIF and WebP (animated too), HEIC/HEIF, AVIF, BMP and ICO; pinch and double-tap zoom, swipe through the folder's pictures, rotate, picture info, Save as, Save as PDF, share
+- **Office documents & e-books (read-only):** Word (.docx and old .doc), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods, .odp), RTF and EPUB open as text with list numbers, tables, footnotes and dates kept; find, bookmarks, highlights, read aloud and Save as work
 - **Text files:** highlights and notes, editing with save, find and replace, word count, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print
 - 45 themes, any screen size, and keyboard and mouse support
 
@@ -27,7 +29,7 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 ## Tests
 | What | How |
 |---|---|
-| JVM unit tests (31): the PDF engine (parsing in place from heap and memory-mapped buffers, objects across the scanner's 1 MB window, outline, every page rotation, both save modes, underline/strike-out/squiggly, stamps, cover boxes, pictures, rewriting chosen pages, merging, pictures to PDF, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search, word count, page ranges, margin trimming, thread count) | `./gradlew testDebugUnitTest` |
+| JVM unit tests (51): the PDF engine (parsing in place from heap and memory-mapped buffers, objects across the scanner's 1 MB window, outline, every page rotation, both save modes, underline/strike-out/squiggly, stamps, cover boxes, pictures, rewriting chosen pages, merging, pictures to PDF, 600 corrupted files) and the pure helpers (page layout, tint matrix, encoding detection, search, word count, page ranges, margin trimming, thread count) and document reading (real Word, old Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files made by LibreOffice and pandoc; list numbering, tables, footnotes, Excel dates, wrong file extensions; 400 damaged old Word files and 3,000 random RTF snippets) | `./gradlew testDebugUnitTest` |
 | Cross-engine check: MuPDF and poppler must open PDFs written by the app's engine without repairs and draw every annotation kind where the app placed it, on every page rotation and in both save modes; rewritten and merged files must keep their pages' size, rotation, text and outline; pictures to PDF must show the picture | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
 | On-device test on an Android 16 emulator: upgrade from v2.2, open every file in `testdata/` through each entry point, a 1,700-page PDF must show its first page within 10 s, scripted screenshots of the main screens and new tools, then 20,000 random GUI events (monkey); fails on any crash or ANR. Contact sheets of the screenshots from the last tagged run are in `docs/screenshots/`. An Android 17 emulator job runs the same test; it is still marked experimental because GitHub's Android 17 image has been slow and flaky (it now boots and passes, but 2 of its first 5 full runs recorded a "no focused window" ANR under heavy load, with the app's main thread idle) | `scripts/device-test.sh` (CI) |
 | Static analysis: Android lint | `./gradlew lintDebug` |
@@ -39,7 +41,9 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 | `PdfLite.java` | small built-in PDF engine: reads files in place, outline (TOC), the annotation writer, page rewriting (rotate, delete, reorder, merge, extract) and pictures to PDF |
 | `Pages.java` | page thumbnails and page tools |
 | `Core.java` | pure helpers: page layout, tint matrix, text decoding, search, point encoding, counts, page ranges, margin trimming |
-| `ViewerActivity.java` | PDF/text UI, menus, text editing/Markdown, read aloud, print, persistence |
+| `Docs.java` | document reading: Word (.docx, old .doc), Excel, PowerPoint, OpenDocument, RTF and EPUB to text, with lists, tables and footnotes; file type from the contents |
+| `ImageActivity.java` | picture viewer: zoom, swipe through a folder, rotate, info, Save as, Save as PDF, share |
+| `ViewerActivity.java` | PDF/text/document UI, menus, text editing/Markdown, read aloud, print, persistence |
 | `MainActivity.java` / `Ui.java` | file browser (incl. picked folders), file actions, new text file, pictures to PDF, recents, themes, dialogs, About, shortcut |
 | `Ocr.java` | offline OCR (Tesseract + `assets/tessdata/eng.traineddata`), one engine per thread |
 

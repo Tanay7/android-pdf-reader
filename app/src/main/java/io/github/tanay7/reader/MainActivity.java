@@ -54,8 +54,11 @@ import java.util.regex.Pattern;
  * picker, which need no "All files access"), recent files, file actions, new text files and pictures-to-PDF.
  */
 public class MainActivity extends Activity {
-    static final Pattern DOCS = Pattern.compile("(?i).+\\.(pdf|txt|text|md|markdown|mdown|log|json|xml|csv|tsv|ini|cfg|conf|yaml|yml|toml|html?|srt|vtt|tex|rst|org|adoc"
-            + "|java|kts?|py|js|ts|c|cc|cpp|h|hpp|cs|go|rs|rb|php|swift|sh|bat|gradle|properties|sql|lua)$");
+    static final Pattern DOCS = Pattern.compile("(?i).+\\.(pdf|epub|docx?|docm|dotx|odt|rtf|xlsx|xlsm|ods|pptx|pptm|ppsx|odp|txt|text|md|markdown|mdown|log|json|xml|csv|tsv|ini|cfg|conf|yaml|yml|toml|html?|xhtml|css|scss|less"
+            + "|srt|vtt|ass|tex|bib|rst|org|adoc|java|kts?|py|js|mjs|ts|tsx|jsx|vue|svelte|dart|scala|c|cc|cpp|h|hpp|cs|go|rs|rb|php|pl|r|swift|sh|bash|zsh|bat|cmd|ps1"
+            + "|gradle|properties|sql|lua|diff|patch|eml|ics|vcf|nfo|gpx|kml|rss|opml|env|reg|plist"
+            + "|jpe?g|png|gif|webp|bmp|heic|heif|avif|ico)$");
+    static final Pattern PICS = Pattern.compile("(?i).+\\.(jpe?g|png|gif|webp|bmp|heic|heif|avif|ico)$");
     static final String UP = "UP";
     static final int RQ_PICK = 1, RQ_TREE = 2, RQ_NEW = 3, RQ_IMGS = 4, RQ_IMGPDF = 5;
     static final String[] SORTS = {"Name", "Date", "Size"};
@@ -104,7 +107,11 @@ public class MainActivity extends Activity {
             return tv;
         }
     };
-    static String kind(String name) { return name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? "PDF" : "TEXT"; }
+    static String kind(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.endsWith(".pdf") ? "PDF" : PICS.matcher(n).matches() ? "PICTURE" : n.endsWith(".epub") ? "E-BOOK" : n.matches(".+\\.(docx?|docm|dotx|odt|rtf)$") ? "DOCUMENT"
+                : n.matches(".+\\.(xlsx|xlsm|ods)$") ? "SPREADSHEET" : n.matches(".+\\.(pptx|pptm|ppsx|odp)$") ? "SLIDES" : "TEXT";
+    }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -174,9 +181,9 @@ public class MainActivity extends Activity {
     Uri docUri(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree, id); }
     void click(Object o) {
         if (o == UP) up();
-        else if (o instanceof File) { File f = (File) o; if (f.isDirectory()) go(f); else open(Uri.fromFile(f), false); }
-        else if (o instanceof Doc) { Doc d = (Doc) o; if (d.dir()) { crumbs.add(new String[]{d.id, d.name}); refresh(); grid.setSelection(0); } else open(docUri(d.id), false); }
-        else if (o instanceof JSONArray) open(Uri.parse(((JSONArray) o).optString(0)), false);
+        else if (o instanceof File) { File f = (File) o; if (f.isDirectory()) go(f); else open(Uri.fromFile(f), f.getName(), false); }
+        else if (o instanceof Doc) { Doc d = (Doc) o; if (d.dir()) { crumbs.add(new String[]{d.id, d.name}); refresh(); grid.setSelection(0); } else open(docUri(d.id), d.name, false); }
+        else if (o instanceof JSONArray) open(Uri.parse(((JSONArray) o).optString(0)), ((JSONArray) o).optString(1), false);
     }
     /** Folders picked with the system picker: {uri, name}, still permitted. */
     ArrayList<String[]> trees() {
@@ -299,11 +306,11 @@ public class MainActivity extends Activity {
         ArrayList<CharSequence> labels = new ArrayList<>(); ArrayList<Runnable> acts = new ArrayList<>();
         if (o instanceof JSONArray) {
             Uri u = Uri.parse(((JSONArray) o).optString(0));
-            labels.add("Open in new window"); acts.add(() -> open(u, true));
+            labels.add("Open in new window"); acts.add(() -> open(u, ((JSONArray) o).optString(1), true));
             labels.add("Remove from recent files"); acts.add(() -> { forget(u.toString()); refresh(); Ui.toast(this, "Removed from recent files"); });
         } else if (o instanceof File) {
             File f = (File) o;
-            if (!f.isDirectory()) { labels.add("Open in new window"); acts.add(() -> open(Uri.fromFile(f), true)); }
+            if (!f.isDirectory()) { labels.add("Open in new window"); acts.add(() -> open(Uri.fromFile(f), f.getName(), true)); }
             labels.add("Rename…"); acts.add(() -> rename(f.getName(), n -> {
                 File to = new File(f.getParentFile(), n);
                 if (to.exists()) return "There is already a file called " + n;
@@ -318,7 +325,7 @@ public class MainActivity extends Activity {
             }));
         } else if (o instanceof Doc) {
             Doc d = (Doc) o; Uri u = docUri(d.id);
-            if (!d.dir()) { labels.add("Open in new window"); acts.add(() -> open(u, true)); }
+            if (!d.dir()) { labels.add("Open in new window"); acts.add(() -> open(u, d.name, true)); }
             labels.add("Rename…"); acts.add(() -> rename(d.name, n -> {
                 try { Uri to = DocumentsContract.renameDocument(getContentResolver(), u, n); moved(u.toString(), to == null ? u.toString() : to.toString(), n); return null; }
                 catch (Exception e) { return "Can't rename it here"; }
@@ -423,7 +430,10 @@ public class MainActivity extends Activity {
 
     void pick() {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "text/*", "application/json", "application/xml"}), RQ_PICK);
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "text/*", "image/*", "application/epub+zip", "application/rtf", "application/json", "application/xml",
+                        "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.oasis.opendocument.text",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.oasis.opendocument.spreadsheet",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.presentation"}), RQ_PICK);
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null) return;
@@ -455,11 +465,20 @@ public class MainActivity extends Activity {
             return;
         }
         try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
-        open(u, false);
+        open(u, Ui.name(this, u), false);
     }
-    /** newWindow: its own task and window (a separate window in desktop windowing; beside this one in split screen). */
-    void open(Uri u, boolean newWindow) {
-        Intent i = new Intent(this, ViewerActivity.class).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    /** Pictures open in the picture viewer, everything else in the document viewer. newWindow: its own task and window (a separate window in desktop windowing; beside this one in split screen). */
+    void open(Uri u, String name, boolean newWindow) {
+        boolean pic = name != null && PICS.matcher(name).matches();
+        Intent i = new Intent(this, pic ? ImageActivity.class : ViewerActivity.class).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (pic) { // swipe through the pictures of the folder being browsed, in the order shown (at most 1,000 around this one)
+            ArrayList<Uri> l = new ArrayList<>();
+            for (Object o : rows)
+                if (o instanceof File && PICS.matcher(((File) o).getName()).matches()) l.add(Uri.fromFile((File) o));
+                else if (o instanceof Doc && !((Doc) o).dir() && PICS.matcher(((Doc) o).name).matches()) l.add(docUri(((Doc) o).id));
+            int k = l.indexOf(u);
+            if (k >= 0) { int a = Math.max(0, k - 500), b = Math.min(l.size(), a + 1000); i.putParcelableArrayListExtra("pics", new ArrayList<>(l.subList(a, b))).putExtra("at", k - a); }
+        }
         if (newWindow) { // its own task and window; side by side only when the screen is already split
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
             if (isInMultiWindowMode()) i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
@@ -474,7 +493,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String err = null; int pages = 0;
             try (OutputStream os = getContentResolver().openOutputStream(dest, "w")) {
-                pages = PdfLite.imagesPdf(list.size(), i -> jpeg(list.get(i)), new java.io.BufferedOutputStream(os, 1 << 16));
+                pages = PdfLite.imagesPdf(list.size(), i -> jpeg(this, list.get(i)), new java.io.BufferedOutputStream(os, 1 << 16));
                 if (pages == 0) err = "none of the pictures could be read";
             } catch (Throwable e) { err = e.getMessage(); }
             if (err != null) try { DocumentsContract.deleteDocument(getContentResolver(), dest); } catch (Exception ignored) { }
@@ -483,23 +502,23 @@ public class MainActivity extends Activity {
                 if (Ui.gone(this)) return;
                 if (m != null) { Ui.toast(this, "Can't make the PDF: " + m); return; }
                 new AlertDialog.Builder(this).setMessage("Made a PDF with " + n + (n == 1 ? " page." : " pages.")).setNegativeButton("Close", null)
-                        .setPositiveButton("Open it", (x, w) -> open(dest, false)).show();
+                        .setPositiveButton("Open it", (x, w) -> open(dest, "Pictures.pdf", false)).show();
             });
         }).start();
     }
     /** {JPEG bytes, width, height} of a picture, or null if it can't be read. */
-    Object[] jpeg(Uri u) {
+    static Object[] jpeg(android.content.Context cx, Uri u) {
         try {
             BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
-            try (InputStream in = getContentResolver().openInputStream(u)) { BitmapFactory.decodeStream(in, null, o); }
+            try (InputStream in = cx.getContentResolver().openInputStream(u)) { BitmapFactory.decodeStream(in, null, o); }
             if (o.outWidth <= 0) return null;
             int ss = 1; while (Math.max(o.outWidth, o.outHeight) / ss > 2500) ss *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = ss;
             Bitmap b;
-            try (InputStream in = getContentResolver().openInputStream(u)) { b = BitmapFactory.decodeStream(in, null, o2); }
+            try (InputStream in = cx.getContentResolver().openInputStream(u)) { b = BitmapFactory.decodeStream(in, null, o2); }
             if (b == null) return null;
             int deg = 0;
-            try (InputStream in = getContentResolver().openInputStream(u)) {
+            try (InputStream in = cx.getContentResolver().openInputStream(u)) {
                 int r = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
                 deg = r == ExifInterface.ORIENTATION_ROTATE_90 ? 90 : r == ExifInterface.ORIENTATION_ROTATE_180 ? 180 : r == ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0;
             } catch (Exception ignored) { }

@@ -206,7 +206,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
 
     Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1, rev; Bundle state;
-    boolean focus, speaking, ttsOk, ttsInit, editing, dirty, loaded, truncated, bom, inRecents, writable, editableSave, reflow, backOn, editNew;
+    boolean focus, speaking, ttsOk, ttsInit, editing, dirty, loaded, truncated, bom, inRecents, writable, editableSave, reflow, backOn, editNew, converted;
     PdfView pv; TextPane tv; ScrollView sv; TextToSpeech tts; ArrayList<Object[]> toc; Turn frame; Pages pages; ListView rv; String ocrText;
     int pngPage; float textAuto, textAcc; long textLast;
     final SparseArray<String> rtext = new SparseArray<>();
@@ -242,7 +242,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (!inRecents && "content".equals(uri.getScheme())) // a file in a folder picked in the file browser: that folder's lasting permission covers it
                 for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions())
                     if (uri.toString().startsWith(p.getUri().toString() + "/document/")) { inRecents = true; writable |= p.isWritePermission(); }
-            if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : "TEXT", null);
+            if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : MainActivity.kind(name), null);
         }
         editNew = in.getBooleanExtra("edit", false); // a new, empty text file: start in editing mode
         side = new File(getFilesDir(), Integer.toHexString((uri != null ? uri.toString() : sharedText).hashCode()) + ".json");
@@ -464,19 +464,23 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void loadText(String cs0, JSONObject o) {
         loaded = false;
+        String ext = ext();
         new Thread(() -> {
-            byte[] b = null;
-            if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { b = readUpTo(in); } catch (Exception ignored) { }
+            byte[] b = null; CharSequence doc = null; String err = null;
+            if (uri != null && CONVERT.contains(ext)) try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+            else if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { b = readUpTo(in); } catch (Exception ignored) { }
             String[] cs = {cs0}; boolean[] bm = {false};
-            String s = b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
+            String s = doc != null || err != null ? null : b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
+            CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                if (s == null) { fail(new IOException("unreadable file")); return; }
+                if (text == null) { fail(new IOException(e0 != null ? e0 : "unreadable file")); return; }
+                converted = conv;
                 charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
                 tbm.clear(); loaded = true;
-                if (s.length() > LARGE) { showBig(s, o); return; }
+                if (text.length() > LARGE) { showBig(text.toString(), o); return; }
                 if (big != null) { big = null; lv = null; Ui.content(this, sv); } // back from the large-file view (encoding change)
-                tv.setText(s); tv.index(); dirty = false; md.clear();
+                tv.setText(text); tv.index(); dirty = false; md.clear();
                 if (o != null) restoreText(o);
                 applyMd();
                 if (truncated) Ui.toast(this, "Large file: showing the first 4 MB (read-only)");
@@ -519,7 +523,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             for (int i = 0; bm != null && i < bm.length(); i++) tbm.add(bm.optInt(i));
             lv.setSelection(chunkOf(o.optInt("pos")));
         }
-        Ui.toast(this, truncated ? "Very large file: showing the first 4 MB, read-only" : "Large file: fast read-only view (highlights and editing work for files under 250 KB)");
+        Ui.toast(this, truncated ? "Very large file: showing the first 4 MB, read-only" : converted ? "Long document: fast read-only view" : "Large file: fast read-only view (highlights and editing work for files under 250 KB)");
         invalidateOptionsMenu();
     }
     int chunkOf(int off) { int k = Arrays.binarySearch(cs, off); return Math.max(0, k >= 0 ? k : -k - 2); }
@@ -603,6 +607,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         rule(t, s, "(?m)^\\s*(?:[-*+]|\\d+\\.)\\s", m -> new Object[]{new StyleSpan(Typeface.BOLD), new ForegroundColorSpan(th[3])});
     }
     void setEditing(boolean on) {
+        if (on && converted) { Ui.toast(this, "This document opens read-only (its text is shown, the file is not changed)"); return; }
         if (on && truncated) { Ui.toast(this, "This file is too large to edit"); return; }
         InputMethodManager im = getSystemService(InputMethodManager.class);
         if (on) {
@@ -1077,7 +1082,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pdf) {
             if (!pv.back.isEmpty()) item(m, BACK, "Back to page " + ((int) (float) pv.back.peek() + 1), false);
             item(m, PAGES, "Pages (thumbnails, rotate, delete, merge…)", false); item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false);
-        } else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); item(m, REPLACE, "Find and replace…", false); }
+        } else if (converted) item(m, SAVEAS, "Save as…", false); // e-books and office files: a copy of the file itself
+        else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); item(m, REPLACE, "Find and replace…", false); }
         else if (!truncated) item(m, SAVEAS, "Save as…", false);
         if (!pdf) item(m, COUNT, "Word count", false);
         check(m, BMARK, pdf ? "Bookmark this page" : "Bookmark this spot", pdf && pv.n > 0 && pv.marks.contains(pv.curPage()));
@@ -1095,7 +1101,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             check(v, TRIM, "Trim white margins", pv.trimmed()); item(v, TURN, "Rotate view ↻ (now " + pv.turn + "°)", false);
         } else {
             if (big == null) { check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true)); }
-            item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); item(v, ENC, "Encoding: " + (charset == null ? "auto" : charset) + "…", false);
+            item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); if (!converted) item(v, ENC, "Encoding: " + (charset == null ? "auto" : charset) + "…", false);
         }
         item(v, AUTO, (pdf ? pv.auto > 0 : textAuto > 0) ? "Stop auto-scroll" : "Auto-scroll…", false); check(v, VOL, "Volume keys turn pages", pref("vol", false));
         item(v, FOCUS, "Focus mode", false); check(v, AWAKE, "Keep screen on", pref("awake", true));
@@ -1222,7 +1228,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null || d.getData() == null) return;
         Uri out = d.getData();
-        if (rq == RQ_SAVEAS && tv != null) { saveText(out, false); return; }
+        if (rq == RQ_SAVEAS && tv != null) { if (converted) copyOriginal(out); else saveText(out, false); return; }
         if (rq == RQ_NOTES || rq == RQ_OCR) { String txt = rq == RQ_NOTES ? summary() : ocrText; writeText(out, txt == null ? "" : txt); return; }
         if (pv == null) return;
         if (rq == RQ_PIC) { addPicture(out); return; }
@@ -1260,6 +1266,44 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 }).start();
             });
         }
+    }
+
+    /** Save as for a converted document (e-book, office file, RTF): a byte-for-byte copy of the original file. */
+    void copyOriginal(Uri out) {
+        Uri src = uri;
+        new Thread(() -> {
+            String err = null;
+            try (InputStream in = getContentResolver().openInputStream(src); OutputStream os = getContentResolver().openOutputStream(out, "w")) { in.transferTo(os); } catch (Exception e) { err = e.getMessage(); }
+            String m = err == null ? "Saved" : "Save failed: " + err;
+            runOnUiThread(() -> Ui.toast(this, m));
+        }).start();
+    }
+    /** The file's extension, or one taken from its type when the name has none. */
+    String ext() {
+        String n = name.toLowerCase(Locale.ROOT); int d = n.lastIndexOf('.');
+        if (d >= 0 && d < n.length() - 1) return n.substring(d + 1);
+        String t = uri == null ? null : getContentResolver().getType(uri);
+        if (t == null) return "";
+        for (String[] k : MIMES) if (t.contains(k[0])) return k[1];
+        return "";
+    }
+    /** Parts of MIME types and the file types they mean, for files shared without a name. */
+    static final String[][] MIMES = {{"epub", "epub"}, {"wordprocessingml", "docx"}, {"msword", "doc"}, {"spreadsheetml", "xlsx"}, {"presentationml", "pptx"},
+            {"opendocument.text", "odt"}, {"opendocument.spreadsheet", "ods"}, {"opendocument.presentation", "odp"}, {"rtf", "rtf"}};
+    static final java.util.Set<String> CONVERT = java.util.Set.of("epub", "doc", "docx", "docm", "dotx", "odt", "rtf", "xlsx", "xlsm", "ods", "pptx", "pptm", "ppsx", "odp");
+    /** Office documents, e-books and RTF become read-only text (e-books keep basic formatting). */
+    static CharSequence convert(String ext, InputStream in) throws IOException {
+        java.io.BufferedInputStream bin = new java.io.BufferedInputStream(in, 1 << 16);
+        String kind = Docs.kind(bin, ext);
+        if (!kind.equals("epub")) return Docs.text(kind, bin);
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        for (String x : Docs.epub(Docs.unzip(bin, Docs::markup, Docs.CAP))) {
+            CharSequence c = android.text.Html.fromHtml(Docs.html(x), android.text.Html.FROM_HTML_MODE_COMPACT);
+            if (b.length() > 0) b.append("\n\n");
+            b.append(c);
+        }
+        for (int i = b.length() - 1; i >= 0; i--) if (b.charAt(i) == '\uFFFC') b.delete(i, i + 1); // pictures are not shown
+        return b;
     }
 
     void writeText(Uri out, String txt) {

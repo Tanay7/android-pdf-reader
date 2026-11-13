@@ -1,8 +1,8 @@
 # Lean Reader: features & how to use
 
-Lean Reader is a PDF and text reader, viewer and annotator for **Android 16 and 17**. It runs completely offline: the app has no internet permission, so nothing you open ever leaves your device.
+Lean Reader is a reader, viewer and annotator for PDFs, pictures, office documents, e-books and text files on **Android 16 and 17**. It runs completely offline: the app has no internet permission, so nothing you open ever leaves your device.
 
-**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
+**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Pictures](#pictures) · [Office documents & e-books](#office-documents--e-books) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -25,7 +25,7 @@ The app opens straight into a **built-in file browser**.
   - **📁 folders you added** with **+ Add folder** (Android's own folder picker): browse, open, rename and delete inside them without *All files access*. Long-press such a chip to remove it from the bar; the folder itself is not touched.
   - **Open with system picker…**: the Android picker, which also reaches Google Drive and other providers.
 - **Browsing:** tap a folder to enter it. **⬆ Up one level** (or the back gesture) goes up. Back from the top of a storage goes to Recent, and back from Recent leaves the app. The app reopens in the last folder you used.
-- Folders are listed first, then PDFs and text files (`pdf, txt, md, log, json, xml, csv, yaml, ini, html, srt, tex`, source code and more). Each card shows type, size and date. Hidden files are not shown.
+- Folders are listed first, then PDFs, pictures, office documents, e-books and text files (`pdf, jpg, png, docx, doc, xlsx, pptx, odt, epub, rtf, txt, md, csv, json, html`, source code and more). Each card shows type, size and date. Hidden files are not shown. A picture opens in the [picture viewer](#pictures), where you can swipe through the other pictures of the folder.
 - **Menu (⋮):**
   - **New text file…** (Ctrl+N): creates an empty file in the folder you're browsing (or wherever you choose in the system's save screen) and opens it ready to type.
   - **Pictures to PDF…**: pick one or more photos or images; each becomes one page of a new PDF, upright and shaped like the picture (long side 842 pt, the height of A4), saved where you choose.
@@ -39,7 +39,7 @@ The app opens straight into a **built-in file browser**.
 - **Other ways to open files:**
   - *Open with → Lean Reader* from any file manager.
   - **Share → Lean Reader** from WhatsApp, Gmail, Drive and other apps. Shared plain text opens too.
-  - A file opened from Gmail or WhatsApp is only lent to the app while it is open, usually read-only. To keep it, use **Save as…** (PDFs and text files) and pick any folder. Such files usually don't stay in Recent.
+  - A file opened from Gmail or WhatsApp is only lent to the app while it is open, usually read-only. To keep it, use **Save as…** (PDFs, pictures, documents and text files) and pick any folder. Such files usually don't stay in Recent.
   - Long-press the app icon and choose **Continue: ‹last document›**.
 
 ---
@@ -194,6 +194,37 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 
 ---
 
+## Pictures
+Opens **JPEG, PNG, GIF, WebP, HEIC/HEIF, AVIF, BMP and ICO**, from the browser, *Open with* or *Share*. Animated GIF and WebP pictures play.
+
+- **Zoom:** pinch, or double-tap to zoom in (2.5×) and double-tap again to fit. Zoomed in, drag to look around (up to 12×).
+- **Next / previous picture:** swipe sideways (when not zoomed), the **‹ ›** buttons, or the arrow, Page Up/Down and Space keys. Opened from the browser, this goes through the pictures of that folder in the order shown.
+- **Tap** for focus mode (the bars hide); tap again to bring them back.
+- **Rotate ↻** turns the view a quarter turn. The file is not changed.
+- **⋮ menu:**
+  - **Picture info:** name, type, size in pixels and megapixels, file size and folder.
+  - **Save as…** (Ctrl+S): an exact copy of the file in any folder.
+  - **Save as PDF…:** the picture as a one-page PDF, upright, shaped like the picture.
+  - **Share…:** sends the picture to another app. It appears for pictures opened from another app or from a folder added with **+ Add folder**; Android doesn't let the app pass on files it reaches through *All files access*.
+- Very large pictures are shown at up to 24 megapixels, so they open fast and don't run out of memory. A damaged file shows the part that could be read.
+
+---
+
+## Office documents & e-books
+Opens **Word** (`.docx`, `.docm`, and old `.doc` from Word 97–2003), **Excel** (`.xlsx`, `.xlsm`), **PowerPoint** (`.pptx`, `.pptm`, `.ppsx`), **OpenDocument** (`.odt`, `.ods`, `.odp`, as written by LibreOffice and others), **RTF** and **EPUB** e-books, from the browser, *Open with* or *Share* (for example an attachment in Gmail or WhatsApp).
+
+They open **read-only, as text**, quickly and offline. The file itself is never changed.
+- **Word, OpenDocument text and RTF:** paragraphs and headings in order, list numbers and bullets (`1.`, `1.a)`, `•`), tables as one line per row with the cells separated by tabs, and footnotes where they are cited, as `[1: the note]`.
+- **Spreadsheets:** each visible sheet under its name (`— Sheet1 —`), one line per row with the cells separated by tabs. Dates show as dates (`2024-03-15`) and formula cells show their last result.
+- **Slides:** each slide under `— Slide 1 —`, with its text boxes and tables in order. Speaker notes are left out.
+- **E-books:** chapters in reading order, keeping headings, bold, italic and lists. Pictures are not shown.
+- Comments, tracked deletions, headers and footers are left out.
+- The type is read from the file's contents, so an attachment with the wrong extension (an old `.doc` renamed `.docx`, say) still opens.
+
+**What works:** Find, Search results, Bookmarks, Read aloud, Word count, highlights and notes, text size and font, themes, auto-scroll, focus mode and Print, as for [text files](#text-files). **Save as…** saves an exact copy of the original file (not the text) in any folder you pick. Very long documents use the fast read-only view of large text files.
+
+---
+
 ## Read aloud & OCR
 - **Read aloud** (⋮ menu, or on a selection): PDFs are read from the current page and continue page after page, following along. Text files are read from the top of the screen. Tap **Stop reading aloud** to stop. Only **voices already installed on the phone** are used. The app picks the best offline voice for your device language.
 - **Recognize text (OCR)…**: reads the text of the current page of a scanned or photo PDF using the bundled Tesseract engine and English model. A dialog shows the text with **Copy** and **Save…** (a text file). It takes a few seconds per page and works best on clear, upright scans. Read aloud uses OCR automatically on pages without a text layer.
@@ -248,6 +279,8 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **Text boxes with non-Latin characters** (for example Hindi or Chinese) are saved as "?" by *Save copy with annotations*; the app tells you when that happens. *Export flattened PDF* keeps them.
 - **OCR** recognises English only.
 - **Text files over 250 KB** open read-only; over 4 MB only the first 4 MB is shown.
+- **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either. Spreadsheet numbers show as stored (`0.125`, not `12.5%`).
+- **Not supported:** old binary Excel `.xls` and PowerPoint `.ppt` files, Word 95 and older, password-protected office files and DRM-protected (store-locked) e-books. The app says so when you open one.
 
 ---
 
@@ -258,6 +291,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 | "App not installed" when updating | The installed version uses a different signing key (v1.0 / v2.0). Uninstall once, then install. |
 | Read aloud does nothing | Install or enable a text-to-speech engine and download an offline voice: Settings › System › Languages › Text-to-speech output |
 | OCR returns nothing | The page may be blank or very low resolution. Only English is bundled. |
+| A document says "password-protected" or "DRM-protected" | The file is locked. Open it in the program or store app it came from, or ask the sender for an unlocked copy. |
 | Copy page text is empty | It's a scanned page with no text layer. Use *Recognize text (OCR)*. |
 | Edited PDF text has missing letters | The PDF's font lacks them. Undo, then use *Cover & replace*. |
 | Text-only view shows "No text on this page" | It's a scanned page. Use *Recognize text (OCR)*. |

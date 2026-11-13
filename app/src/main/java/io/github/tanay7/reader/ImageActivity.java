@@ -1,0 +1,213 @@
+package io.github.tanay7.reader;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Canvas;
+import android.graphics.ImageDecoder;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
+import android.text.format.Formatter;
+import android.view.GestureDetector;
+import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.FrameLayout;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.function.IntConsumer;
+
+/**
+ * Picture viewer: whatever Android's own decoder reads (JPEG, PNG, GIF and WebP including animation, BMP, HEIF/HEIC,
+ * AVIF, ICO...). Pinch or double-tap to zoom, swipe to the next picture of the folder, quarter turns, Save as, Save as PDF.
+ */
+public class ImageActivity extends Activity {
+    static final int RQ_SAVE = 1, RQ_PDF = 2, PREV = 1, NEXT = 2, TURN = 3, INFO = 4, SAVEAS = 5, PDF = 6, SHARE = 7;
+    final ArrayList<Uri> list = new ArrayList<>();
+    int at, w0, h0; Uri uri; String name = ""; Pic pv; boolean focus;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        Intent in = getIntent();
+        Uri u = in.getData();
+        if (u == null && Intent.ACTION_SEND.equals(in.getAction())) u = in.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+        ArrayList<Uri> l = in.getParcelableArrayListExtra("pics", Uri.class); // the folder's pictures, from the built-in browser
+        if (l != null && !l.isEmpty()) { list.addAll(l); at = Math.max(0, Math.min(l.size() - 1, in.getIntExtra("at", 0))); }
+        else if (u != null) list.add(u);
+        if (list.isEmpty()) { finish(); return; }
+        if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
+        pv = new Pic(this);
+        pv.setBackgroundColor(Ui.colors(this)[0]);
+        pv.tap = () -> setFocus(!focus);
+        pv.swipe = d -> show(at + d);
+        FrameLayout f = new FrameLayout(this); f.addView(pv);
+        Ui.content(this, f);
+        show(at);
+    }
+    /** Decodes picture i off the main thread; very large photos are read at a reduced size (at most ~24 megapixels). */
+    void show(int i) {
+        if (i < 0 || i >= list.size()) return;
+        at = i; uri = list.get(i); name = Ui.name(this, uri);
+        setTitle(list.size() > 1 ? name + "  ·  " + (i + 1) + "/" + list.size() : name); Ui.apply(this);
+        invalidateOptionsMenu();
+        Uri u = uri;
+        new Thread(() -> {
+            Drawable d = null; String err = null; int[] wh = {0, 0};
+            try {
+                d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(getContentResolver(), u), (dec, info, src) -> {
+                    wh[0] = info.getSize().getWidth(); wh[1] = info.getSize().getHeight();
+                    int ss = 1; while ((long) wh[0] * wh[1] / ((long) ss * ss) > 24_000_000L) ss *= 2;
+                    dec.setTargetSampleSize(ss);
+                    dec.setOnPartialImageListener(e -> true); // a damaged file shows what could be read
+                });
+            } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+            Drawable fd = d; String fe = err;
+            runOnUiThread(() -> {
+                if (isDestroyed() || u != uri) return;
+                w0 = wh[0]; h0 = wh[1];
+                pv.set(fd);
+                if (fd == null) Ui.toast(this, "Can't show this picture" + (fe == null ? "" : ": " + fe));
+            });
+        }, "picture").start();
+    }
+    void setFocus(boolean on) {
+        focus = on;
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (getActionBar() != null) { if (on) getActionBar().hide(); else getActionBar().show(); }
+        if (c != null) { if (on) { c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); c.hide(WindowInsets.Type.systemBars()); } else c.show(WindowInsets.Type.systemBars()); }
+    }
+    String type() { String t = getContentResolver().getType(uri); return t != null ? t : ViewerActivity.mime(name); }
+
+    @Override public boolean onCreateOptionsMenu(Menu m) {
+        if (list.size() > 1) { ViewerActivity.bar(m, PREV, "Previous picture", "‹"); ViewerActivity.bar(m, NEXT, "Next picture", "›"); }
+        ViewerActivity.bar(m, TURN, "Rotate ↻", "↻");
+        ViewerActivity.item(m, INFO, "Picture info", false); ViewerActivity.item(m, SAVEAS, "Save as…", false); ViewerActivity.item(m, PDF, "Save as PDF…", false);
+        if (uri != null && "content".equals(uri.getScheme())) ViewerActivity.item(m, SHARE, "Share…", false); // a file:// address can't be handed to other apps
+        return true;
+    }
+    @Override public boolean onOptionsItemSelected(MenuItem it) {
+        int id = it.getItemId();
+        if (id == android.R.id.home) finish();
+        else if (id == PREV) show(at - 1);
+        else if (id == NEXT) show(at + 1);
+        else if (id == TURN) pv.turn();
+        else if (id == INFO) info();
+        else if (id == SAVEAS) create(RQ_SAVE, type(), name);
+        else if (id == PDF) create(RQ_PDF, "application/pdf", name.replaceAll("\\.[A-Za-z0-9]{1,5}$", "") + ".pdf");
+        else if (id == SHARE) startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(type()).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share picture"));
+        else return super.onOptionsItemSelected(it);
+        return true;
+    }
+    void create(int rq, String type, String title) {
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, title), rq);
+    }
+    void info() {
+        long size = -1; String where = null;
+        if ("file".equals(uri.getScheme())) { File f = new File(uri.getPath()); size = f.length(); where = f.getParent(); }
+        else try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) { if (c != null && c.moveToFirst() && !c.isNull(0)) size = c.getLong(0); } catch (Exception ignored) { }
+        StringBuilder s = new StringBuilder(name).append("\n\n").append(type());
+        if (w0 > 0) s.append("\n").append(w0).append(" × ").append(h0).append(" pixels (").append(String.format(Locale.ROOT, "%.1f", w0 * (double) h0 / 1e6)).append(" MP)");
+        if (size >= 0) s.append("\n").append(Formatter.formatShortFileSize(this, size));
+        if (where != null) s.append("\n").append(where);
+        new AlertDialog.Builder(this).setTitle("Picture info").setMessage(s).setPositiveButton(android.R.string.ok, null).show();
+    }
+    @Override protected void onActivityResult(int rq, int rs, Intent d) {
+        if (rs != RESULT_OK || d == null || d.getData() == null) return;
+        Uri out = d.getData(), src = uri;
+        Ui.toast(this, "Saving…");
+        new Thread(() -> {
+            String err = null;
+            try (OutputStream os = getContentResolver().openOutputStream(out, "w")) {
+                if (rq == RQ_SAVE) try (InputStream in = getContentResolver().openInputStream(src)) { in.transferTo(os); } // byte-for-byte copy
+                else if (PdfLite.imagesPdf(1, i -> MainActivity.jpeg(this, src), os) == 0) err = "the picture could not be read";
+            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            if (err != null) try { DocumentsContract.deleteDocument(getContentResolver(), out); } catch (Exception ignored) { } // no empty file left behind
+            String m = err == null ? "Saved" : "Save failed: " + err;
+            runOnUiThread(() -> Ui.toast(this, m));
+        }).start();
+    }
+    @Override public boolean onKeyDown(int k, KeyEvent e) {
+        if (k == KeyEvent.KEYCODE_DPAD_RIGHT || k == KeyEvent.KEYCODE_PAGE_DOWN || k == KeyEvent.KEYCODE_SPACE) { show(at + 1); return true; }
+        if (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_PAGE_UP) { show(at - 1); return true; }
+        if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_S) { create(RQ_SAVE, type(), name); return true; }
+        return super.onKeyDown(k, e);
+    }
+    @Override protected void onDestroy() { super.onDestroy(); if (pv != null) pv.set(null); }
+
+    /** The picture, fitted to the view: pinch or double-tap to zoom (up to 12x), drag to pan; at normal size a sideways swipe moves on. */
+    static final class Pic extends View {
+        Drawable d; float zoom = 1, tx, ty; int rot; Runnable tap; IntConsumer swipe;
+        final ScaleGestureDetector sd; final GestureDetector gd;
+        Pic(Context c) {
+            super(c);
+            sd = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector g) { zoomBy(g.getScaleFactor(), g.getFocusX(), g.getFocusY()); return true; }
+            });
+            gd = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent e) { return true; }
+                @Override public boolean onScroll(MotionEvent a, MotionEvent e, float dx, float dy) { if (zoom > 1.01f) { tx -= dx; ty -= dy; clamp(); invalidate(); } return true; }
+                @Override public boolean onFling(MotionEvent a, MotionEvent e, float vx, float vy) {
+                    if (zoom <= 1.01f && swipe != null && Math.abs(vx) > 2 * Math.abs(vy) && Math.abs(vx) > 600) swipe.accept(vx < 0 ? 1 : -1);
+                    return true;
+                }
+                @Override public boolean onDoubleTap(MotionEvent e) { zoomBy(zoom > 1.01f ? 1 / zoom : 2.5f, e.getX(), e.getY()); return true; }
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) { performClick(); if (tap != null) tap.run(); return true; }
+            });
+        }
+        void set(Drawable n) {
+            if (d instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) d).stop();
+            if (d != null) d.setCallback(null);
+            d = n; zoom = 1; tx = ty = 0; rot = 0;
+            if (d != null) { d.setCallback(this); if (d instanceof AnimatedImageDrawable) ((AnimatedImageDrawable) d).start(); } // animated GIF / WebP
+            invalidate();
+        }
+        @Override protected boolean verifyDrawable(Drawable who) { return who == d || super.verifyDrawable(who); }
+        void turn() { rot = (rot + 90) % 360; zoom = 1; tx = ty = 0; invalidate(); }
+        /** Scale at which the (turned) picture just fits the view. */
+        float fit() {
+            if (d == null) return 1;
+            float w = Math.max(1, d.getIntrinsicWidth()), h = Math.max(1, d.getIntrinsicHeight()); boolean side = rot % 180 != 0;
+            return Math.min(getWidth() / (side ? h : w), getHeight() / (side ? w : h));
+        }
+        /** Zoom by f keeping the picture point under (fx, fy) in place. */
+        void zoomBy(float f, float fx, float fy) {
+            float z = Math.max(1, Math.min(12, zoom * f)); f = z / zoom; zoom = z;
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            tx = fx - cx - (fx - cx - tx) * f; ty = fy - cy - (fy - cy - ty) * f;
+            clamp(); invalidate();
+        }
+        /** No panning past the picture's edges; a picture smaller than the view stays centred. */
+        void clamp() {
+            if (d == null) return;
+            float s = fit() * zoom, w = Math.max(1, d.getIntrinsicWidth()) * s, h = Math.max(1, d.getIntrinsicHeight()) * s; boolean side = rot % 180 != 0;
+            float mx = Math.max(0, ((side ? h : w) - getWidth()) / 2), my = Math.max(0, ((side ? w : h) - getHeight()) / 2);
+            tx = Math.max(-mx, Math.min(mx, tx)); ty = Math.max(-my, Math.min(my, ty));
+        }
+        @Override protected void onDraw(Canvas c) {
+            if (d == null) return;
+            int w = Math.max(1, d.getIntrinsicWidth()), h = Math.max(1, d.getIntrinsicHeight()); float s = fit() * zoom;
+            c.save(); c.translate(getWidth() / 2f + tx, getHeight() / 2f + ty); c.rotate(rot); c.scale(s, s); c.translate(-w / 2f, -h / 2f);
+            d.setBounds(0, 0, w, h); d.setFilterBitmap(true); d.draw(c);
+            c.restore();
+        }
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) { clamp(); }
+        @SuppressLint("ClickableViewAccessibility") // taps reach performClick() through the gesture detector (onSingleTapConfirmed)
+        @Override public boolean onTouchEvent(MotionEvent e) { sd.onTouchEvent(e); if (!sd.isInProgress()) gd.onTouchEvent(e); return true; }
+        @Override public boolean performClick() { return super.performClick(); }
+    }
+}
