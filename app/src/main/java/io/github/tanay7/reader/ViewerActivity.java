@@ -625,6 +625,16 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     boolean canSave() { return writable && !truncated && uri != null; }
     void saveAs() { if (loaded && !truncated) create(RQ_SAVEAS, mime(name), name); }
+    /**
+     * PDF to a place picked in the system's save screen. Nothing to add: an exact copy (form entries and text edits are
+     * always kept). With annotations it first asks how to store them.
+     */
+    void pdfSave(String title, String fileName) {
+        if (pv.items.isEmpty()) { editableSave = false; create(RQ_SAVE, "application/pdf", fileName); return; }
+        new AlertDialog.Builder(this).setTitle(title)
+                .setItems(new CharSequence[]{"Part of the page\nShows in every app and when printed", "Editable annotations\nFor desktop PDF editors"},
+                        (d, i) -> { editableSave = i == 1; create(RQ_SAVE, "application/pdf", fileName); }).show();
+    }
     /** MIME type from the file extension, so the system picker keeps the name instead of appending ".txt". */
     static String mime(String name) {
         int dot = name.lastIndexOf('.');
@@ -1091,7 +1101,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         item(v, FOCUS, "Focus mode", false); check(v, AWAKE, "Keep screen on", pref("awake", true));
         item(m, COLOR, pdf ? "Pen & highlighter…" : "Highlight colour…", false); item(m, NOTES, "Notes & highlights…", false);
         item(m, SHARE, "Share notes (Markdown)", false); item(m, NOTESFILE, "Save notes as a file…", false);
-        if (pdf) { item(m, SAVE, "Save copy with annotations…", false); item(m, FLAT, "Export flattened PDF…", false); item(m, PNG, "Save page as picture (PNG)…", false); }
+        if (pdf) { item(m, SAVEAS, "Save as…", false); item(m, SAVE, "Save copy with annotations…", false); item(m, FLAT, "Export flattened PDF…", false); item(m, PNG, "Save page as picture (PNG)…", false); }
         item(m, PRINT, "Print…", false); item(m, THEME, "Theme…", false); item(m, ABOUT, "About", false);
         return true;
     }
@@ -1137,13 +1147,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case COLOR: pickColor(); break;
             case NOTES: notesList(); break;
             case SHARE: share(); break;
-            case SAVE: if (pv != null) new AlertDialog.Builder(this).setTitle("Save copy with annotations")
-                        .setItems(new CharSequence[]{"Part of the page\nShows in every app and when printed", "Editable annotations\nFor desktop PDF editors"},
-                                (d, i) -> { editableSave = i == 1; create(RQ_SAVE, "application/pdf", base() + "-annotated.pdf"); }).show();
+            case SAVE: if (pv != null) pdfSave("Save copy with annotations", base() + "-annotated.pdf");
                 else if (big != null || !dirty) Ui.toast(this, "No changes to save");
                 else if (canSave()) saveText(uri, false); else saveAs();
                 break;
-            case SAVEAS: saveAs(); break;
+            case SAVEAS: if (pv != null) pdfSave("Save as", name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? name : base() + ".pdf"); else saveAs(); break;
             case FLAT: create(RQ_FLAT, "application/pdf", base() + "-flattened.pdf"); break;
             case PRINT: print(); break;
             case THEME: if (tv != null && dirty && !canSave()) Ui.toast(this, "Save your changes first (Save as…)"); // the theme change restarts this screen
@@ -1186,7 +1194,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (e.isCtrlPressed()) {
             int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_Z ? (e.isShiftPressed() ? REDO : UNDO)
-                    : k == KeyEvent.KEYCODE_Y ? REDO : k == KeyEvent.KEYCODE_S ? SAVE : k == KeyEvent.KEYCODE_P ? PRINT : k == KeyEvent.KEYCODE_B ? BMARK : 0;
+                    : k == KeyEvent.KEYCODE_Y ? REDO : k == KeyEvent.KEYCODE_S ? (e.isShiftPressed() ? SAVEAS : SAVE) : k == KeyEvent.KEYCODE_P ? PRINT : k == KeyEvent.KEYCODE_B ? BMARK : 0;
             if (a != 0) { act(a); return true; }
             if (pv != null && (k == KeyEvent.KEYCODE_EQUALS || k == KeyEvent.KEYCODE_PLUS)) { pv.zoomBy(1.25f); return true; }
             if (pv != null && k == KeyEvent.KEYCODE_MINUS) { pv.zoomBy(.8f); return true; }

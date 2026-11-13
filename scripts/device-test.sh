@@ -94,6 +94,15 @@ view annotated-page.pdf 5; shot saved-as-page-content 0
 if [ -n "${Y1:-}" ]; then  # scroll a little so the thumb appears, then drag it from the top to the bottom of the right edge
   adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+60)) $((X1-8)) $((Y1-10)) 700"; shot scrollbar-drag 0
 fi
+# Save as on a PDF without annotations: the system save screen, then the copy must be byte-for-byte the original
+tap_text "More options"; tap_menu "Save as…"; shot save-as 4
+tap_menu Save; sleep 3
+if [ "$DL" = /sdcard/Download ]; then
+  if adb shell ls "'$DL/annotated-page (1).pdf'" >/dev/null 2>&1; then
+    a=$(adb shell md5sum "$DL/annotated-page.pdf" | cut -d' ' -f1); b=$(adb shell "md5sum '$DL/annotated-page (1).pdf'" | cut -d' ' -f1)
+    echo "save as: $([ -n "$a" ] && [ "$a" = "$b" ] && echo "exact copy ($a)" || echo "DIFFERENT copy: $a vs $b")"
+  else echo "save as: no copy found in $DL"; fi
+fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 view notes.md 4; tap_text "More options"; tap_text "Word count"; shot word-count 1; tap_text OK
@@ -108,7 +117,7 @@ if adb shell ls "$DL/big1700.pdf" >/dev/null 2>&1; then
   if [ -z "$ms" ] || [ "$ms" -gt 10000 ]; then echo "FAIL: the 1,700-page PDF took ${ms:-?} ms to open"; exit 1; fi
   if [ -n "${Y1:-}" ]; then adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+24)) $((X1-8)) $((Y1-10)) 700"; shot big-pdf-end 3; fi
 fi
-grep -oE "LeanReader: (edit|edge touch|thumb).*" logcat.txt | tail -12   # which text-edit path ran; scroll-thumb grabs
+grep -oE "LeanReader: (edit|edge touch|thumb).*" logcat.txt | tail -12 # (the save-as result is printed above)   # which text-edit path ran; scroll-thumb grabs
 view locked.pdf 4; shot password 0
 adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; sleep 3; tap_text Theme; tap_text "Mission control"; shot dark-home 3
 view sample.pdf 5; shot dark-pdf 0

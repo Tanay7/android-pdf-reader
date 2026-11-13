@@ -39,6 +39,7 @@ The app opens straight into a **built-in file browser**.
 - **Other ways to open files:**
   - *Open with → Lean Reader* from any file manager.
   - **Share → Lean Reader** from WhatsApp, Gmail, Drive and other apps. Shared plain text opens too.
+  - A file opened from Gmail or WhatsApp is only lent to the app while it is open, usually read-only. To keep it, use **Save as…** (PDFs and text files) and pick any folder. Such files usually don't stay in Recent.
   - Long-press the app icon and choose **Continue: ‹last document›**.
 
 ---
@@ -154,7 +155,8 @@ Form entries stay with the open document and survive screen rotation and theme c
 ---
 
 ## Saving, exporting & printing
-- **Save copy with annotations…** (Ctrl+S) writes a copy with your form entries and asks how to store your drawings, highlights and text boxes:
+- **Save as…** (Ctrl+Shift+S) saves the PDF under its own name in any folder you pick in Android's save screen (Downloads, Documents, an SD card, Google Drive…). It's the way to keep a PDF you opened from Gmail or WhatsApp. With no annotations it is an exact copy of the file. Form entries and text edits are always included, and if you have annotations it asks how to store them, as below.
+- **Save copy with annotations…** (Ctrl+S) writes a copy named "…-annotated.pdf" with your form entries and text edits. When there are annotations, it asks how to store your drawings, highlights and text boxes:
   - **Part of the page** (recommended): they are drawn into the pages as vector graphics. Every PDF app shows them, including this one and Android's own viewers, and they print. The page text stays selectable. Sticky notes are saved as PDF comments.
   - **Editable annotations:** they are stored as PDF annotations that desktop editors such as Acrobat can move or delete. Android's built-in PDF engine, which Lean Reader uses, does not draw pen annotations, so pen drawings in such a copy do not show in Lean Reader or in other Android apps that rely on it. Highlights, text boxes and notes do show.
   - Either way the original content is kept byte-for-byte and the additions are appended, so the file stays a normal PDF.
@@ -218,7 +220,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 | Ctrl+O · Ctrl+N | Open with system picker · new text file (home) |
 | Ctrl+F · Ctrl+G · Shift+Ctrl+G | Find · next · previous |
 | Ctrl+Z · Ctrl+Y / Ctrl+Shift+Z | Undo · redo |
-| Ctrl+S · Ctrl+P · Ctrl+B | Save · print · bookmark |
+| Ctrl+S · Ctrl+Shift+S · Ctrl+P · Ctrl+B | Save (PDF: save copy with annotations) · Save as · print · bookmark |
 | Ctrl+= / Ctrl+− · Ctrl+wheel | Zoom (PDF) |
 | Space / Shift+Space · PgDn / PgUp | Next / previous screen or page |
 | ↑ ↓ · ← → | Scroll · turn pages (page-by-page mode) |
