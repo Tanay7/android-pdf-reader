@@ -35,7 +35,7 @@ import java.util.zip.ZipFile;
  */
 public class ArchiveActivity extends Activity {
     static final int RQ_SAVE = 1, RQ_ALL = 2, ALL = 1;
-    Uri uri; String name = ""; File local, work; boolean copied, keep;
+    Uri uri; String name = ""; File local, work; boolean copied, keep; final android.os.ParcelFileDescriptor[] held = {null}; // held: the archive read in place
     ZipFile zip; RandomAccessFile tar;
     final List<Object[]> entries = new ArrayList<>(); // {name, size, ZipEntry or tar data offset}
     Object[] saving; ListView lv; TextView empty; int[] t;
@@ -82,11 +82,21 @@ public class ArchiveActivity extends Activity {
         try {
             work.mkdirs();
             if ("file".equals(uri.getScheme())) local = new File(uri.getPath());
-            else { local = new File(work, "archive"); copied = true; try (InputStream in = getContentResolver().openInputStream(uri); OutputStream os = new FileOutputStream(local)) { in.transferTo(os); } }
+            else if ((local = Ui.inPlace(this, uri, held)) == null) { local = new File(work, "archive"); copied = true; try (InputStream in = getContentResolver().openInputStream(uri); OutputStream os = new FileOutputStream(local)) { in.transferTo(os); } }
             String kind = sniff(local);
             if (kind.equals("gzip")) {
                 File out = new File(work, "unpacked");
-                try (InputStream in = new GZIPInputStream(new java.io.FileInputStream(local), 1 << 16); OutputStream os = new FileOutputStream(out)) { in.transferTo(os); }
+                long total = Math.max(1, local.length()); long[] done = {0, 0}; // bytes read, time of the last progress
+                InputStream raw = new java.io.FilterInputStream(new java.io.FileInputStream(local)) { // a big file takes a while: say how far it got
+                    @Override public int read(byte[] b, int o, int n) throws IOException {
+                        int r = super.read(b, o, n);
+                        long now = System.nanoTime();
+                        if (r > 0 && now - done[1] > 250_000_000L) { done[1] = now; int pct = (int) ((done[0] += r) * 100 / total); runOnUiThread(() -> empty.setText("Unpacking… " + pct + "%")); }
+                        else if (r > 0) done[0] += r;
+                        return r;
+                    }
+                };
+                try (InputStream in = new GZIPInputStream(raw, 1 << 16); OutputStream os = new FileOutputStream(out)) { in.transferTo(os); }
                 if (copied) local.delete();
                 local = out; copied = true;
                 if (!isTar(local)) { // one file, not a tar archive: open it
@@ -113,7 +123,7 @@ public class ArchiveActivity extends Activity {
             } else throw new IOException("this isn't an archive this app can open (ZIP, tar or gzip)");
             l.sort((a, c) -> Archives.natural((String) a[0], (String) c[0]));
             runOnUiThread(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed()) { try { if (zip != null) zip.close(); if (tar != null) tar.close(); if (held[0] != null) held[0].close(); } catch (IOException ignored) { } return; } // closed while loading
                 entries.addAll(l);
                 ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged();
                 empty.setText("This archive is empty.");
@@ -214,7 +224,7 @@ public class ArchiveActivity extends Activity {
     }
     @Override protected void onDestroy() {
         super.onDestroy();
-        try { if (zip != null) zip.close(); if (tar != null) tar.close(); } catch (IOException ignored) { }
+        try { if (zip != null) zip.close(); if (tar != null) tar.close(); if (held[0] != null) held[0].close(); } catch (IOException ignored) { }
         if (isFinishing() && !keep) new Thread(() -> delete(work)).start(); // the unpacked copies (open viewers keep what they already read)
     }
     static void delete(File f) { File[] l = f.listFiles(); if (l != null) for (File c : l) delete(c); f.delete(); }

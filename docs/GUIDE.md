@@ -169,7 +169,13 @@ Form entries stay with the open document and survive screen rotation and theme c
 ## Text files
 Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code and more.
 
-**Large files:** files over 250 KB (such as long logs) open in a fast **read-only view** that stays smooth at any size. Find, search results, bookmarks, read aloud, print, font and size, and encoding all work there. Highlights, notes and editing are available for files under 250 KB. Files over 4 MB show their first 4 MB.
+**Large files:** files over 250 KB (such as long logs) open in a fast **read-only view**. Find, search results, bookmarks, read aloud, print, font and size, and encoding all work there. Highlights, notes and editing are available for files under 250 KB.
+
+**Very large files (over 4 MB, also many GB):** these are read straight from the file instead of being loaded, so they open at once whatever their size. The start shows right away while the app reads through the rest in the background ("Reading… 37%" under the title); until it has finished, the scroll bar covers the part read so far.
+- **Find**, **Next / Previous match** and **Search results…** (the first 500, with line numbers) search the whole file in the background, with their progress under the title. ⋮ **Stop search** stops them.
+- **Go to line…** takes a line number, or a percentage such as `50%`.
+- Bookmarks, your place, Word count, Read aloud, text size, font and encoding work as usual, and **Save as…** saves an exact copy of the file. These files can't be printed.
+- A file passed on by an app that only streams it (some cloud apps) can't be read at any place: then its first 4 MB are shown.
 
 - **A− / A+**: text size. **View ▸ Font** cycles Sans, Serif, Mono.
 - **Highlights & notes:** select text (long-press, drag the handles). The selection menu adds **Highlight**, **Note** (an underlined highlight with your note), **Unmark** (removes highlights in the selection) and **Read aloud**.
@@ -255,7 +261,8 @@ Plays **MP3, AAC / M4A, Ogg, Opus, FLAC, WAV, AMR and MIDI** audio, and **MP4, W
   - **⋮ ▸ Extract all to a folder…** puts every file, in its folders, into a new folder named after the archive, inside a folder you pick.
   - A `.gz` file that holds a single file opens that file straight away.
   - Names that would point outside the folder (`../`) are cleaned, so extracting can't overwrite anything elsewhere.
-- **Comic books** (`.cbz`): open in the [picture viewer](#pictures) as a book, one page at a time, in page order. Swipe, use the **‹ ›** buttons or the arrow keys to turn pages; pinch to zoom. **Save as…** and **Share…** use the whole book.
+  - **Big archives:** a .zip or .tar passed on by another app is read where it is when Android allows it, with no copy; otherwise it is first copied into the app's private cache. A .gz is always unpacked into the cache, with its progress shown, so it needs that much free space.
+- **Comic books** (`.cbz`): open in the [picture viewer](#pictures) as a book, one page at a time, in page order. Swipe, use the **‹ ›** buttons or the arrow keys to turn pages; pinch to zoom. **Save as…** and **Share…** use the whole book. Like archives, a book passed on by another app is read where it is when Android allows it.
 
 ---
 
@@ -317,7 +324,8 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **Password-protected PDFs:** annotations cannot be added to a copy. *Export flattened PDF* and *Print* still include them.
 - **Text boxes with non-Latin characters** (for example Hindi or Chinese) are saved as "?" by *Save copy with annotations*; the app tells you when that happens. *Export flattened PDF* keeps them.
 - **OCR** recognises English only.
-- **Text files over 250 KB** open read-only; over 4 MB only the first 4 MB is shown.
+- **Text files over 250 KB** open read-only, and those over 4 MB can't be printed. A file passed on by an app that only streams it shows its first 4 MB.
+- **Office documents, e-books and e-mail** are converted in memory: up to 64 MB of what the app reads from each file. For .docx, .xlsx, .pptx, OpenDocument and EPUB only their text parts count, not their pictures. A web page, e-mail, RTF or FictionBook file too large for that opens as plain text instead, read straight from the file.
 - **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either. Spreadsheet numbers show as stored (`0.125`, not `12.5%`).
 - **Not supported:** `.7z` and `.rar` archives and `.cbr` comics, TIFF pictures, Word 95 and older, password-protected office files and archives, DRM-protected (store-locked) e-books, and Kindle books that use the old "HUFF/CDIC" compression (converting them to EPUB with calibre helps). The app says so when you open one. SVG pictures open as their XML text.
 - **E-mail:** pictures inside a message aren't shown, and messages attached inside Outlook `.msg` files (as opposed to `.eml`) aren't listed.

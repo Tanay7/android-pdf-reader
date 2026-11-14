@@ -3,7 +3,7 @@
 #   1. upgrade test: install the previous releases in turn (oldest first), open files with each, then install the new APK over them
 #   2. smoke test: open every fixture through each entry point (VIEW, SEND, launcher)
 #   3. scripted screenshots of the main screens and gestures (evidence to look at; never fails the test)
-#   4. a 1,700-page PDF (made by CI) must show its first page within 10 s
+#   4. a 1,700-page PDF (made by CI) must show its first page within 10 s, and a 38 MB log the start of its text within 5 s
 #   5. GUI exploration: monkey with several seeds
 # Fails if the app crashes or stops responding (ANR) at any point.
 set -u
@@ -134,6 +134,14 @@ if adb shell ls "$DL/big1700.pdf" >/dev/null 2>&1; then
   echo "big PDF: $(grep -o "opened 1700 pages in [0-9]* ms" logcat.txt | tail -1); $(grep -o "measured all 1700 pages in [0-9]* ms" logcat.txt | tail -1)"
   if [ -z "$ms" ] || [ "$ms" -gt 10000 ]; then echo "FAIL: the 1,700-page PDF took ${ms:-?} ms to open"; exit 1; fi
   if [ -n "${Y1:-}" ]; then adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+24)) $((X1-8)) $((Y1-10)) 700"; shot big-pdf-end 3; fi
+fi
+# ---- a 38 MB log (made by CI): read in place, its start must show within 5 s ----
+if adb shell ls "$DL/big.log" >/dev/null 2>&1; then
+  view big.log 8; shot big-log 0
+  echo "big log: $(grep -o "big text: .*" logcat.txt | tail -2 | tr '\n' ' ')"
+  ms=$(grep -o "big text: first part shown [0-9]* ms" logcat.txt | tail -1 | grep -o "[0-9]* ms" | grep -o "[0-9]*")
+  if [ -z "$ms" ] || [ "$ms" -gt 5000 ]; then echo "FAIL: the 38 MB log took ${ms:-?} ms to show its start"; exit 1; fi
+  adb shell input keyevent KEYCODE_BACK; sleep 2
 fi
 grep -oE "LeanReader: (edit|edge touch|thumb).*" logcat.txt | tail -12 # (the save-as result is printed above)   # which text-edit path ran; scroll-thumb grabs
 view locked.pdf 4; shot password 0

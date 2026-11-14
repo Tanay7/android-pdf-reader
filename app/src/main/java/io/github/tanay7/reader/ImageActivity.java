@@ -42,6 +42,7 @@ public class ImageActivity extends Activity {
     final ArrayList<Uri> list = new ArrayList<>();
     int at, w0, h0; Uri uri; String name = ""; Pic pv; boolean focus;
     java.util.zip.ZipFile comic; final ArrayList<String> pages = new ArrayList<>(); File comicCopy; // a comic book and its pages
+    final android.os.ParcelFileDescriptor[] comicFd = {null}; // a comic book read in place
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -71,7 +72,7 @@ public class ImageActivity extends Activity {
             try {
                 File f;
                 if ("file".equals(u.getScheme())) f = new File(u.getPath());
-                else {
+                else if ((f = Ui.inPlace(this, u, comicFd)) == null) {
                     f = comicCopy = new File(getCacheDir(), "comic-" + Integer.toHexString(u.toString().hashCode()) + ".cbz");
                     try (InputStream in = getContentResolver().openInputStream(u); OutputStream os = new java.io.FileOutputStream(f)) { in.transferTo(os); }
                 }
@@ -89,7 +90,7 @@ public class ImageActivity extends Activity {
             } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
             String fe = err; java.util.zip.ZipFile fz = z;
             runOnUiThread(() -> {
-                if (isDestroyed()) { try { if (fz != null) fz.close(); } catch (Exception ignored) { } return; }
+                if (isDestroyed()) { try { if (fz != null) fz.close(); if (comicFd[0] != null) comicFd[0].close(); } catch (Exception ignored) { } return; }
                 if (fe != null) { Ui.toast(this, "Can't open this comic book: " + fe); finish(); return; }
                 comic = fz; pages.addAll(ps);
                 show(0);
@@ -194,7 +195,7 @@ public class ImageActivity extends Activity {
     @Override protected void onDestroy() {
         super.onDestroy();
         if (pv != null) pv.set(null);
-        try { if (comic != null) comic.close(); } catch (Exception ignored) { }
+        try { if (comic != null) comic.close(); if (comicFd[0] != null) comicFd[0].close(); } catch (Exception ignored) { }
         if (comicCopy != null && isFinishing()) comicCopy.delete();
     }
 

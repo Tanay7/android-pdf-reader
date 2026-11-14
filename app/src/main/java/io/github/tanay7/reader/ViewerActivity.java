@@ -71,6 +71,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -83,6 +84,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.nio.channels.FileChannel;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -99,6 +101,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
@@ -214,6 +217,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     final Runnable textScroll = this::textStep;
     final OnBackInvokedCallback backJump = () -> { if (pv != null) pv.goBack(); }, exitReflow = () -> setReflow(false);
     String big; int[] cs = {}; ListView lv; JSONArray keepMarks; int bigHit = -1; // large-file view
+    // a text file over MAXB bytes, read where it is whatever its size: the file, the current match {chunk, offset}, bookmarks
+    // (byte offsets of chunk starts), the saved state it came with, the place to go once read that far, what it is doing
+    BigFile huge; int[] hHit; final TreeSet<Long> hbm = new TreeSet<>(); JSONObject hugeState; long hugeWant = -1; String hugeRead, hugeBusy;
+    long[] hugeOld; boolean hugeMoved, hugeShown; long hugeT0; // places earlier versions saved as char offsets {place, bookmarks...}, to convert; the reader has scrolled
+    volatile int hugeJob; // a newer search, count or close stops the running one
+    final java.util.concurrent.ExecutorService hugeTasks = java.util.concurrent.Executors.newSingleThreadExecutor();
     final TreeSet<Integer> tbm = new TreeSet<>();
     final ArrayList<Object> md = new ArrayList<>();
     final OnBackInvokedCallback exitFocus = () -> setFocusMode(false);
@@ -387,6 +396,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (!ttsReady(this::readAloud)) return;
         speaking = true; invalidateOptionsMenu();
         if (pv != null) { speakPage(pv.curPage()); return; }
+        if (huge != null) { // from the top of the screen, up to ~300,000 characters
+            StringBuilder t = new StringBuilder();
+            for (int k = hugeTop(); k < huge.count() && t.length() < 300_000; k++) t.append(huge.chunk(k));
+            ttsPage = -1; queue(t.toString()); tts.playSilentUtterance(1, TextToSpeech.QUEUE_ADD, "done");
+            return;
+        }
         String s = all(); int off = Math.min(topOffset(), s.length());
         ttsPage = -1; queue(s.substring(off, Math.min(s.length(), off + 300_000)));
         tts.playSilentUtterance(1, TextToSpeech.QUEUE_ADD, "done");
@@ -478,21 +493,26 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                     if (kind.equals("zip") && Docs.zipKind(h, h.length) != null) kind = "document"; // a Word, OpenDocument... file, not an archive
                 } catch (Exception ignored) { }
             if (kind != null && !kind.matches("text|ole|rtf|mobi|document")) { String k = kind; runOnUiThread(() -> reroute(k, cs0, o)); return; }
-            if (uri != null && (converts(ext) || kind != null && !kind.equals("text")))
+            BigFile hf = null;
+            if (uri != null && (converts(ext) || kind != null && !kind.equals("text"))) {
                 try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in, files); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+                if (doc == null && String.valueOf(err).contains("too large") && textLike() && (hf = openHuge(cs0)) != null) err = null; // too large to convert: its text, read in place
+            }
+            else if (uri != null && (hf = openHuge(cs0)) != null) { } // over MAXB: read where it is, whatever its size
             else if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { boolean[] cut = {false}; b = readUpTo(in, cut); truncated = cut[0]; } catch (Exception ignored) { }
             String[] cs = {cs0}; boolean[] bm = {false};
             String s = doc != null || err != null ? null : b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
-            CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null;
+            CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null; BigFile hf0 = hf;
             runOnUiThread(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed()) { if (hf0 != null) hf0.close(); return; }
+                if (hf0 != null) { converted = false; truncated = false; attach.clear(); charset = hf0.cs.name(); bom = false; tbm.clear(); loaded = true; showHuge(hf0, o); return; }
                 if (text == null) { fail(new IOException(e0 != null ? e0 : "unreadable file")); return; }
                 converted = conv;
                 attach.clear(); attach.addAll(files);
                 charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
                 tbm.clear(); loaded = true;
                 if (text.length() > LARGE) { showBig(text.toString(), o); return; }
-                if (big != null) { big = null; lv = null; Ui.content(this, sv); } // back from the large-file view (encoding change)
+                if (big != null || huge != null) { closeHuge(); big = null; lv = null; Ui.content(this, sv); } // back from a list view (encoding change)
                 tv.setText(text); tv.index(); dirty = false; md.clear();
                 if (o != null) restoreText(o);
                 applyMd();
@@ -507,6 +527,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
      * everything measured every line on the main thread (an ANR the monkey test found with long.log).
      */
     void showBig(String s, JSONObject o) {
+        closeHuge();
         big = s; bigHit = -1;
         cs = Core.chunks(s, 4000, 8000);
         lv = new ListView(this); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
@@ -515,12 +536,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             @Override public Object getItem(int i) { return null; }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View v, ViewGroup g) {
-                TextView t = v != null ? (TextView) v : new TextView(ViewerActivity.this);
-                if (v == null) { t.setTextClassifier(TextClassifier.NO_OP); t.setTextIsSelectable(true); t.setLineSpacing(0, 1.3f); t.setTextColor(th[2]); t.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); }
-                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(ViewerActivity.this).getFloat("ts", 17));
-                t.setTypeface(FONTS[Ui.prefs(ViewerActivity.this).getInt("font", 0) % 3]);
-                int pad = Ui.dp(ViewerActivity.this, 18), p = Math.max(pad, (g.getWidth() - Ui.dp(ViewerActivity.this, 760)) / 2);
-                t.setPadding(p, i == 0 ? pad : 0, p, i == cs.length - 1 ? pad * 3 : 0);
+                TextView t = chunkRow(v, g, i == 0, i == cs.length - 1);
                 int a = cs[i], b = i + 1 < cs.length ? cs[i + 1] : big.length();
                 if (b > a && big.charAt(b - 1) == '\n') b--;
                 t.setText(big.substring(a, b), TextView.BufferType.SPANNABLE);
@@ -539,7 +555,182 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         Ui.toast(this, truncated ? "Very large file: showing the first 4 MB, read-only" : converted ? "Long document: fast read-only view" : "Large file: fast read-only view (highlights and editing work for files under 250 KB)");
         invalidateOptionsMenu();
     }
+    /** A row of a list view of text: selectable, in the reader's size, font and colours, padded to the reading width. */
+    TextView chunkRow(View v, ViewGroup g, boolean first, boolean last) {
+        TextView t = v != null ? (TextView) v : new TextView(this);
+        if (v == null) { t.setTextClassifier(TextClassifier.NO_OP); t.setTextIsSelectable(true); t.setLineSpacing(0, 1.3f); t.setTextColor(th[2]); t.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); }
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(this).getFloat("ts", 17));
+        t.setTypeface(FONTS[Ui.prefs(this).getInt("font", 0) % 3]);
+        int pad = Ui.dp(this, 18), p = Math.max(pad, (g.getWidth() - Ui.dp(this, 760)) / 2);
+        t.setPadding(p, first ? pad : 0, p, last ? pad * 3 : 0);
+        return t;
+    }
     int chunkOf(int off) { int k = Arrays.binarySearch(cs, off); return Math.max(0, k >= 0 ? k : -k - 2); }
+
+    // ---------- text files over MAXB bytes, read where they are (any size, also many GB) ----------
+    /** Whether the file starts like text (a web page, e-mail, RTF...), so it can be shown as it is when it is too large to convert. */
+    boolean textLike() {
+        try (InputStream in = getContentResolver().openInputStream(uri)) { byte[] h = in.readNBytes(2048); String k = Docs.sniff(h, h.length); return k.equals("text") || k.equals("rtf"); }
+        catch (Exception e) { return false; }
+    }
+    /** The file as a BigFile when it is over MAXB bytes and can be read at any place (not a pipe); else null: read it whole as before. */
+    BigFile openHuge(String cs0) {
+        ParcelFileDescriptor p = null;
+        try {
+            p = getContentResolver().openFileDescriptor(uri, "r");
+            if (p == null) return null;
+            FileChannel ch = new FileInputStream(p.getFileDescriptor()).getChannel();
+            if (ch.size() <= MAXB) { p.close(); return null; }
+            ch.position(ch.size() - 1); // throws for a pipe
+            return BigFile.open(ch, p, cs0);
+        } catch (Exception | OutOfMemoryError e) {
+            if (p != null) try { p.close(); } catch (IOException ignored) { }
+            return null;
+        }
+    }
+    /** A list of the file's chunks, each read from the file as it comes into view, while the index grows in the background. */
+    void showHuge(BigFile f, JSONObject o) {
+        closeHuge(); big = null;
+        huge = f; hHit = null; hbm.clear(); hugeState = o != null ? o : new JSONObject();
+        JSONArray bm = hugeState.optJSONArray("bbm");
+        for (int i = 0; bm != null && i < bm.length(); i++) hbm.add(bm.optLong(i));
+        hugeWant = hugeState.optLong("bpos", -1); hugeMoved = false; hugeOld = null; hugeShown = false; hugeT0 = SystemClock.uptimeMillis();
+        if (!hugeState.has("bpos") && (hugeState.has("pos") || hugeState.has("bm"))) { // saved by an earlier version (first 4 MB only), as char offsets
+            JSONArray ob = hugeState.optJSONArray("bm");
+            hugeOld = new long[1 + (ob == null ? 0 : ob.length())];
+            hugeOld[0] = hugeState.optLong("pos", 0);
+            for (int i = 0; ob != null && i < ob.length(); i++) hugeOld[i + 1] = ob.optLong(i);
+        }
+        lv = new ListView(this); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
+        lv.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return f.count(); }
+            @Override public Object getItem(int i) { return null; }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View v, ViewGroup g) {
+                TextView t = chunkRow(v, g, i == 0, f.done && i == f.count() - 1);
+                if (Integer.valueOf(i).equals(t.getTag())) return t; // the list refreshes as the index grows: keep a selection being made
+                String c = f.chunk(i);
+                t.setText(c.endsWith("\n") ? c.substring(0, c.length() - 1) : c, TextView.BufferType.SPANNABLE); t.setTag(i);
+                return t;
+            }
+        });
+        lv.setOnScrollListener(new AbsListView.OnScrollListener() { // reading elsewhere: don't jump to the saved place later
+            @Override public void onScrollStateChanged(AbsListView v, int st) { if (st != SCROLL_STATE_IDLE) { hugeWant = -1; hugeMoved = true; } }
+            @Override public void onScroll(AbsListView v, int first, int visible, int total) { }
+        });
+        FrameLayout box = new FrameLayout(this);
+        box.addView(lv);
+        Ui.content(this, box);
+        new Thread(() -> f.index(() -> runOnUiThread(() -> hugeTick(f))), "index").start();
+        Ui.toast(this, "Very large file: read straight from the file, read-only");
+        invalidateOptionsMenu();
+    }
+    /** The index has grown: show the new chunks, go to the saved place once it is there, tell how far reading has got. */
+    void hugeTick(BigFile f) {
+        if (huge != f || lv == null) return;
+        ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged();
+        long ms = SystemClock.uptimeMillis() - hugeT0; // for the on-device test
+        if (!hugeShown && f.count() > 0) { hugeShown = true; android.util.Log.i(PdfView.TAG, "big text: first part shown " + ms + " ms after opening " + f.size + " bytes"); }
+        if (f.done) android.util.Log.i(PdfView.TAG, "big text: read " + f.size + " bytes, " + f.lines + " lines in " + ms + " ms" + (f.failed ? " (failed)" : ""));
+        if (hugeOld != null && (f.done || f.covers(f.base + MAXB + (1 << 16)))) { // read past what earlier versions showed: convert their places
+            long[] b = f.chunksOfChars(hugeOld); hugeOld = null;
+            for (int i = 1; i < b.length; i++) hbm.add(b[i]);
+            if (!hugeMoved) hugeWant = b[0];
+        }
+        if (hugeWant >= 0 && f.covers(hugeWant)) { int k = f.chunkAt(hugeWant); if (k >= 0) lv.setSelection(k); hugeWant = -1; }
+        hugeRead = f.done ? null : "Reading… " + (int) ((f.start(f.count()) - f.base) * 100 / Math.max(1, f.size - f.base)) + "%";
+        hugeSubtitle();
+        if (f.done && f.failed) Ui.toast(this, "Part of this file could not be read");
+    }
+    void hugeSubtitle() { if (getActionBar() != null) getActionBar().setSubtitle(hugeBusy != null ? hugeBusy : hugeRead); }
+    /** A background search or count started (s), progressed, or ended (null). */
+    void hugeBusy(String s) { boolean was = hugeBusy != null; hugeBusy = s; hugeSubtitle(); if (was != (s != null)) invalidateOptionsMenu(); }
+    void closeHuge() {
+        if (huge == null) return;
+        hugeJob++; BigFile f = huge; huge = null; hugeBusy = null; hugeRead = null; hugeSubtitle();
+        f.close();
+    }
+    int hugeTop() { return lv == null ? 0 : Math.max(0, Math.min(huge.count() - 1, lv.getFirstVisiblePosition())); }
+    long hugePos() { return huge.start(hugeTop()); }
+    int hugePercent() { return (int) (((hugeWant >= 0 ? hugeWant : hugePos()) - huge.base) * 100 / Math.max(1, huge.size - huge.base)); }
+    TextView hugeRow(int k) { View c = lv == null ? null : lv.getChildAt(k - lv.getFirstVisiblePosition()); return c instanceof TextView ? (TextView) c : null; }
+    /** Shows chars a..b of chunk k: their line near the top of the screen, selected. */
+    void hugeJump(int k, int a, int b) {
+        int top = Ui.dp(this, 48);
+        lv.setSelectionFromTop(k, top);
+        lv.post(() -> {
+            TextView t = hugeRow(k);
+            if (t == null) return;
+            int x = Math.max(0, Math.min(a, t.length())), y = Math.max(x, Math.min(b, t.length()));
+            Layout L = t.getLayout();
+            if (L != null) lv.setSelectionFromTop(k, top - L.getLineTop(L.getLineForOffset(x)) - t.getPaddingTop());
+            lv.post(() -> { TextView u = hugeRow(k); if (u == null) return; u.requestFocus(); Selection.setSelection((Spannable) u.getText(), Math.min(x, u.length()), Math.min(y, u.length())); });
+        });
+    }
+    /** Runs a search or count in the background with its progress in the bar; a newer one (or closing) stops it. */
+    <T> void hugeTask(String what, java.util.function.BiFunction<BooleanSupplier, IntConsumer, T> work, java.util.function.Consumer<T> done) {
+        BigFile f = huge; int job = ++hugeJob;
+        if (f == null) return; // the view has closed meanwhile
+        hugeBusy(what + "…");
+        hugeTasks.execute(() -> {
+            T r = work.apply(() -> job != hugeJob, p -> runOnUiThread(() -> { if (job == hugeJob && huge == f) hugeBusy(what + "… " + p + "%"); }));
+            runOnUiThread(() -> { if (job != hugeJob || huge != f) return; hugeBusy(null); done.accept(r); });
+        });
+    }
+    void hugeNext(int d) {
+        BigFile f = huge; String q = query;
+        int k = hHit != null ? hHit[0] : hugeTop(), o = hHit != null ? hHit[1] + d : d > 0 ? 0 : Integer.MAX_VALUE;
+        hugeTask("Searching", (stop, pct) -> f.find(q, k, o, d, stop, pct), r -> {
+            if (r == null) Ui.toast(this, "Not found"); else { hHit = r; hugeJump(r[0], r[1], r[1] + q.length()); }
+        });
+    }
+    void hugeResults() {
+        BigFile f = huge; String q = query;
+        hugeTask("Searching", (stop, pct) -> f.results(q, 500, stop, pct), r -> {
+            ArrayList<CharSequence> items = new ArrayList<>();
+            for (Object[] x : r) items.add(String.format(Locale.getDefault(), "%,d   %s", (Long) x[2] + 1, x[3]));
+            list("Results for “" + q + "”" + (r.size() >= 500 ? " (first 500)" : ""), items, i -> { Object[] x = r.get(i); hHit = new int[]{(Integer) x[0], (Integer) x[1]}; hugeJump(hHit[0], hHit[1], hHit[1] + q.length()); });
+        });
+    }
+    void hugeCount() {
+        BigFile f = huge;
+        hugeTask("Counting", f::counts, c -> {
+            if (c == null) return;
+            new AlertDialog.Builder(this).setTitle("Word count").setMessage(String.format(Locale.getDefault(), "Words: %,d\nCharacters: %,d\nCharacters without spaces: %,d\nLines: %,d", c[0], c[1], c[2], c[3]))
+                    .setPositiveButton(android.R.string.ok, null).show();
+        });
+    }
+    /** Go to a line, or to a percentage of the file; waits in the background until the index gets there. */
+    void hugeGoto() {
+        BigFile f = huge;
+        Ui.prompt(this, f.done ? String.format(Locale.getDefault(), "Go to line (1–%,d) or a percentage like 50%%", f.lines) : "Go to line, or a percentage like 50%", "", null, s -> {
+            String x = s == null ? "" : s.trim().replace(",", "").replace(" ", "");
+            long ln = -1, at = -1;
+            try {
+                if (x.endsWith("%")) at = f.base + (long) ((f.size - f.base) * Math.max(0, Math.min(100, Double.parseDouble(x.substring(0, x.length() - 1)))) / 100);
+                else ln = Math.max(1, Long.parseLong(x));
+            } catch (NumberFormatException e) { Ui.toast(this, "Type a line number, or a percentage like 50%"); return; }
+            long fl = ln, fa = Math.min(at, f.size - 1);
+            hugeTask("Finding the place", (stop, pct) -> {
+                while (!stop.getAsBoolean()) {
+                    if (fa >= 0 ? f.covers(fa) : f.done || f.lineStart(fl) != null) break;
+                    try { Thread.sleep(50); } catch (InterruptedException e) { return null; }
+                }
+                if (stop.getAsBoolean() || f.count() == 0) return null;
+                return fa >= 0 ? new int[]{Math.max(0, f.chunkAt(fa)), 0} : f.lineStart(fl);
+            }, r -> { if (r == null) return; hHit = null; if (r[1] > 0) hugeJump(r[0], r[1], r[1]); else lv.setSelection(r[0]); });
+        });
+    }
+    void hugeBookmarks() {
+        ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Long> at = new ArrayList<>();
+        for (long b : hbm) {
+            int k = huge.chunkAt(b);
+            if (k < 0) { items.add(String.format(Locale.getDefault(), "%d%% into the file (still being read)", (int) ((b - huge.base) * 100 / Math.max(1, huge.size - huge.base)))); at.add(b); continue; }
+            String c = huge.chunk(k).trim();
+            items.add(String.format(Locale.getDefault(), "Line %,d   %s", huge.lineOf(k) + 1, c.substring(0, Math.min(70, c.length())).replace('\n', ' '))); at.add(b);
+        }
+        list("Bookmarks", items, i -> { int k = huge.chunkAt(at.get(i)); if (k >= 0) { hHit = null; lv.setSelection(k); } else Ui.toast(this, "Not read that far yet"); });
+    }
     String all() { return big != null ? big : tv.getText().toString(); }
     void refreshBig() { if (lv != null) ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged(); }
     void restoreText(JSONObject o) {
@@ -564,6 +755,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         });
     }
     JSONObject textState() {
+        if (huge != null) { // the place and bookmarks as byte offsets; what other views saved is kept
+            JSONObject s; try { s = new JSONObject(hugeState.toString()); } catch (Exception e) { s = new JSONObject(); }
+            JSONArray b = new JSONArray(); for (long x : hbm) b.put(x);
+            try { s.put("bpos", hugeWant >= 0 ? hugeWant : hugePos()).put("bbm", b).put("cs", charset); } catch (Exception ignored) { }
+            return s;
+        }
         JSONArray a = big != null && keepMarks != null ? keepMarks : new JSONArray(), b = new JSONArray(); Editable t = tv.getText();
         if (big == null) for (Mark m : marks()) a.put(Ui.jo("s", t.getSpanStart(m), "e", t.getSpanEnd(m), "c", m.c, "t", m.note));
         for (int x : tbm) b.put(x);
@@ -621,7 +818,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void setEditing(boolean on) {
         if (on && converted) { Ui.toast(this, "This document opens read-only (its text is shown, the file is not changed)"); return; }
-        if (on && truncated) { Ui.toast(this, "This file is too large to edit"); return; }
+        if (on && (truncated || huge != null)) { Ui.toast(this, "This file is too large to edit"); return; }
         InputMethodManager im = getSystemService(InputMethodManager.class);
         if (on) {
             tv.setTextIsSelectable(false);
@@ -691,6 +888,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 .setNegativeButton("Discard", (d, w) -> finish()).setNeutralButton(android.R.string.cancel, null).show();
     }
     void toggleTextBookmark() {
+        if (huge != null) { long off = hugePos(); boolean had = hbm.remove(off); if (!had) hbm.add(off); Ui.toast(this, had ? "Bookmark removed" : "Bookmarked"); return; }
         if (big != null) { int off = topOffset(); boolean had = tbm.remove(off); if (!had) tbm.add(off); Ui.toast(this, had ? "Bookmark removed" : "Bookmarked"); return; }
         Layout l = tv.getLayout();
         if (l == null) return;
@@ -717,13 +915,14 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     // ---------- shared: find, lists, print ----------
     void find(String q) {
         if (q == null || q.trim().isEmpty()) return;
-        query = q.trim(); bigHit = -1;
+        query = q.trim(); bigHit = -1; hHit = null;
         if (pv != null) pv.find(query, k -> Ui.toast(this, k == 0 ? "No matches" : k + " matches"));
         else next(1);
     }
     void next(int d) {
         if (query == null) { act(FIND); return; }
         if (pv != null) { pv.nextHit(d); return; }
+        if (huge != null) { hugeNext(d); return; }
         String s = all(); int L = query.length();
         int from = big != null ? (bigHit < 0 ? topOffset() : bigHit + d) : d > 0 ? Math.max(0, tv.getSelectionEnd()) : tv.getSelectionStart() - 1;
         int i = Core.scan(s, query, from, d);
@@ -733,6 +932,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     void results() {
         if (query == null) { act(FIND); return; }
         if (pv != null) { list("Results for “" + query + "”", new ArrayList<>(pv.hitText), pv::showHit); return; }
+        if (huge != null) { hugeResults(); return; }
         String s = all(); ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
         for (int i = Core.scan(s, query, 0, 1); i >= 0 && items.size() < 500; i = Core.scan(s, query, i + 1, 1)) {
             int ls = s.lastIndexOf('\n', i) + 1, le = s.indexOf('\n', i);
@@ -742,6 +942,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         list("Results for “" + query + "”", items, k -> jump(at.get(k), at.get(k) + query.length()));
     }
     void bookmarks() {
+        if (huge != null) { hugeBookmarks(); return; }
         ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
         if (pv != null) for (int p : pv.marks) { items.add("Page " + (p + 1)); at.add(p); }
         else for (int b : tbm) { items.add(snip(b, b + 70)); at.add(b); }
@@ -956,7 +1157,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     // ---------- text tools: replace, word count ----------
     void replace() {
-        if (big != null || truncated) { Ui.toast(this, "This file is too large to edit"); return; }
+        if (big != null || huge != null || truncated) { Ui.toast(this, "This file is too large to edit"); return; }
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); int p = Ui.dp(this, 22); box.setPadding(p, Ui.dp(this, 8), p, 0);
         EditText f = new EditText(this), r = new EditText(this);
         for (EditText e : new EditText[]{f, r}) { e.setTextClassifier(TextClassifier.NO_OP); e.setSingleLine(true); box.addView(e); }
@@ -988,6 +1189,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         d.show();
     }
     void count() {
+        if (huge != null) { hugeCount(); return; }
         String all = all(); int a = 0, b = 0;
         if (big == null && tv != null) { a = Math.min(tv.getSelectionStart(), tv.getSelectionEnd()); b = Math.max(tv.getSelectionStart(), tv.getSelectionEnd()); }
         int[] c = Core.counts(all);
@@ -1038,6 +1240,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         return b.toString();
     }
     void print() {
+        if (huge != null) { Ui.toast(this, "This file is too large to print"); return; }
         SpannableStringBuilder sb = big == null && tv != null ? new SpannableStringBuilder(tv.getText()) : null;
         if (sb != null) for (Object o : sb.getSpans(0, sb.length(), ForegroundColorSpan.class)) sb.removeSpan(o); // theme colours don't belong on white paper
         CharSequence snap = big != null ? big : sb;
@@ -1090,7 +1293,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         } else { bar(m, SMALLER, "Smaller text", "A−"); bar(m, BIGGER, "Larger text", "A+"); }
         if (pdf || editing) { bar(m, UNDO, "Undo", "↶"); bar(m, REDO, "Redo", "↷"); }
         bar(m, FIND, "Find", "🔍");
-        if (pdf && pv.searching) item(m, STOPFIND, "Stop search", false);
+        if (pdf && pv.searching || huge != null && hugeBusy != null) item(m, STOPFIND, huge != null && hugeBusy.startsWith("Counting") ? "Stop counting" : "Stop search", false);
         item(m, NEXT, "Next match", false); item(m, PREV, "Previous match", false); item(m, RESULTS, "Search results…", false);
         if (pdf) {
             if (!pv.back.isEmpty()) item(m, BACK, "Back to page " + ((int) (float) pv.back.peek() + 1), false);
@@ -1099,6 +1302,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             item(m, SAVEAS, "Save as…", false);
             if (!attach.isEmpty()) item(m, ATTACH, "Attachments (" + attach.size() + ")…", false);
         }
+        else if (huge != null) { item(m, GOTO, "Go to line…", false); item(m, SAVEAS, "Save as…", false); }
         else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); item(m, REPLACE, "Find and replace…", false); }
         else if (!truncated) item(m, SAVEAS, "Save as…", false);
         if (!pdf) item(m, COUNT, "Word count", false);
@@ -1116,7 +1320,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             check(v, PAGED, "Page by page", pref("paged", false)); check(v, SPREAD, "Two-page spread", pref("spread", false)); check(v, TINT, "Tint pages with theme", pref("tint", true));
             check(v, TRIM, "Trim white margins", pv.trimmed()); item(v, TURN, "Rotate view ↻ (now " + pv.turn + "°)", false);
         } else {
-            if (big == null) { check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true)); }
+            if (big == null && huge == null) { check(v, WRAP, "Word wrap", pref("wrap", true)); check(v, LINES, "Line numbers", pref("lines", false)); check(v, MD, "Markdown formatting (.md)", pref("md", true)); }
             item(v, FONT, "Font: " + FNAMES[Ui.prefs(this).getInt("font", 0) % 3], false); if (!converted) item(v, ENC, "Encoding: " + (charset == null ? "auto" : charset) + "…", false);
             if (WEB.contains(ext())) check(v, WEBVIEW, "Web page formatted (off: its HTML)", pref("web", true));
         }
@@ -1152,7 +1356,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case NEXT: next(1); break;
             case PREV: next(-1); break;
             case RESULTS: results(); break;
-            case GOTO: Ui.prompt(this, "Go to page (1–" + pv.n + ")", "", null, s -> {
+            case GOTO: if (huge != null) { hugeGoto(); break; }
+                Ui.prompt(this, "Go to page (1–" + pv.n + ")", "", null, s -> {
                     try { pv.jump(Integer.parseInt(s.trim()) - 1); } catch (Exception ignored) { }
                 }).setInputType(InputType.TYPE_CLASS_NUMBER); break;
             case TOC: if (toc != null) showToc(); else pv.contents(r -> { toc = r; showToc(); }); break;
@@ -1182,7 +1387,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 break;
             case ABOUT: Ui.about(this); break;
             case BACK: if (pv != null) pv.goBack(); break;
-            case STOPFIND: if (pv != null) pv.stopSearch(); break;
+            case STOPFIND: if (pv != null) pv.stopSearch(); else if (huge != null) { hugeJob++; hugeBusy(null); } break;
             case PAGES: if (pv != null && pv.n > 0) { pages = new Pages(this, pv); pages.show(); } break;
             case REFLOW: setReflow(!reflow); break;
             case TRIM: if (pv != null) { boolean on = !pv.trimmed(); if (on) Ui.toast(this, "Finding the margins…"); pv.trimMargins(on, this::invalidateOptionsMenu); } break;
@@ -1250,7 +1455,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (rs != RESULT_OK || d == null || d.getData() == null) return;
         Uri out = d.getData();
         if (rq == RQ_ATTACH && saving != null) { byte[] data = (byte[]) saving[1]; writeBytes(out, data); return; }
-        if (rq == RQ_SAVEAS && tv != null) { if (converted) copyOriginal(out); else saveText(out, false); return; }
+        if (rq == RQ_SAVEAS && tv != null) { if (converted || huge != null) copyOriginal(out); else saveText(out, false); return; }
         if (rq == RQ_NOTES || rq == RQ_OCR) { String txt = rq == RQ_NOTES ? summary() : ocrText; writeText(out, txt == null ? "" : txt); return; }
         if (pv == null) return;
         if (rq == RQ_PIC) { addPicture(out); return; }
@@ -1293,9 +1498,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Save as for a converted document (e-book, office file, RTF): a byte-for-byte copy of the original file. */
     void copyOriginal(Uri out) {
         Uri src = uri;
+        if (huge != null) Ui.toast(this, "Saving…");
         new Thread(() -> {
             String err = null;
-            try (InputStream in = getContentResolver().openInputStream(src); OutputStream os = getContentResolver().openOutputStream(out, "w")) { in.transferTo(os); } catch (Exception e) { err = e.getMessage(); }
+            try (InputStream in = getContentResolver().openInputStream(src); OutputStream os = getContentResolver().openOutputStream(out, "w")) {
+                byte[] buf = new byte[1 << 20]; // MB at a time: a copy of a GB file is many writes either way
+                for (int r; (r = in.read(buf)) > 0; ) os.write(buf, 0, r);
+            } catch (Exception e) { err = e.getMessage(); }
             String m = err == null ? "Saved" : "Save failed: " + err;
             runOnUiThread(() -> Ui.toast(this, m));
         }).start();
@@ -1397,9 +1606,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         super.onPause();
         JSONObject o = null; String prog = null;
         if (pv != null && pv.n > 0) { o = pv.save(); prog = "p. " + (pv.curPage() + 1) + "/" + pv.n; }
-        else if (tv != null && loaded && (big != null || tv.getLayout() != null)) { // not while loading: the empty view would overwrite the saved state
+        else if (tv != null && loaded && (big != null || huge != null || tv.getLayout() != null)) { // not while loading: the empty view would overwrite the saved state
             o = textState();
-            prog = (big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
+            prog = (huge != null ? hugePercent() : big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
             if (dirty && canSave()) saveText(uri, true); // synchronous: must be on disk before this screen can restart
         }
         if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
@@ -1422,5 +1631,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         super.onDestroy();
         if (tts != null) tts.shutdown();
         if (pv != null) pv.close();
+        closeHuge(); hugeTasks.shutdown();
     }
 }

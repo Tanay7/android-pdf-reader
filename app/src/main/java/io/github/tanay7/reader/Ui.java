@@ -197,6 +197,25 @@ final class Ui {
         return o;
     }
 
+    /**
+     * A path for a content address that reads the file where it is, with no copy (a multi-GB archive or comic book):
+     * /proc/self/fd/N of an open descriptor, when the file can be opened again by that path and read at any place.
+     * keep[0] gets the descriptor, to close once done; null when that isn't possible (then copy the file).
+     */
+    static java.io.File inPlace(Context c, Uri u, android.os.ParcelFileDescriptor[] keep) {
+        android.os.ParcelFileDescriptor p = null;
+        try {
+            p = c.getContentResolver().openFileDescriptor(u, "r");
+            if (p == null || p.getStatSize() <= 0) throw new java.io.IOException("not a file"); // a pipe or a stream
+            java.io.File f = new java.io.File("/proc/self/fd/" + p.getFd());
+            try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) { r.seek(r.length() - 1); r.read(); }
+            keep[0] = p;
+            return f;
+        } catch (Exception e) {
+            if (p != null) try { p.close(); } catch (java.io.IOException ignored) { }
+            return null;
+        }
+    }
     static String name(Context c, Uri u) {
         try (Cursor q = c.getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst() && q.getString(0) != null) return q.getString(0);

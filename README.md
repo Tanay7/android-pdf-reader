@@ -1,6 +1,6 @@
 # Lean Reader
 
-## [⬇ Download the latest APK (v3.3)](release/LeanReader.apk?raw=true)
+## [⬇ Download the latest APK (v3.4)](release/LeanReader.apk?raw=true)
 
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
@@ -21,7 +21,7 @@ It works **fully offline**. The manifest removes the internet permission, so And
 - **Audio & video:** MP3, M4A, Ogg, Opus, FLAC, WAV; MP4, WebM, MKV, 3GP with Android's own player
 - **Archives & comics:** .zip, .tar, .tar.gz and .gz listed, opened file by file, saved or extracted; .cbz comic books page by page
 - **Any other file:** files without an extension, or with one the app doesn't know, are recognised from their first bytes
-- **Text files:** highlights and notes, editing with save, find and replace, word count, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print
+- **Text files:** highlights and notes, editing with save, find and replace, word count, word wrap, line numbers, Markdown styling, encoding detection and choice, read aloud, print; files of any size (also many GB, like huge logs and data dumps) open at once, read straight from the file, with search, go to line, bookmarks and word count
 - 45 themes, any screen size, and keyboard and mouse support
 
 Every feature, gesture and menu is described in the **[guide](docs/GUIDE.md)**.
@@ -33,9 +33,9 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 ## Tests
 | What | How |
 |---|---|
-| JVM unit tests (71): the PDF engine (parsing in place from heap and memory-mapped buffers, objects across the scanner's 1 MB window, outline, every page rotation, both save modes, underline/strike-out/squiggly, stamps, cover boxes, pictures, rewriting chosen pages, merging, pictures to PDF, 600 corrupted files, nesting 200,000 levels deep, a stream that inflates to 256 MB) and the pure helpers (page layout, tint matrix, encoding detection, search, word count, page ranges, margin trimming, thread count) and document reading (real Word, old Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files made by LibreOffice and pandoc; list numbering, tables, footnotes, Excel dates, wrong file extensions; 400 damaged old Word files and 3,000 random RTF snippets); old Excel and PowerPoint, e-mail, Outlook, saved web pages, FictionBook, Kindle and Palm books (files from LibreOffice, Python and calibre, damaged copies of each); tar listings from Python in three formats; file types from first bytes; documents inside ZIP files known by their content; a password-protected OpenDocument file saved by LibreOffice; how much of a text file is read and where notes are kept; which viewer opens what | `./gradlew testDebugUnitTest` |
+| JVM unit tests (76): the PDF engine (parsing in place from heap and memory-mapped buffers, objects across the scanner's 1 MB window, outline, every page rotation, both save modes, underline/strike-out/squiggly, stamps, cover boxes, pictures, rewriting chosen pages, merging, pictures to PDF, 600 corrupted files, nesting 200,000 levels deep, a stream that inflates to 256 MB) and the pure helpers (page layout, tint matrix, encoding detection, search, word count, page ranges, margin trimming, thread count) and document reading (real Word, old Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files made by LibreOffice and pandoc; list numbering, tables, footnotes, Excel dates, wrong file extensions; 400 damaged old Word files and 3,000 random RTF snippets); old Excel and PowerPoint, e-mail, Outlook, saved web pages, FictionBook, Kindle and Palm books (files from LibreOffice, Python and calibre, damaged copies of each); tar listings from Python in three formats; file types from first bytes; documents inside ZIP files known by their content; a password-protected OpenDocument file saved by LibreOffice; how much of a text file is read and where notes are kept; text files read in place (every chunk boundary in 12 encodings, search over boundaries and round the ends, counts, line numbers, a 2.3 GB file, closing mid-read, the faster search finding exactly what the plain one finds); which viewer opens what | `./gradlew testDebugUnitTest` |
 | Cross-engine check: MuPDF and poppler must open PDFs written by the app's engine without repairs and draw every annotation kind where the app placed it, on every page rotation and in both save modes; rewritten and merged files must keep their pages' size, rotation, text and outline; pictures to PDF must show the picture | `python3 scripts/pdf-e2e/check.py` (needs PyMuPDF, poppler-utils) |
-| On-device test on an Android 16 emulator: upgrade from v2.2 to v3.2 to the new build, open every file in `testdata/` through each entry point, a 1,700-page PDF must show its first page within 10 s, scripted screenshots of the main screens and new tools, then 20,000 random GUI events (monkey); fails on any crash or ANR. A run for a commit whose message contains `[shots]` publishes contact sheets of the screenshots, and the test's output, to `docs/screenshots/`. An Android 17 emulator job runs the same test; it is still marked experimental because GitHub's Android 17 image has been slow and flaky (it now boots and passes, but 2 of its first 5 full runs recorded a "no focused window" ANR under heavy load, with the app's main thread idle) | `scripts/device-test.sh` (CI) |
+| On-device test on an Android 16 emulator: upgrade from v2.2 to v3.2 to the new build, open every file in `testdata/` through each entry point, a 1,700-page PDF must show its first page within 10 s and a 38 MB log the start of its text within 5 s, scripted screenshots of the main screens and new tools, then 20,000 random GUI events (monkey); fails on any crash or ANR. A run for a commit whose message contains `[shots]` publishes contact sheets of the screenshots, and the test's output, to `docs/screenshots/`. An Android 17 emulator job runs the same test; it is still marked experimental because GitHub's Android 17 image has been slow and flaky (it now boots and passes, but 2 of its first 5 full runs recorded a "no focused window" ANR under heavy load, with the app's main thread idle) | `scripts/device-test.sh` (CI) |
 | Static analysis: Android lint | `./gradlew lintDebug` |
 
 ## Code
@@ -45,6 +45,7 @@ All builds are signed with `app/lean-reader.keystore`, so updates install over e
 | `PdfLite.java` | small built-in PDF engine: reads files in place, outline (TOC), the annotation writer, page rewriting (rotate, delete, reorder, merge, extract) and pictures to PDF |
 | `Pages.java` | page thumbnails and page tools |
 | `Core.java` | pure helpers: page layout, tint matrix, text decoding, search, point encoding, counts, page ranges, margin trimming |
+| `BigFile.java` | text files of any size read in place: background index of chunk starts and lines, decoding on demand, search, counts |
 | `Docs.java` | document reading: Word, Excel and PowerPoint (current and 97-2003), OpenDocument, RTF, e-mail (.eml, Outlook .msg), saved web pages, EPUB, FictionBook, Kindle and Palm books, with lists, tables, footnotes and attachments; file type from the first bytes |
 | `ImageActivity.java` | picture viewer: zoom, swipe through a folder, rotate, info, Save as, Save as PDF, share; .cbz comic books |
 | `MediaActivity.java` | audio and video with Android's own player |

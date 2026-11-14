@@ -94,7 +94,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: A 1,700-page PDF for the load-time test (every 50th page landscape, so sizes must be corrected after opening)
+      - name: A 1,700-page PDF and a 38 MB log for the load-time tests (every 50th page landscape, so sizes must be corrected after opening)
         run: |
           pip install -q pymupdf
           python - <<'PY'
@@ -106,6 +106,9 @@ jobs:
               p.insert_textbox(f.Rect(72, 100, p.rect.width - 72, p.rect.height - 72), txt, fontsize=10)
           d.save("testdata/big1700.pdf", garbage=3, deflate=True)
           print(f"big1700.pdf: {d.page_count} pages")
+          with open("testdata/big.log", "w") as log:  # a text file far over 4 MB: read in place
+              for i in range(600_000): log.write(f"2026-11-14 12:{i // 60 % 60:02d}:{i % 60:02d} INFO worker-{i % 16} request {i} done in {i % 997} ms\n")
+          import os; print("big.log:", os.path.getsize("testdata/big.log"), "bytes")
           PY
       - uses: reactivecircus/android-emulator-runner@v2
         with:
