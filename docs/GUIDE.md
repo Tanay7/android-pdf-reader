@@ -195,7 +195,7 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 ---
 
 ## Pictures
-Opens **JPEG, PNG, GIF, WebP, HEIC/HEIF, AVIF, BMP and ICO**, from the browser, *Open with* or *Share*. Animated GIF and WebP pictures play.
+Opens **JPEG, PNG, GIF, WebP, HEIC/HEIF, AVIF, BMP, ICO, CUR and WBMP**, and camera RAW files (DNG, CR2, NEF, NRW, ARW, ORF, RAF, RW2, PEF, SRW) through Android's own decoder, from the browser, *Open with* or *Share*. Animated GIF and WebP pictures play.
 
 - **Zoom:** pinch, or double-tap to zoom in (2.5×) and double-tap again to fit. Zoomed in, drag to look around (up to 12×).
 - **Next / previous picture:** swipe sideways (when not zoomed), the **‹ ›** buttons, or the arrow, Page Up/Down and Space keys. Opened from the browser, this goes through the pictures of that folder in the order shown.
@@ -236,7 +236,7 @@ They open **read-only, as text**, quickly and offline. The file itself is never 
   - **⋮ ▸ Attachments (N)…** lists the attached files with their sizes. Tap one, then **Open** to view it with the right viewer (a forwarded message opens as an e-mail too), or **Save as…** to keep it in any folder.
   - Pictures shown inside a message are not listed as attachments.
 - **Saved web pages:** `.mht` / `.mhtml` (Chrome's *Download page*, Edge, Word) open formatted, with the page's title and the address it was saved from.
-- **Web pages:** `.html` and `.htm` open formatted (headings, lists, tables, links' text). To see or edit the HTML itself, turn off **View ▸ Web page formatted**; it stays off until you turn it on again.
+- **Web pages:** `.html` and `.htm` open formatted (headings, lists, tables, links' text). To see or edit the HTML itself, turn off **View ▸ Web page formatted**; it stays off until you turn it on again. Highlights, bookmarks and your place are kept separately for the formatted page and for the HTML.
 
 ---
 
@@ -260,7 +260,7 @@ Plays **MP3, AAC / M4A, Ogg, Opus, FLAC, WAV, AMR and MIDI** audio, and **MP4, W
 ---
 
 ## Any other file
-Files without an extension (`README`, `LICENSE`, `Makefile`...) are shown in the browser too, and the system picker (**Open with system picker…**) offers every file. The app reads the first bytes of a file whose name doesn't tell its type: PDFs, pictures, audio and video, archives, old Office files, RTF and Kindle books open in the right viewer, and anything that looks like text opens as text. For anything else it asks before showing it as text.
+Files without an extension (`README`, `LICENSE`, `Makefile`...) are shown in the browser too, and the system picker (**Open with system picker…**) offers every file. The app reads the first bytes of a file whose name doesn't tell its type: PDFs, pictures, audio and video, archives, Word, Excel, PowerPoint and OpenDocument files (old and new), EPUB, RTF and Kindle books open in the right viewer, and anything that looks like text opens as text. For anything else it asks before showing it as text.
 
 ---
 

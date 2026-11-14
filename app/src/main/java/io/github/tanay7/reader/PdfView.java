@@ -364,6 +364,7 @@ public final class PdfView extends View {
             try {
                 PdfRenderer rr = pass == null ? new PdfRenderer(f) : new PdfRenderer(f, new LoadParams.Builder().setPassword(pass).build());
                 int c = rr.getPageCount(); float[] w = new float[c], h = new float[c]; boolean[] kn = new boolean[c];
+                if (c == 0) { rr.close(); throw new IOException("this PDF has no pages"); }
                 for (int i : new int[]{0, Math.min(at, c - 1)})
                     if (i >= 0 && !kn[i]) try (PdfRenderer.Page p = rr.openPage(i)) { w[i] = p.getWidth(); h[i] = p.getHeight(); kn[i] = true; }
                 for (int i = 0; i < c; i++) if (!kn[i]) { w[i] = c > 0 ? w[0] : 612; h[i] = c > 0 ? h[0] : 792; }
@@ -1398,7 +1399,7 @@ public final class PdfView extends View {
     }
     /** Adds one item to a PdfLite update; returns a note when it could not be kept exactly. */
     static String addTo(Context c, PdfLite L, Object o, int count) throws IOException {
-        if (page(o) >= count) return null;
+        if (page(o) < 0 || page(o) >= count) return null; // an item for a page the file doesn't have
         if (o instanceof Ink) { Ink k = (Ink) o; L.ink(k.p, k.c, k.m, k.w, k.a, k.len); }
         else if (o instanceof Hl) { Hl h = (Hl) o; if (h.kind == 0) L.highlight(h.p, h.c, h.r, h.t); else L.markup(h.p, h.kind, h.c, h.r, h.t); }
         else if (o instanceof Note) { Note t = (Note) o; L.note(t.p, t.x, t.y, t.t); }
@@ -1411,7 +1412,8 @@ public final class PdfView extends View {
             Img m = (Img) o; File f = new File(imgDir(c), m.f);
             if (m.f.endsWith(".jpg")) {
                 BitmapFactory.Options op = new BitmapFactory.Options(); op.inJustDecodeBounds = true; BitmapFactory.decodeFile(f.getPath(), op);
-                if (op.outWidth > 0) L.image(m.p, m.x, m.y, m.w, m.h, Files.readAllBytes(f.toPath()), true, op.outWidth, op.outHeight, null);
+                if (op.outWidth <= 0) return "Saved, but a picture file was missing.";
+                L.image(m.p, m.x, m.y, m.w, m.h, Files.readAllBytes(f.toPath()), true, op.outWidth, op.outHeight, null);
             } else {
                 Bitmap b = BitmapFactory.decodeFile(f.getPath());
                 if (b == null) return "Saved, but a picture file was missing.";
@@ -1423,9 +1425,14 @@ public final class PdfView extends View {
         }
         return null;
     }
-    /** Draws page i (rendered at k pixels per point) with every annotation on top; for flattened export and page images. */
-    void drawPage(Canvas c, int i, float k, List<Object> its) {
-        Bitmap b = render(i, Math.round(rw[i] * k), Math.round(rh[i] * k), null);
+    /** Worker: page i's real size in points; pages not measured yet only have an estimate in rw/rh. */
+    float[] real(int i) {
+        try (PdfRenderer.Page p = pdf.openPage(i)) { note(i, p); return new float[]{p.getWidth(), p.getHeight()}; }
+        catch (Exception e) { return new float[]{rw[i], rh[i]}; }
+    }
+    /** Draws page i, z = its real size in points, rendered at k pixels per point, with every annotation on top; for flattened export and page images. */
+    void drawPage(Canvas c, int i, float[] z, float k, List<Object> its) {
+        Bitmap b = render(i, Math.round(z[0] * k), Math.round(z[1] * k), null);
         if (b != null) { c.save(); c.scale(1 / k, 1 / k); c.drawBitmap(b, 0, 0, null); c.restore(); b.recycle(); }
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG), v = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
@@ -1450,8 +1457,9 @@ public final class PdfView extends View {
             String err = null; PdfDocument d = new PdfDocument();
             try {
                 for (int i = 0; i < n; i++) {
-                    PdfDocument.Page pg = d.startPage(new PdfDocument.PageInfo.Builder(Math.max(1, Math.round(rw[i])), Math.max(1, Math.round(rh[i])), i + 1).create());
-                    drawPage(pg.getCanvas(), i, (float) Math.min(2, Math.sqrt(1.6e7 / Math.max(1, rw[i] * rh[i]))), its);
+                    float[] z = real(i);
+                    PdfDocument.Page pg = d.startPage(new PdfDocument.PageInfo.Builder(Math.max(1, Math.round(z[0])), Math.max(1, Math.round(z[1])), i + 1).create());
+                    drawPage(pg.getCanvas(), i, z, (float) Math.min(2, Math.sqrt(1.6e7 / Math.max(1, z[0] * z[1]))), its);
                     d.finishPage(pg);
                 }
                 d.writeTo(os);
@@ -1468,11 +1476,12 @@ public final class PdfView extends View {
         bg(() -> {
             String err = null;
             try {
-                float k = (float) Math.min(2, Math.sqrt(1.6e7 / Math.max(1, rw[p] * rh[p])));
-                Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(rw[p] * k)), Math.max(1, Math.round(rh[p] * k)), Bitmap.Config.ARGB_8888);
+                float[] z = real(p);
+                float k = (float) Math.min(2, Math.sqrt(1.6e7 / Math.max(1, z[0] * z[1])));
+                Bitmap b = Bitmap.createBitmap(Math.max(1, Math.round(z[0] * k)), Math.max(1, Math.round(z[1] * k)), Bitmap.Config.ARGB_8888);
                 b.eraseColor(Color.WHITE);
                 Canvas c = new Canvas(b); c.scale(k, k);
-                drawPage(c, p, k, its);
+                drawPage(c, p, z, k, its);
                 if (!b.compress(Bitmap.CompressFormat.PNG, 100, os)) err = "could not encode the picture";
                 b.recycle();
             } catch (Throwable e) { err = String.valueOf(e.getMessage()); }

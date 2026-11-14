@@ -68,9 +68,9 @@ final class Core {
         try { return new String(b, Charset.forName(cs[0])); } catch (Exception e) { cs[0] = "UTF-8"; return new String(b, StandardCharsets.UTF_8); }
     }
 
-    /** Case-insensitive search for q in s from index {@code from}, stepping d (+1 forward, -1 back); -1 if none. */
+    /** Case-insensitive search for q in s from index {@code from}, stepping d (+1 forward, -1 back); -1 if none. A start past either end is clamped. */
     static int scan(String s, String q, int from, int d) {
-        for (int i = from; i >= 0 && i <= s.length() - q.length(); i += d) if (s.regionMatches(true, i, q, 0, q.length())) return i;
+        for (int i = d > 0 ? Math.max(0, from) : Math.min(from, s.length() - q.length()); i >= 0 && i <= s.length() - q.length(); i += d) if (s.regionMatches(true, i, q, 0, q.length())) return i;
         return -1;
     }
 
@@ -84,15 +84,17 @@ final class Core {
             if (n == out.length) out = Arrays.copyOf(out, n * 2);
             out[n++] = i;
             int e = Math.min(s.length(), i + target), nl = s.indexOf('\n', e);
-            i = nl >= 0 && nl - i < max ? nl + 1 : Math.min(s.length(), i + max);
+            int cut = Math.min(s.length(), i + max);
+            if (cut < s.length() && cut > i + 1 && Character.isLowSurrogate(s.charAt(cut))) cut--; // never between the two halves of an emoji
+            i = nl >= 0 && nl - i < max ? nl + 1 : cut;
         }
         return n == 0 ? new int[]{0} : Arrays.copyOf(out, n);
     }
 
     /** Scroll thumb on a track of length {@code track}: {top, length}, from the visible length, scroll range and position. */
     static float[] thumb(float track, float view, float range, float pos, float min) {
-        float h = Math.min(track, Math.max(min, track * view / (view + range)));
-        return new float[]{(track - h) * Math.max(0, Math.min(1, pos / range)), h};
+        float h = view + range <= 0 ? track : Math.min(track, Math.max(min, track * view / (view + range)));
+        return new float[]{range <= 0 ? 0 : (track - h) * Math.max(0, Math.min(1, pos / range)), h};
     }
 
     /** Inverse of {@link #thumb}: the scroll position when a thumb of length h has been dragged so its top is at {@code top}. */

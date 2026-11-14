@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
     /** Everything the app opens, by extension (files without one are shown too, and recognised from their bytes). */
     static final Pattern DOCS = Pattern.compile("(?i).+\\.(pdf|epub|fb2|fbz|mobi|azw3?|prc|pdb|cbz"
             + "|docx?|docm|dotx?|dotm|odt|ott|fodt|sxw|odg|otg|fodg|rtf|xlsx?|xlsm|xlt|xltx|xltm|ods|ots|fods|sxc|pptx?|pptm|pps|ppsx|ppsm|pot|potx|potm|odp|otp|fodp|sxi"
-            + "|eml|msg|mht|mhtml|zip|tar|tgz|gz"
+            + "|eml|mim|msg|mht|mhtml|zip|tar|tgz|gz"
             + "|txt|text|md|markdown|mdown|log|json|jsonl|ndjson|geojson|ipynb|xml|xsl|xslt|xsd|dtd|svg|csv|tsv|ini|cfg|conf|yaml|yml|toml|html?|xhtml|shtml|css|scss|less"
             + "|srt|vtt|ass|lrc|tex|bib|rst|org|adoc|java|kts?|py|js|mjs|ts|tsx|jsx|vue|svelte|dart|scala|c|cc|cpp|h|hpp|m|mm|cs|vb|fs|go|rs|rb|php|pl|r|jl|swift|hs|clj|ex|exs|erl|elm|nim|zig|sol|asm"
             + "|sh|bash|zsh|bat|cmd|ps1|gradle|cmake|mk|properties|sql|graphql|gql|proto|tf|hcl|nix|lua|diff|patch|ics|vcf|nfo|gpx|kml|rss|opml|env|reg|plist|po|strings|m3u8?|pls|cue"
@@ -139,7 +139,7 @@ public class MainActivity extends Activity {
         if (MEDIA.matcher(n).matches()) return n.matches(".+\\.(mp4|m4v|webm|mkv|3gp|3g2|mov|mpe?g)$") ? "VIDEO" : "AUDIO";
         if (n.matches(".+\\.(epub|fb2|fbz|mobi|azw3?|prc|pdb)$") || n.endsWith(".fb2.zip")) return "E-BOOK";
         if (n.matches(".+\\.(zip|tar|tgz|gz)$")) return "ARCHIVE";
-        if (n.matches(".+\\.(eml|msg)$")) return "E-MAIL";
+        if (n.matches(".+\\.(eml|mim|msg)$")) return "E-MAIL";
         if (n.matches(".+\\.(mht|mhtml|html?|xhtml|shtml)$")) return "WEB PAGE";
         if (n.matches(".+\\.(docx?|docm|dotx?|dotm|odt|ott|fodt|sxw|odg|otg|fodg|rtf)$")) return "DOCUMENT";
         if (n.matches(".+\\.(xlsx?|xlsm|xlt|xltx|xltm|ods|ots|fods|sxc)$")) return "SPREADSHEET";
@@ -156,7 +156,7 @@ public class MainActivity extends Activity {
         HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); hs.addView(chips);
         root.addView(hs);
         grant = new Button(this); grant.setAllCaps(false); grant.setTextSize(15);
-        grant.setText("Allow file access to browse all your PDFs and text files here, or use “+ Add folder” to pick just some folders\nLean Reader has no internet access, so your files never leave this device");
+        grant.setText("Allow file access to browse all your documents, pictures and other files here, or use “+ Add folder” to pick just some folders\nLean Reader has no internet access, so your files never leave this device");
         grant.setOnClickListener(v -> askAccess());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(p, p / 2, p, 0);
         root.addView(grant, lp);
@@ -392,17 +392,19 @@ public class MainActivity extends Activity {
     }
     /** Drops a deleted file from the recent files, with its notes, so a new file of the same name starts clean. */
     void forget(String key) {
-        if (!side(key).delete() && side(key).exists()) Ui.toast(this, "Its notes could not be removed");
+        for (String k : new String[]{key, key + "#converted"}) if (!side(k).delete() && side(k).exists()) Ui.toast(this, "Its notes could not be removed");
         JSONArray rec = Ui.recents(this), keep = new JSONArray();
         for (int k = 0; k < rec.length(); k++) if (rec.optJSONArray(k) != null && !key.equals(rec.optJSONArray(k).optString(0))) keep.put(rec.optJSONArray(k));
         Ui.saveRecents(this, keep);
     }
-    /** Notes, bookmarks and position of a document (ViewerActivity's sidecar file, named by the document's address). */
+    /** Notes, bookmarks and position of a document (ViewerActivity's sidecar file, named by the document's address; "#converted" added for a converted view). */
     File side(String key) { return new File(getFilesDir(), Integer.toHexString(key.hashCode()) + ".json"); }
     /** A renamed file keeps its place in the recent files and its notes. */
     void moved(String from, String to, String name) {
-        File a = side(from), b = side(to);
-        if (a.exists() && !b.exists() && !a.renameTo(b)) Ui.toast(this, "Its notes could not be moved to the new name");
+        for (String x : new String[]{"", "#converted"}) {
+            File a = side(from + x), b = side(to + x);
+            if (a.exists() && !b.exists() && !a.renameTo(b)) Ui.toast(this, "Its notes could not be moved to the new name");
+        }
         JSONArray rec = Ui.recents(this);
         for (int k = 0; k < rec.length(); k++) {
             JSONArray e = rec.optJSONArray(k);

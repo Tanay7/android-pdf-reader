@@ -7,8 +7,11 @@ android {
         applicationId = "io.github.tanay7.reader"
         minSdk = 36      // Android 16
         targetSdk = 37   // Android 17
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "3").toInt() + 2 // grows every CI build, so updates install in place
-        versionName = "3.2"
+        versionName = "3.3"
+        // major.minor, then the CI run (0 for a local build): a new version installs over every older one, and a CI build
+        // over a local build of the same version (the old scheme, CI run + 2, reached 40 with v3.2)
+        versionCode = versionName!!.split(".").let { (a, b) -> (a.toInt() * 100 + b.toInt()) * 10000 } +
+            minOf((System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt(), 9999)
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") } // OCR engine: ARM phones/tablets plus Intel/AMD ChromeOS and emulators
     }
     // One stable key for every build (CI included), so new APKs update over old ones and keep your data.

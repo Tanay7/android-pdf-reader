@@ -205,6 +205,21 @@ public class PdfLiteTest {
     }
 
     /** Random truncation and byte corruption must never throw or hang. */
+    @Test(timeout = 60000) public void deepNestingAndFlateBombsStayBounded() {
+        // nesting far deeper than any real file is read flat instead of exhausting the stack
+        assertTrue(new PdfLite.P(latin1("[".repeat(200_000) + "]".repeat(200_000)), 0).val() instanceof List);
+        assertTrue(new PdfLite.P(latin1("<< /A ".repeat(200_000)), 0).val() instanceof Map);
+        assertEquals(0, new PdfLite(classic("<< /Type /Catalog /Pages 2 0 R /X " + "[".repeat(100_000) + " >>")).pages.size());
+        // a stream that inflates to 256 MB of zeros: decoding stops at 64 MB
+        Deflater def = new Deflater();
+        ByteArrayOutputStream z = new ByteArrayOutputStream(); byte[] zeros = new byte[1 << 20], buf = new byte[1 << 16];
+        for (int k = 0; k < 256; k++) { def.setInput(zeros); while (!def.needsInput()) z.write(buf, 0, def.deflate(buf)); }
+        def.finish(); while (!def.finished()) z.write(buf, 0, def.deflate(buf)); def.end();
+        byte[] bomb = z.toByteArray();
+        byte[] out = PdfLite.decode(new PdfLite.Stream(Map.of("/Filter", "/FlateDecode"), java.nio.ByteBuffer.wrap(bomb), 0, bomb.length));
+        assertEquals(64 << 20, out.length);
+    }
+
     @Test(timeout = 60000) public void survivesCorruptInput() {
         Random r = new Random(11);
         byte[][] seeds = {classic(fixture()), objectStream()};

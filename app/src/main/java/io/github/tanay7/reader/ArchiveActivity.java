@@ -121,7 +121,7 @@ public class ArchiveActivity extends Activity {
                 invalidateOptionsMenu();
             });
         } catch (Exception | OutOfMemoryError e) {
-            String m = String.valueOf(e.getMessage());
+            String m = msg(e); // Java refuses an archive with encrypted entries as it opens it
             runOnUiThread(() -> { Ui.toast(this, "Can't open: " + m); finish(); });
         }
     }

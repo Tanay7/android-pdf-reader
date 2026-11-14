@@ -173,7 +173,7 @@ final class Ui {
         span(s, "Lean Reader", new StyleSpan(Typeface.BOLD), new RelativeSizeSpan(1.4f));
         s.append("\nVersion ").append(v).append("\n\n");
         span(s, "Developed by Tanay C", new StyleSpan(Typeface.BOLD), new ForegroundColorSpan(t[3]));
-        s.append("\n\nA lightweight PDF and text reader, viewer and annotator for Android 16 and 17.\n\n")
+        s.append("\n\nA lightweight reader, viewer and annotator for PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives and text files, for Android 16 and 17.\n\n")
                 .append("• Works fully offline: no internet permission, so your files never leave this device.\n")
                 .append("• Annotations, bookmarks and reading positions are stored privately on the device.\n")
                 .append("• Text recognition (OCR): Tesseract (Apache License 2.0) and Leptonica (BSD 2-Clause), with libpng and libjpeg, bundled with the English model. This software is based in part on the work of the Independent JPEG Group.\n")

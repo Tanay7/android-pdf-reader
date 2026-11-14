@@ -91,6 +91,9 @@ public class ArchivesTest {
         assertFalse(MainActivity.listed(".hidden") || MainActivity.listed("setup.exe") || MainActivity.listed("app.apk"));
         assertEquals("E-BOOK", MainActivity.kind("war.fb2.zip"));
         assertEquals("E-MAIL", MainActivity.kind("x.msg"));
+        assertTrue(MainActivity.listed("x.mim") && MainActivity.kind("x.mim").equals("E-MAIL"));
+        assertEquals("this archive is password-protected", ArchiveActivity.msg(new java.util.zip.ZipException("invalid CEN header (encrypted entry)")));
+        assertEquals("disk full", ArchiveActivity.msg(new IOException("disk full")));
         assertEquals("VIDEO", MainActivity.kind("clip.mov"));
         assertEquals("AUDIO", MainActivity.kind("voice.opus"));
         assertEquals("ARCHIVE", MainActivity.kind("photos.zip"));

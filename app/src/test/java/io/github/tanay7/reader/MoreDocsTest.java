@@ -266,6 +266,41 @@ public class MoreDocsTest {
 
     static String sniff(byte[] b) { return Docs.sniff(b, b.length); }
     static String sniff(String s) { return sniff(s.getBytes(StandardCharsets.ISO_8859_1)); }
+    static String kindOf(byte[] b, String ext) throws IOException { return Docs.kind(new BufferedInputStream(new ByteArrayInputStream(b)), ext); }
+    static byte[] zip(String... nameText) throws IOException {
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(o)) {
+            for (int i = 0; i < nameText.length; i += 2) { z.putNextEntry(new java.util.zip.ZipEntry(nameText[i])); z.write(nameText[i + 1].getBytes(StandardCharsets.UTF_8)); }
+        }
+        return o.toByteArray();
+    }
+
+    @Test public void documentsInZipsAreKnownByTheirContent() throws IOException {
+        String[][] files = {{"sample.docx", "docx"}, {"sheet.xlsx", "xlsx"}, {"slides.pptx", "pptx"}, {"sample.odt", "odt"}, {"sample-lo.odt", "odt"},
+                {"sheet.ods", "ods"}, {"slides.odp", "odp"}, {"sample.epub", "epub"}, {"locked.odt", "odt"}};
+        for (String[] f : files) {
+            byte[] b = res(f[0]);
+            assertEquals(f[0], f[1], Docs.zipKind(b, Math.min(b.length, 1 << 16)));
+            assertEquals(f[0], f[1], kindOf(b, ""));     // no extension
+            assertEquals(f[0], f[1], kindOf(b, "bin"));  // an extension that says nothing
+        }
+        assertEquals("odt", kindOf(res("sample.odt"), "docx")); // the wrong one
+        assertEquals("Sample", DocsTest.open("misnamed.xlsx", DocsTest.res("sample.docx")).split("\n")[0]);
+        byte[] plain = zip("notes.txt", "hello", "word/document.xml", "not first, but a plain archive would rarely have it");
+        assertEquals("docx", Docs.zipKind(plain, plain.length)); // the main part's name decides, wherever it is
+        byte[] other = zip("photos/a.jpg", "x", "readme.txt", "y");
+        assertEquals(null, Docs.zipKind(other, other.length));
+        assertEquals("", kindOf(other, ""));
+        byte[] book = zip("war.fb2", "<FictionBook/>");
+        assertEquals("fbz", Docs.zipKind(book, book.length));
+        assertEquals(null, Docs.zipKind(new byte[0], 0));
+        try { Docs.read("odt", new ByteArrayInputStream(res("locked.odt"))); fail(); }
+        catch (IOException e) { assertEquals("this file is password-protected", e.getMessage()); }
+        byte[] bad = zip("word/document.xml", "<w:document/>");
+        bad[30] = (byte) 0xFF; // the first entry's name is no longer UTF-8: Java's ZIP stream throws IllegalArgumentException
+        try { Docs.read("docx", new ByteArrayInputStream(bad)); fail(); } catch (IOException e) { assertEquals("the file is damaged", e.getMessage()); }
+    }
+
     @Test public void fileKindsFromTheirFirstBytes() throws IOException {
         assertEquals("pdf", sniff("%PDF-1.7\n"));
         for (String p : new String[]{"ÿØÿà\0\u0010JFIF", "\u0089PNG\r\n\u001a\n", "GIF89a", "RIFF\0\0\0\0WEBPVP8 ", "\0\0\0\u0018ftypheic", "\0\0\0\u001cftypavif"})

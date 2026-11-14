@@ -160,6 +160,19 @@ public class CoreTest {
         assertEquals(1200f, Core.thumbPos(400, 100, 1200, 900), E); // dragged below it
     }
 
+    @Test public void edgeCasesFromTheAudit() {
+        String s = "alpha beta alpha";
+        assertEquals(11, Core.scan(s, "alpha", 99, -1));  // a start past the end, searching back
+        assertEquals(0, Core.scan(s, "alpha", -5, 1));    // a start before the beginning, searching forward
+        assertEquals(-1, Core.scan(s, "alpha", 99, 1));
+        assertEquals(-1, Core.scan("", "a", 0, -1));
+        String e = "\uD83D\uDE00".repeat(30); // emoji only: no line breaks to cut at
+        for (int i : Core.chunks(e, 7, 9)) assertFalse(Character.isLowSurrogate(e.charAt(i)));
+        assertEquals(60, Core.chunks(e, 1, 1).length); // max 1 can't keep pairs whole, but still ends
+        assertArrayEquals(new float[]{0, 100}, Core.thumb(100, 50, 0, 0, 8), 0f); // nothing to scroll: no NaN
+        assertArrayEquals(new float[]{0, 100}, Core.thumb(100, 0, 0, 0, 8), 0f); // a view not laid out yet
+    }
+
     @Test public void segmentDistance() {
         assertEquals(1f, Core.segDist(0, 1, -1, 0, 1, 0), E);     // above the middle of the segment
         assertEquals(2f, Core.segDist(3, 0, -1, 0, 1, 0), E);     // beyond the end: distance to the end point

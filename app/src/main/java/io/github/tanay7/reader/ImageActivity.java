@@ -168,7 +168,7 @@ public class ImageActivity extends Activity {
         if (w0 > 0) s.append("\n").append(w0).append(" × ").append(h0).append(" pixels (").append(String.format(Locale.ROOT, "%.1f", w0 * (double) h0 / 1e6)).append(" MP)");
         if (size >= 0) s.append("\n").append(Formatter.formatShortFileSize(this, size));
         if (where != null) s.append("\n").append(where);
-        new AlertDialog.Builder(this).setTitle("Picture info").setMessage(s).setPositiveButton(android.R.string.ok, null).show();
+        new AlertDialog.Builder(this).setTitle(comic != null ? "Comic book info" : "Picture info").setMessage(s).setPositiveButton(android.R.string.ok, null).show();
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null || d.getData() == null) return;

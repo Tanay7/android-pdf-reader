@@ -48,6 +48,7 @@ final class Pages {
     final int cellW, cellH;
     volatile int lo, hi = 40;
     boolean changed, extract;
+    int saving; final ArrayList<Object[]> held = new ArrayList<>(); // saves in progress keep the added PDFs open until they finish
     Dialog d; GridView grid; BaseAdapter ad; TextView title;
 
     Pages(ViewerActivity a, PdfView pv) {
@@ -235,10 +236,11 @@ final class Pages {
         ArrayList<int[]> list = new ArrayList<>(); ArrayList<Object[]> ss = new ArrayList<>(srcs); // closing the grid meanwhile must not change these
         if (extract) for (int i : picked) list.add(spec.get(i).clone()); else for (int[] e : spec) list.add(e.clone());
         Ui.toast(a, "Saving " + list.size() + " pages…");
+        saving++;
         pv.saveTo(true, true, (base, msg) -> {
-            if (base == null) { fail(dest, msg); return; }
+            if (base == null) { saved(); fail(dest, msg); return; }
             ArrayList<File> tmp = new ArrayList<>(); tmp.add(base);
-            pv.bg(() -> { // renderer thread: copies of the added PDFs without password protection
+            if (!pv.bg(() -> { // renderer thread: copies of the added PDFs without password protection
                 String err = null; File[] copies = new File[ss.size()];
                 try {
                     for (int k = 1; k < ss.size(); k++) {
@@ -273,6 +275,7 @@ final class Pages {
                     for (File f : tmp) f.delete();
                     String fe = e1; int np = pages;
                     pv.ui.post(() -> {
+                        saved();
                         if (fe != null) { fail(dest, "Save failed: " + fe); return; }
                         if (Ui.gone(a)) return;
                         changed = false; if (d != null && d.isShowing()) refresh();
@@ -281,15 +284,21 @@ final class Pages {
                                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION))).show();
                     });
                 }, "pages-save").start();
-            });
+            })) { saved(); for (File f : tmp) f.delete(); fail(dest, null); } // the document was closed meanwhile
         });
     }
     void fail(Uri dest, String msg) {
         try { DocumentsContract.deleteDocument(a.getContentResolver(), dest); } catch (Exception ignored) { } // no empty file left behind
         Ui.toast(a, msg == null ? "Save failed" : msg);
     }
+    /** A save has finished: the added PDFs of a grid closed meanwhile can be closed now. */
+    void saved() {
+        if (--saving > 0) return;
+        for (Object[] x : held) closeLater((PdfRenderer) x[1], (ParcelFileDescriptor) x[2]);
+        held.clear();
+    }
     void close() {
-        for (int k = 1; k < srcs.size(); k++) closeLater((PdfRenderer) srcs.get(k)[1], (ParcelFileDescriptor) srcs.get(k)[2]);
+        for (int k = 1; k < srcs.size(); k++) if (saving > 0) held.add(srcs.get(k)); else closeLater((PdfRenderer) srcs.get(k)[1], (ParcelFileDescriptor) srcs.get(k)[2]);
         while (srcs.size() > 1) srcs.remove(srcs.size() - 1);
         thumbs.evictAll();
         if (a.pages == this) a.pages = null;

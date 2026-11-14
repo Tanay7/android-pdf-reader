@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # On-device test, run by CI inside an Android emulator:
-#   1. upgrade test: install the previous release, open a file with it, then install the new APK over it
+#   1. upgrade test: install the previous releases in turn (oldest first), open files with each, then install the new APK over them
 #   2. smoke test: open every fixture through each entry point (VIEW, SEND, launcher)
 #   3. scripted screenshots of the main screens and gestures (evidence to look at; never fails the test)
 #   4. a 1,700-page PDF (made by CI) must show its first page within 10 s
 #   5. GUI exploration: monkey with several seeds
 # Fails if the app crashes or stops responding (ANR) at any point.
 set -u
-APK=$1; OLD=${2:-}; PKG=io.github.tanay7.reader; DL=/sdcard/Download
+APK=$1; shift; OLDS=("$@"); PKG=io.github.tanay7.reader; DL=/sdcard/Download   # usage: device-test.sh new.apk [oldest.apk ... newest-old.apk]
 timeout 60 adb wait-for-device
 for i in $(seq 1 60); do                                     # boot_completed can precede a responsive system_server
   [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && adb shell pm path android >/dev/null 2>&1 && break; sleep 3
@@ -20,9 +20,10 @@ echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb she
 view() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -n $PKG/.ViewerActivity >/dev/null; sleep "${2:-4}"; }
 pic() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -t "$2" -n $PKG/.ImageActivity >/dev/null; sleep "${3:-4}"; }
 other() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -t "$2" -n $PKG/.$3 >/dev/null; sleep "${4:-4}"; } # file, type, activity
-# install the previous release first (upgrade test); its data folder also serves the private-folder fallback below
+# install the oldest previous release first (upgrade test); its data folder also serves the private-folder fallback below
 OLDOK=0
-if [ -n "$OLD" ] && [ -f "$OLD" ]; then adb install "$OLD" >/dev/null && OLDOK=1 && echo "installed previous release"; else adb install "$APK" >/dev/null; fi
+for o in "${OLDS[@]}"; do [ -f "$o" ] || { echo "FAIL: previous release $o not found"; exit 1; }; done
+if [ ${#OLDS[@]} -gt 0 ]; then adb install "${OLDS[0]}" >/dev/null || { echo "FAIL: previous release ${OLDS[0]} did not install"; exit 1; }; OLDOK=1; echo "installed ${OLDS[0]}"; else adb install "$APK" >/dev/null; fi
 adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
 # shared storage can lag behind boot: wait for it. The Android 17 image never offered it to adb (not even as root:
 # /data/media/0 did not exist), so then copy the fixtures as root into the app's own private files folder.
@@ -42,7 +43,15 @@ else
 fi
 echo "fixtures in $DL: $(adb shell ls $DL | tr -d '\r' | tr '\n' ' ')"
 for f in testdata/*; do adb shell ls "$DL/$(basename "$f")" >/dev/null 2>&1 || { echo "FAIL: $f is missing on the device"; exit 1; }; done
-if [ $OLDOK = 1 ]; then view sample.pdf; adb shell input keyevent KEYCODE_BACK; sleep 2; fi   # leaves v2.2 data behind
+if [ $OLDOK = 1 ]; then
+  view sample.pdf; adb shell input keyevent KEYCODE_BACK; sleep 2                  # leaves the oldest release's data behind
+  for o in "${OLDS[@]:1}"; do                                                      # each later release reads it and adds its own
+    adb install -r "$o" >/dev/null || { echo "FAIL: $o did not install over the release before it"; exit 1; }
+    adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+    for f in sample.pdf notes.md sample.docx; do view $f; adb shell input keyevent KEYCODE_BACK; sleep 2; done
+    echo "upgraded to $o"
+  done
+fi
 adb install -r "$APK" || { echo "FAIL: new APK did not install over the previous one"; exit 1; }
 adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
 adb logcat -c

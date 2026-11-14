@@ -164,7 +164,9 @@ final class PdfLite {
         if (!"/FlateDecode".equals(f) || st.d.get("/DecodeParms") != null) return null;
         Inflater inf = new Inflater(); inf.setInput(st.raw());
         ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] buf = new byte[65536];
-        try { while (!inf.finished()) { int k = inf.inflate(buf); if (k == 0 && (inf.needsInput() || inf.needsDictionary())) break; o.write(buf, 0, k); } } catch (Exception ignored) { }
+        try { // at most 64 MB: object streams are small, a hostile "flate bomb" is not
+            while (!inf.finished() && o.size() < 64 << 20) { int k = inf.inflate(buf); if (k == 0 && (inf.needsInput() || inf.needsDictionary())) break; o.write(buf, 0, k); }
+        } catch (Exception ignored) { }
         inf.end();
         return o.toByteArray();
     }
@@ -630,7 +632,7 @@ final class PdfLite {
 
     /** Minimal PDF syntax parser: names are "/Name" strings, strings are byte[], numbers Double. */
     static final class P {
-        final ByteBuffer a; final int n; int i;
+        final ByteBuffer a; final int n; int i, depth; // depth: arrays and dictionaries open, so deep nesting can't exhaust the stack
         P(ByteBuffer a, int i) { this.a = a; n = a.limit(); this.i = i; }
         P(byte[] a, int i) { this(ByteBuffer.wrap(a), i); }
         int c(int k) { return a.get(k) & 255; }
@@ -671,24 +673,32 @@ final class PdfLite {
             int c = c(i);
             if (c == '<' && i + 1 < n && c(i + 1) == '<') {
                 i += 2; LinkedHashMap<String, Object> d = new LinkedHashMap<>();
-                while (true) {
-                    skip();
-                    if (i >= n) return d;
-                    if (c(i) == '>') { i = Math.min(n, i + 2); return d; }
-                    int s0 = i; Object k = val();
-                    if (i == s0) i++;
-                    if (k instanceof String && ((String) k).startsWith("/")) d.put((String) k, val());
-                }
+                if (depth >= 256) return d; // too deep to be a real document: the rest is read flat
+                depth++;
+                try {
+                    while (true) {
+                        skip();
+                        if (i >= n) return d;
+                        if (c(i) == '>') { i = Math.min(n, i + 2); return d; }
+                        int s0 = i; Object k = val();
+                        if (i == s0) i++;
+                        if (k instanceof String && ((String) k).startsWith("/")) d.put((String) k, val());
+                    }
+                } finally { depth--; }
             }
             if (c == '[') {
                 i++; ArrayList<Object> l = new ArrayList<>();
-                while (true) {
-                    skip();
-                    if (i >= n) return l;
-                    if (c(i) == ']') { i++; return l; }
-                    int s0 = i; Object v = val();
-                    if (i == s0) i++; else l.add(v);
-                }
+                if (depth >= 256) return l;
+                depth++;
+                try {
+                    while (true) {
+                        skip();
+                        if (i >= n) return l;
+                        if (c(i) == ']') { i++; return l; }
+                        int s0 = i; Object v = val();
+                        if (i == s0) i++; else l.add(v);
+                    }
+                } finally { depth--; }
             }
             if (c == '(') {
                 i++; ByteArrayOutputStream o = new ByteArrayOutputStream(); int depth = 1;

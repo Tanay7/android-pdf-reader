@@ -247,7 +247,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : MainActivity.kind(name), null);
         }
         editNew = in.getBooleanExtra("edit", false); // a new, empty text file: start in editing mode
-        side = new File(getFilesDir(), Integer.toHexString((uri != null ? uri.toString() : sharedText).hashCode()) + ".json");
+        // highlights, bookmarks and the place are text offsets: a document shown converted (a formatted web page, an e-mail
+        // earlier versions showed as source...) keeps them apart from its source view. Types converted since v3.1 keep theirs.
+        side = new File(getFilesDir(), sideName(uri != null ? uri.toString() : sharedText, uri != null && !pdf && converts(ext()), ext()));
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
         if (Ui.prefs(this).getBoolean("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (pdf) openPdf(null); else openText();
@@ -458,10 +460,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             tv.setPadding(p + g, pad, p, pad * 3); tv.setMinWidth(w); tv.setMaxWidth(mx);
         });
     }
-    byte[] readUpTo(InputStream in) throws IOException {
+    /** The first MAXB bytes of a stream (up to 64 KB more when the last read crosses it); cut[0]: more bytes follow. */
+    static byte[] readUpTo(InputStream in, boolean[] cut) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] buf = new byte[65536]; int k;
         while (o.size() < MAXB && (k = in.read(buf)) > 0) o.write(buf, 0, k);
-        truncated = o.size() >= MAXB;
+        cut[0] = o.size() >= MAXB && in.read() >= 0; // a file of exactly MAXB bytes is complete
         return o.toByteArray();
     }
     void loadText(String cs0, JSONObject o) {
@@ -470,11 +473,14 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         new Thread(() -> {
             byte[] b = null; CharSequence doc = null; String err = null, kind = null; ArrayList<Object[]> files = new ArrayList<>();
             if (uri != null && !asText && !converts(ext) && !MainActivity.known(name)) // a file of a type its name doesn't tell: what its first bytes say
-                try (InputStream in = getContentResolver().openInputStream(uri)) { byte[] h = in.readNBytes(2048); kind = Docs.sniff(h, h.length); } catch (Exception ignored) { }
-            if (kind != null && !kind.matches("text|ole|rtf|mobi")) { String k = kind; runOnUiThread(() -> reroute(k, cs0, o)); return; }
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    byte[] h = in.readNBytes(1 << 16); kind = Docs.sniff(h, Math.min(h.length, 2048));
+                    if (kind.equals("zip") && Docs.zipKind(h, h.length) != null) kind = "document"; // a Word, OpenDocument... file, not an archive
+                } catch (Exception ignored) { }
+            if (kind != null && !kind.matches("text|ole|rtf|mobi|document")) { String k = kind; runOnUiThread(() -> reroute(k, cs0, o)); return; }
             if (uri != null && (converts(ext) || kind != null && !kind.equals("text")))
                 try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in, files); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
-            else if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { b = readUpTo(in); } catch (Exception ignored) { }
+            else if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { boolean[] cut = {false}; b = readUpTo(in, cut); truncated = cut[0]; } catch (Exception ignored) { }
             String[] cs = {cs0}; boolean[] bm = {false};
             String s = doc != null || err != null ? null : b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
             CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null;
@@ -1312,7 +1318,10 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     static final Set<String> CONVERT = Set.of("epub", "fb2", "fbz", "mobi", "azw", "azw3", "prc", "pdb", "doc", "dot", "docx", "docm", "dotx", "dotm", "rtf",
             "odt", "ott", "fodt", "sxw", "odg", "otg", "fodg", "xls", "xlt", "xlsx", "xlsm", "xltx", "xltm", "ods", "ots", "fods", "sxc",
             "ppt", "pps", "pot", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "odp", "otp", "fodp", "sxi", "eml", "mim", "msg", "mht", "mhtml"),
-            WEB = Set.of("html", "htm", "xhtml", "xht", "shtml");
+            WEB = Set.of("html", "htm", "xhtml", "xht", "shtml"),
+            SINCE31 = Set.of("epub", "doc", "docx", "docm", "dotx", "odt", "rtf", "xlsx", "xlsm", "ods", "pptx", "pptm", "ppsx", "odp"); // converted the same way since v3.1
+    /** The sidecar file name of a document's notes, bookmarks and place: its address, plus "#converted" for a converted view new since v3.1. */
+    static String sideName(String key, boolean converted, String ext) { return Integer.toHexString((converted && !SINCE31.contains(ext) ? key + "#converted" : key).hashCode()) + ".json"; }
     /** Whether a file type is converted; web pages unless View ▸ "Web page formatted" is off. */
     boolean converts(String ext) { return CONVERT.contains(ext) || WEB.contains(ext) && pref("web", true); }
     /** A document as the reader shows it: its text, then its HTML pages (headings, bold, lists...); its attached files go to files. */
@@ -1388,13 +1397,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         super.onPause();
         JSONObject o = null; String prog = null;
         if (pv != null && pv.n > 0) { o = pv.save(); prog = "p. " + (pv.curPage() + 1) + "/" + pv.n; }
-        else if (tv != null && (big != null || tv.getLayout() != null)) {
+        else if (tv != null && loaded && (big != null || tv.getLayout() != null)) { // not while loading: the empty view would overwrite the saved state
             o = textState();
             prog = (big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
             if (dirty && canSave()) saveText(uri, true); // synchronous: must be on disk before this screen can restart
         }
         if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
-        if (inRecents && prog != null) { Ui.addRecent(this, uri, name, pv != null ? "PDF" : "TEXT", prog); Ui.shortcut(this, uri, name); }
+        if (inRecents && prog != null) { Ui.addRecent(this, uri, name, pv != null ? "PDF" : MainActivity.kind(name), prog); Ui.shortcut(this, uri, name); }
     }
     @Override protected void onSaveInstanceState(Bundle o) { // form entries live only in the renderer: replay them after a restart
         super.onSaveInstanceState(o);

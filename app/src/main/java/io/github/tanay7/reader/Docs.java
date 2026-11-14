@@ -65,6 +65,31 @@ final class Docs {
         for (int k = 0; k < s.length(); k++) if ((h[i + k] & 0xff) != s.charAt(k)) return false;
         return true;
     }
+    /**
+     * The document a ZIP holds, from the local headers in its first bytes: epub, odt, ods or odp (the "mimetype" entry,
+     * which comes first), docx, xlsx or pptx (the main part's usual name), fbz (a book first); null for any other
+     * archive, or when these bytes don't say.
+     */
+    static String zipKind(byte[] h, int n) {
+        for (int p = 0; p <= n - 30; p++) {
+            if (h[p] != 'P' || h[p + 1] != 'K' || h[p + 2] != 3 || h[p + 3] != 4) continue;
+            int len = u16(h, p + 26), d = p + 30 + len + u16(h, p + 28);
+            if (p + 30 + len > n) break;
+            String name = new String(h, p + 30, len, StandardCharsets.ISO_8859_1);
+            if (p == 0 && name.equals("mimetype") && u16(h, 8) == 0) { // stored, so its text follows the header
+                String m = d < n ? new String(h, d, Math.min(n - d, 80), StandardCharsets.ISO_8859_1) : "";
+                if (m.startsWith("application/epub+zip")) return "epub";
+                for (String[] k : new String[][]{{"oasis.opendocument.text", "odt"}, {"oasis.opendocument.graphics", "odt"}, {"sun.xml.writer", "odt"}, {"sun.xml.draw", "odt"},
+                        {"oasis.opendocument.spreadsheet", "ods"}, {"sun.xml.calc", "ods"}, {"oasis.opendocument.presentation", "odp"}, {"sun.xml.impress", "odp"}})
+                    if (m.startsWith("application/vnd." + k[0])) return k[1];
+                return null;
+            }
+            if (p == 0 && name.toLowerCase(Locale.ROOT).endsWith(".fb2")) return "fbz";
+            switch (name) { case "word/document.xml": return "docx"; case "xl/workbook.xml": return "xlsx"; case "ppt/presentation.xml": return "pptx"; default: }
+            p += 29 + len; // on past this header's name
+        }
+        return null;
+    }
     /** Whether the start of a file looks like a web page (Office's "save as web page", spreadsheets exported as HTML tables). */
     static boolean web(byte[] h) { String s = new String(h, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT); return s.contains("<html") || s.contains("<table") || s.contains("<!doctype html"); }
 
@@ -78,6 +103,7 @@ final class Docs {
         String s = sniff(h, h.length);
         if (s.equals("ole") || s.equals("rtf") || s.equals("mobi")) return s;
         boolean zip = s.equals("zip");
+        if (zip) { in.mark(1 << 16); byte[] z = in.readNBytes(1 << 16); in.reset(); String k = zipKind(z, z.length); if (k != null) return k; }
         switch (ext) {
             case "doc": case "dot": case "rtf": return zip ? "docx" : web(h) ? "html" : ext.equals("rtf") ? "rtf" : "txt";
             case "xls": case "xlt": return zip ? "xlsx" : web(h) ? "html" : "txt"; // "Excel" exports from web sites are often HTML or tab-separated text
@@ -92,7 +118,7 @@ final class Docs {
             case "fodt": case "fods": case "fodp": case "fodg": return "fodf";
             case "htm": case "html": case "xhtml": case "xht": case "shtml": return "html";
             case "mht": case "mhtml": case "mhtm": return "mht";
-            case "eml": case "mim": case "mbx": return "eml";
+            case "eml": case "mim": return "eml";
             case "fb2": return zip ? "fbz" : "fb2";
             case "fbz": return "fbz";
             case "mobi": case "azw": case "azw3": case "prc": case "pdb": return "mobi";
@@ -140,7 +166,12 @@ final class Docs {
             case "docx": return docx(unzip(in, n -> n.matches("word/(document|numbering|footnotes|endnotes)\\.xml"), CAP));
             case "xlsx": return xlsx(unzip(in, n -> n.matches("xl/(workbook|sharedStrings|styles)\\.xml|xl/_rels/workbook\\.xml\\.rels|xl/worksheets/[^/]+\\.xml"), CAP));
             case "pptx": return pptx(unzip(in, n -> n.matches("ppt/presentation\\.xml|ppt/_rels/presentation\\.xml\\.rels|ppt/slides/[^/]+\\.xml"), CAP));
-            case "odt": case "ods": case "odp": return odf(unzip(in, n -> n.equals("content.xml") || n.equals("styles.xml"), CAP));
+            case "odt": case "ods": case "odp":
+                try { return odf(unzip(in, n -> n.equals("content.xml") || n.equals("styles.xml") || n.equals("META-INF/manifest.xml"), CAP)); }
+                catch (java.util.zip.ZipException e) { // LibreOffice stores encrypted parts uncompressed with their sizes after the data, which Java's ZIP stream refuses
+                    if (String.valueOf(e.getMessage()).contains("EXT descriptor")) throw new IOException("this file is password-protected");
+                    throw e;
+                }
             case "fodf": { String x = utf8(bytes(in)); return odf(x, listStyles(x)); }
             case "txt": return decodeText(bytes(in), null);
             default: throw new IOException("this kind of file can't be opened here");
@@ -166,6 +197,8 @@ final class Docs {
                 }
                 out.put(e.getName(), o.toByteArray());
             }
+        } catch (IllegalArgumentException e) { // an entry name that isn't valid UTF-8
+            throw new IOException("the file is damaged");
         }
         if (out.isEmpty() && total == 0) throw new IOException("not a valid file of this type");
         return out;
@@ -510,6 +543,8 @@ final class Docs {
 
     static String odf(Map<String, byte[]> z) throws IOException {
         byte[] c = z.get("content.xml");
+        if (utf8(z.get("META-INF/manifest.xml")).contains("encryption-data") && (c == null || !utf8(c).trim().startsWith("<")))
+            throw new IOException("this file is password-protected"); // its parts are encrypted
         if (c == null) throw new IOException("not a valid OpenDocument file");
         HashMap<String, String[][]> st = new HashMap<>(listStyles(utf8(z.get("styles.xml"))));
         st.putAll(listStyles(utf8(c)));
@@ -1098,7 +1133,6 @@ final class Docs {
         if (cs != null) try { Charset c = Charset.forName(cs.trim()); if (!c.equals(StandardCharsets.US_ASCII)) return new String(b, c); } catch (RuntimeException ignored) { }
         try { return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString(); } catch (java.nio.charset.CharacterCodingException e) { return new String(b, WIN); }
     }
-    static String esc(String s) { return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); }
 
     /** An e-mail (.eml) or saved web page (.mht): header lines, the readable body (plain text preferred), and for e-mail the attachments. */
     static void mime(byte[] raw, Out o, boolean mail) {

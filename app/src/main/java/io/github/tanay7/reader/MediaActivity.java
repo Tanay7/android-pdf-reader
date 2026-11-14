@@ -18,7 +18,7 @@ import android.widget.VideoView;
  * WAV, AMR, MIDI; MP4, WebM, MKV, 3GP...). Tap to show or hide the controls (the player's own); audio shows its title and artist.
  */
 public class MediaActivity extends Activity {
-    VideoView v; MediaController mc; TextView label; int pos; boolean started;
+    VideoView v; MediaController mc; TextView label; int pos; boolean started, audio;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -35,18 +35,20 @@ public class MediaActivity extends Activity {
         f.addView(v, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         label = new TextView(this);
         label.setGravity(Gravity.CENTER); label.setTextColor(0xFFFFFFFF); label.setTextSize(18); label.setText("♪\n\n" + name);
-        int p = Ui.dp(this, 24); label.setPadding(p, p, p, p);
+        int p = Ui.dp(this, 24); label.setPadding(p, p, p, p); label.setVisibility(android.view.View.GONE); // shown once the file turns out to be audio
         f.addView(label, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        mc = new MediaController(this);
+        mc = new MediaController(this) { // audio: nothing to look at, so the controls stay up until tapped away
+            @Override public void show(int timeout) { super.show(audio ? 0 : timeout); }
+        };
         mc.setAnchorView(f);
         v.setMediaController(mc);
         if (b != null) pos = b.getInt("pos");
         v.setOnPreparedListener(mp -> {
-            boolean audio = mp.getVideoWidth() == 0;
+            audio = mp.getVideoWidth() == 0;
             label.setVisibility(audio ? android.view.View.VISIBLE : android.view.View.GONE);
             if (pos > 0) v.seekTo(pos);
             if (!started) { started = true; v.start(); }
-            if (audio) mc.show(0); // nothing to look at: keep the controls up
+            if (audio) mc.show();
         });
         v.setOnCompletionListener(mp -> mc.show(0));
         v.setOnErrorListener((mp, what, extra) -> { Ui.toast(this, "This phone can't play this file"); finish(); return true; });
