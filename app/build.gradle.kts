@@ -7,7 +7,7 @@ android {
         applicationId = "io.github.tanay7.reader"
         minSdk = 36      // Android 16
         targetSdk = 37   // Android 17
-        versionName = "3.4"
+        versionName = "3.5"
         // major.minor, then the CI run (0 for a local build): a new version installs over every older one, and a CI build
         // over a local build of the same version (the old scheme, CI run + 2, reached 40 with v3.2)
         versionCode = versionName!!.split(".").let { (a, b) -> (a.toInt() * 100 + b.toInt()) * 10000 } +

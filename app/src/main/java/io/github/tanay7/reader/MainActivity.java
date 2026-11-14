@@ -128,9 +128,24 @@ public class MainActivity extends Activity {
             tv.setText(s); tv.setTextColor(t[2]); tv.setTextSize(16); tv.setPadding(p, p, p, p);
             tv.setMaxLines(3); tv.setEllipsize(TextUtils.TruncateAt.END);
             tv.setBackground(Ui.round(t[1], p));
+            Thumbs.bind(tv, thumb(o));
             return tv;
         }
     };
+    /** What a row shows a thumbnail of: a file, a file in a picked folder, or a recent file; null for "Up". */
+    Thumbs.Src thumb(Object o) {
+        if (o instanceof File) return Thumbs.Src.of((File) o);
+        if (o instanceof Doc) {
+            Doc d = (Doc) o; Uri u = DocumentsContract.buildDocumentUriUsingTree(tree, d.id);
+            return new Thumbs.Src("d" + u + ":" + d.size + ":" + d.mod, d.name, null, u, d.size, d.dir());
+        }
+        if (o instanceof JSONArray) {
+            JSONArray r = (JSONArray) o; Uri u = Uri.parse(r.optString(0)); String n = r.optString(1);
+            if ("file".equals(u.getScheme()) && u.getPath() != null) { File f = new File(u.getPath()); return new Thumbs.Src(Thumbs.Src.of(f).key, n, f, null, f.length(), false); }
+            return new Thumbs.Src("r" + u, n, null, u, -1, false);
+        }
+        return null;
+    }
     static String kind(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         if (n.endsWith(".pdf")) return "PDF";
@@ -178,6 +193,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onPause() { super.onPause(); Thumbs.pause(); }
     @Override protected void onResume() {
         super.onResume();
         if (asked && dir == null && tree == null && Environment.isExternalStorageManager()) { asked = false; dir = downloads(); }

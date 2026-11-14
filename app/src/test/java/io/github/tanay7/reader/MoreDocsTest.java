@@ -301,6 +301,33 @@ public class MoreDocsTest {
         try { Docs.read("docx", new ByteArrayInputStream(bad)); fail(); } catch (IOException e) { assertEquals("the file is damaged", e.getMessage()); }
     }
 
+    @Test public void bookCoversForThumbnails() throws IOException {
+        Map<String, byte[]> z = new HashMap<>();
+        try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(new ByteArrayInputStream(res("covered.epub")))) { // made by pandoc --epub-cover-image
+            for (java.util.zip.ZipEntry e; (e = in.getNextEntry()) != null; ) z.put(e.getName(), in.readAllBytes());
+        }
+        String opf = Docs.epubOpf(Docs.utf8(z.get("META-INF/container.xml")));
+        assertEquals("EPUB/content.opf", opf);
+        String cover = Docs.epubCover(Docs.utf8(z.get(opf)), opf);
+        assertEquals("EPUB/media/cover.jpg", cover);
+        assertTrue((z.get(cover)[0] & 0xff) == 0xFF && (z.get(cover)[1] & 0xff) == 0xD8);
+        // EPUB 2: <meta name="cover" content="id">, the href relative to the package and percent-encoded
+        assertEquals("OPS/images/my cover.png", Docs.epubCover("<package><metadata><meta content=\"c1\" name=\"cover\"/></metadata><manifest>"
+                + "<item id=\"x\" href=\"text/a.xhtml\" media-type=\"application/xhtml+xml\"/><item href=\"images/my%20cover.png\" id=\"c1\" media-type=\"image/png\"/></manifest></package>", "OPS/content.opf"));
+        assertEquals(null, Docs.epubCover("<package><manifest><item id=\"p\" href=\"pic.jpg\" media-type=\"image/jpeg\"/></manifest></package>", "content.opf"));
+        for (String k : new String[]{"covered.mobi", "covered.azw3"}) { // converted from it by calibre
+            byte[] c = Docs.mobiCover(res(k));
+            assertTrue(k, c != null && c.length > 1000 && (c[0] & 0xff) == 0xFF && (c[1] & 0xff) == 0xD8);
+        }
+        assertEquals(null, Docs.mobiCover(res("palm.pdb")));
+        Random r = new Random(4); byte[] m = res("covered.mobi");
+        for (int i = 0; i < 300; i++) { byte[] d = m.clone(); for (int k = 0; k < 8; k++) d[r.nextInt(d.length)] = (byte) r.nextInt(256); Docs.mobiCover(d); } // damaged copies: no exception
+        String fb2 = "<FictionBook><description><title-info><coverpage><image l:href=\"#cover.jpg\"/></coverpage></title-info></description><body/>"
+                + "<binary id=\"other.png\" content-type=\"image/png\">AAAA</binary><binary id=\"cover.jpg\" content-type=\"image/jpeg\">\n/9j/4AAQ\nSkZJRg==\n</binary></FictionBook>";
+        assertArrayEquals(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 0x10, 'J', 'F', 'I', 'F'}, Docs.fb2Cover(fb2));
+        assertEquals(null, Docs.fb2Cover("<FictionBook><body/></FictionBook>"));
+    }
+
     @Test public void fileKindsFromTheirFirstBytes() throws IOException {
         assertEquals("pdf", sniff("%PDF-1.7\n"));
         for (String p : new String[]{"ÿØÿà\0\u0010JFIF", "\u0089PNG\r\n\u001a\n", "GIF89a", "RIFF\0\0\0\0WEBPVP8 ", "\0\0\0\u0018ftypheic", "\0\0\0\u001cftypavif"})

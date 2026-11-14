@@ -1565,4 +1565,62 @@ final class Docs {
         for (String x : p.split("/")) { if (x.isEmpty() || x.equals(".")) continue; if (x.equals("..")) { if (!parts.isEmpty()) parts.remove(parts.size() - 1); } else parts.add(x); }
         return String.join("/", parts);
     }
+
+    // ---- book covers, for thumbnails
+
+    /** The package file an EPUB's container.xml names, or null. */
+    static String epubOpf(String container) { Matcher r = Pattern.compile("<rootfile\\b([^>]*)>").matcher(container); return r.find() ? attr(r.group(1), "full-path") : null; }
+    /**
+     * Where an EPUB's cover picture is inside it, from its package file at opf: the EPUB 3 "cover-image" item, the
+     * EPUB 2 meta cover, or else a picture named cover; null if none.
+     */
+    static String epubCover(String o, String opf) {
+        String dir = opf.contains("/") ? opf.substring(0, opf.lastIndexOf('/') + 1) : "", metaId = null, byProp = null, byMeta = null, byName = null;
+        Matcher m = Pattern.compile("<(?:\\w+:)?meta\\b([^>]*)>").matcher(o);
+        while (metaId == null && m.find()) if ("cover".equals(attr(m.group(1), "name"))) metaId = attr(m.group(1), "content");
+        Matcher it = Pattern.compile("<(?:\\w+:)?item\\b([^>]*)>").matcher(o);
+        while (it.find()) {
+            String a = it.group(1), id = String.valueOf(attr(a, "id")), href = attr(a, "href"), type = String.valueOf(attr(a, "media-type"));
+            if (href == null) continue;
+            if ((" " + attr(a, "properties") + " ").contains(" cover-image ")) byProp = href;
+            if (id.equals(metaId) && type.startsWith("image/")) byMeta = href;
+            if (byName == null && type.startsWith("image/") && (id + " " + href).toLowerCase(Locale.ROOT).contains("cover")) byName = href;
+        }
+        String h = byProp != null ? byProp : byMeta != null ? byMeta : byName;
+        return h == null ? null : path(dir + percent(h));
+    }
+    /** The cover picture of a FictionBook: the image its coverpage names, kept in a binary element; null if none. */
+    static byte[] fb2Cover(String x) {
+        Matcher c = Pattern.compile("(?s)<coverpage>.*?<image\\b([^>]*)>").matcher(x);
+        if (!c.find()) return null;
+        Matcher h = Pattern.compile("(?:\\w+:)?href\\s*=\\s*[\"']#?([^\"']+)[\"']").matcher(c.group(1));
+        if (!h.find()) return null;
+        Matcher b = Pattern.compile("(?s)<binary\\b([^>]*)>(.*?)</binary>").matcher(x);
+        while (b.find())
+            if (h.group(1).equals(attr(b.group(1), "id"))) { try { return java.util.Base64.getMimeDecoder().decode(b.group(2).trim()); } catch (IllegalArgumentException e) { return null; } }
+        return null;
+    }
+    /** The cover picture of a Kindle book: the image record its EXTH 201 entry points to, counted from the first image record; null if none. */
+    static byte[] mobiCover(byte[] f) {
+        try {
+            ByteBuffer b = ByteBuffer.wrap(f); // big-endian
+            if (f.length < 86 || !at(f, f.length, 60, "BOOKMOBI")) return null;
+            int n = b.getShort(76) & 0xffff, r0 = b.getInt(78);
+            if (n == 0 || 78L + 8L * n > f.length || r0 < 0 || r0 > f.length - 0x84 || !at(f, f.length, r0 + 16, "MOBI")) return null;
+            int hl = b.getInt(r0 + 20), first = b.getInt(r0 + 0x6C);
+            if ((b.getInt(r0 + 0x80) & 0x40) == 0 || hl < 0 || first <= 0) return null; // no EXTH header
+            int e = r0 + 16 + hl;
+            if (e < 0 || e > f.length - 12 || !at(f, f.length, e, "EXTH")) return null;
+            int count = b.getInt(e + 8), p = e + 12, cover = -1;
+            for (int i = 0; i < count && p >= 0 && p <= f.length - 8; i++) {
+                int type = b.getInt(p), len = b.getInt(p + 4);
+                if (len < 8) break;
+                if (type == 201 && len >= 12 && p <= f.length - 12) cover = b.getInt(p + 8);
+                p += len;
+            }
+            if (cover < 0 || cover >= n - first) return null;
+            int rec = first + cover, s0 = b.getInt(78 + 8 * rec), s1 = rec + 1 < n ? b.getInt(78 + 8 * (rec + 1)) : f.length;
+            return s0 >= 0 && s0 < s1 && s1 <= f.length ? Arrays.copyOfRange(f, s0, s1) : null;
+        } catch (RuntimeException x) { return null; }
+    }
 }
