@@ -19,6 +19,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -26,10 +28,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Text out of documents for the read-only document view: Word (.docx and old .doc), Excel (.xlsx), PowerPoint (.pptx),
- * OpenDocument (.odt, .ods, .odp), RTF and e-books (EPUB). Pure Java (no Android types), unit-tested on files made by
- * office programs. Lists keep their numbers and bullets, table rows become lines of tab-separated cells, and footnotes
- * show as "[1: text]" where they are cited. ZIP-based files are read in one pass, keeping only the parts needed.
+ * Text out of documents for the read-only document view: Word, Excel and PowerPoint (current and 97-2003 files),
+ * OpenDocument, RTF, e-mail (.eml, Outlook .msg), saved web pages (.mht) and web pages, and e-books (EPUB, FictionBook,
+ * Kindle and Palm books without DRM). Pure Java (no Android types), unit-tested on files made by office programs.
+ * Lists keep their numbers and bullets, table rows become lines of tab-separated cells, and footnotes show as "[1: text]"
+ * where they are cited. ZIP-based files are read in one pass, keeping only the parts needed.
  */
 final class Docs {
     private Docs() { }
@@ -38,29 +41,108 @@ final class Docs {
     static final long OLE = 0xE11AB1A1E011CFD0L; // the first 8 bytes of an old Office file, little-endian
     static final Charset WIN = Charset.forName("windows-1252");
 
-    /** The kind of document these bytes really are (doc, docx, xlsx, pptx, odt, ods, odp, rtf, epub): attachments often carry the wrong extension. */
+    /** What a file is from its first bytes: pdf, picture, media, zip, gzip, ole (old Office or Outlook), rtf, mobi, text or binary. */
+    static String sniff(byte[] h, int n) {
+        if (n >= 5 && at(h, n, 0, "%PDF-")) return "pdf";
+        if (n >= 8 && ByteBuffer.wrap(h, 0, 8).order(ByteOrder.LITTLE_ENDIAN).getLong() == OLE) return "ole";
+        if (n >= 4 && h[0] == 'P' && h[1] == 'K' && (h[2] == 3 || h[2] == 5 || h[2] == 7)) return "zip";
+        if (n >= 2 && (h[0] & 0xff) == 0x1F && (h[1] & 0xff) == 0x8B) return "gzip";
+        if (at(h, n, 0, "{\\rtf")) return "rtf";
+        if (at(h, n, 60, "BOOKMOBI") || at(h, n, 60, "TEXtREAd")) return "mobi";
+        if (n >= 3 && (h[0] & 0xff) == 0xFF && (h[1] & 0xff) == 0xD8 && (h[2] & 0xff) == 0xFF || at(h, n, 0, "\u0089PNG\r\n") || at(h, n, 0, "GIF8")
+                || at(h, n, 0, "RIFF") && at(h, n, 8, "WEBP") || n >= 4 && h[0] == 0 && h[1] == 0 && (h[2] == 1 || h[2] == 2) && h[3] == 0 && n > 6 && h[5] == 0
+                || at(h, n, 0, "BM") && n >= 18 && List.of(12, 40, 52, 56, 64, 108, 124).contains(ByteBuffer.wrap(h, 14, 4).order(ByteOrder.LITTLE_ENDIAN).getInt())) return "picture";
+        if (at(h, n, 4, "ftyp")) return n >= 12 && new String(h, 8, 4, StandardCharsets.ISO_8859_1).matches("hei[cxms]|hev[cx]|mif1|msf1|avif|avis") ? "picture" : "media";
+        if (at(h, n, 0, "RIFF") && (at(h, n, 8, "WAVE") || at(h, n, 8, "AVI ")) || at(h, n, 0, "OggS") || at(h, n, 0, "fLaC") || at(h, n, 0, "ID3") || at(h, n, 0, "#!AMR")
+                || at(h, n, 0, "MThd") || n >= 4 && (h[0] & 0xff) == 0x1A && (h[1] & 0xff) == 0x45 && (h[2] & 0xff) == 0xDF && (h[3] & 0xff) == 0xA3) return "media";
+        if (n >= 2 && ((h[0] & 0xff) == 0xFE && (h[1] & 0xff) == 0xFF || (h[0] & 0xff) == 0xFF && (h[1] & 0xff) == 0xFE)) return "text"; // UTF-16 with a BOM
+        int ctl = 0;
+        for (int i = 0; i < n; i++) { int c = h[i] & 0xff; if (c == 0) return "binary"; if (c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != 0x1B) ctl++; }
+        return ctl * 20 > n ? "binary" : "text"; // text has hardly any control characters
+    }
+    static boolean at(byte[] h, int n, int i, String s) {
+        if (i + s.length() > n) return false;
+        for (int k = 0; k < s.length(); k++) if ((h[i + k] & 0xff) != s.charAt(k)) return false;
+        return true;
+    }
+    /** Whether the start of a file looks like a web page (Office's "save as web page", spreadsheets exported as HTML tables). */
+    static boolean web(byte[] h) { String s = new String(h, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT); return s.contains("<html") || s.contains("<table") || s.contains("<!doctype html"); }
+
+    /**
+     * The kind of document these bytes really are, from the first bytes and the extension: ole (old Word, Excel,
+     * PowerPoint or Outlook), docx, xlsx, pptx, odt, ods, odp, fodf (flat OpenDocument), rtf, epub, html, mht, eml,
+     * fb2, fbz, mobi or txt. Attachments often carry the wrong extension.
+     */
     static String kind(BufferedInputStream in, String ext) throws IOException {
-        in.mark(8); byte[] h = in.readNBytes(8); in.reset();
-        if (h.length == 8 && ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN).getLong() == OLE) return "doc";
-        if (h.length >= 5 && new String(h, 0, 5, StandardCharsets.ISO_8859_1).equals("{\\rtf")) return "rtf";
-        boolean zip = h.length >= 2 && h[0] == 'P' && h[1] == 'K';
+        in.mark(4096); byte[] h = in.readNBytes(2048); in.reset();
+        String s = sniff(h, h.length);
+        if (s.equals("ole") || s.equals("rtf") || s.equals("mobi")) return s;
+        boolean zip = s.equals("zip");
         switch (ext) {
-            case "doc": case "rtf": return zip ? "docx" : ext;
-            case "docm": case "dotx": return "docx";
-            case "xlsm": return "xlsx";
-            case "pptm": case "ppsx": return "pptx";
+            case "doc": case "dot": case "rtf": return zip ? "docx" : web(h) ? "html" : ext.equals("rtf") ? "rtf" : "txt";
+            case "xls": case "xlt": return zip ? "xlsx" : web(h) ? "html" : "txt"; // "Excel" exports from web sites are often HTML or tab-separated text
+            case "ppt": case "pps": case "pot": return zip ? "pptx" : web(h) ? "html" : "txt";
+            case "msg": return mimeLike(h) ? "eml" : "txt";
+            case "docm": case "dotx": case "dotm": return "docx";
+            case "xlsm": case "xltx": case "xltm": return "xlsx";
+            case "pptm": case "ppsx": case "ppsm": case "potx": case "potm": return "pptx";
+            case "ott": case "odg": case "otg": case "sxw": case "stw": case "sxd": return "odt";
+            case "ots": case "sxc": case "stc": return "ods";
+            case "otp": case "sxi": case "sti": return "odp";
+            case "fodt": case "fods": case "fodp": case "fodg": return "fodf";
+            case "htm": case "html": case "xhtml": case "xht": case "shtml": return "html";
+            case "mht": case "mhtml": case "mhtm": return "mht";
+            case "eml": case "mim": case "mbx": return "eml";
+            case "fb2": return zip ? "fbz" : "fb2";
+            case "fbz": return "fbz";
+            case "mobi": case "azw": case "azw3": case "prc": case "pdb": return "mobi";
             default: return ext;
         }
     }
-    /** The text of a document of the given kind (see kind); e-books go through epub instead. */
+    static boolean mimeLike(byte[] h) { return new String(h, StandardCharsets.ISO_8859_1).matches("(?s)(?i)\\s*(received|return-path|from|to|subject|date|mime-version|message-id|delivered-to|x-[\\w-]+|content-type):.*"); }
+
+    /** A document as the reader shows it: plain text, then HTML pages for Android's HTML reader, and the files it carries (e-mail attachments: name, bytes). */
+    static final class Out {
+        String text = "";
+        final List<String> html = new ArrayList<>();
+        final List<Object[]> files = new ArrayList<>();
+    }
+    /** Any document kind (see kind) as text, HTML pages and attached files. */
+    static Out read(String kind, InputStream in) throws IOException {
+        Out o = new Out();
+        switch (kind) {
+            case "epub": o.html.addAll(epub(unzip(in, Docs::markup, CAP))); break;
+            case "html": o.html.add(webText(bytes(in), null)); break;
+            case "eml": case "mht": mime(bytes(in), o, kind.equals("eml")); break;
+            case "fb2": o.html.add(fb2(bytes(in))); break;
+            case "fbz": {
+                Map<String, byte[]> z = unzip(in, n -> n.toLowerCase(Locale.ROOT).endsWith(".fb2"), CAP);
+                if (z.isEmpty()) throw new IOException("no book found in this file");
+                o.html.add(fb2(z.values().iterator().next()));
+                break;
+            }
+            case "mobi": mobi(bytes(in), o); break;
+            case "ole": {
+                Map<String, byte[]> st = cfb(bytes(in));
+                if (st.containsKey("__properties_version1.0") && !st.containsKey("WordDocument")) msg(st, o); else o.text = ole(st);
+                break;
+            }
+            default: o.text = text(kind, in);
+        }
+        return o;
+    }
+    /** The text of a document of a kind that is plain text when read (see kind). */
     static String text(String kind, InputStream in) throws IOException {
         switch (kind) {
             case "rtf": return rtf(new String(bytes(in), StandardCharsets.ISO_8859_1));
+            case "ole": return ole(cfb(bytes(in)));
             case "doc": return doc(bytes(in));
             case "docx": return docx(unzip(in, n -> n.matches("word/(document|numbering|footnotes|endnotes)\\.xml"), CAP));
             case "xlsx": return xlsx(unzip(in, n -> n.matches("xl/(workbook|sharedStrings|styles)\\.xml|xl/_rels/workbook\\.xml\\.rels|xl/worksheets/[^/]+\\.xml"), CAP));
             case "pptx": return pptx(unzip(in, n -> n.matches("ppt/presentation\\.xml|ppt/_rels/presentation\\.xml\\.rels|ppt/slides/[^/]+\\.xml"), CAP));
             case "odt": case "ods": case "odp": return odf(unzip(in, n -> n.equals("content.xml") || n.equals("styles.xml"), CAP));
+            case "fodf": { String x = utf8(bytes(in)); return odf(x, listStyles(x)); }
+            case "txt": return decodeText(bytes(in), null);
             default: throw new IOException("this kind of file can't be opened here");
         }
     }
@@ -320,7 +402,7 @@ final class Docs {
                     last = cn;
                     if (v.isEmpty()) continue;
                     line.append("\t".repeat(Math.max(0, Math.min(256, col == 0 ? cn - 1 : cn - col))))
-                            .append(v.indexOf('\n') < 0 && v.indexOf('\r') < 0 && v.indexOf('\t') < 0 ? v : WS.matcher(v).replaceAll(" "));
+                            .append(cell(v));
                     col = cn;
                 }
                 if (line.length() == 0) continue;
@@ -348,10 +430,14 @@ final class Docs {
             BigDecimal d = new BigDecimal(v.trim());
             String w = k > 0 ? serial(d.doubleValue(), k, d1904) : null;
             if (w != null) return w;
-            d = d.round(new MathContext(15)).stripTrailingZeros();
-            double x = Math.abs(d.doubleValue());
-            return x != 0 && (x >= 1e15 || x < 1e-9) ? d.toString() : d.toPlainString();
+            return decimal(d);
         } catch (NumberFormatException e) { return v; }
+    }
+    /** A number as Excel shows it in General format: at most 15 significant digits, very large or small ones in E notation. */
+    static String decimal(BigDecimal d) {
+        d = d.round(new MathContext(15)).stripTrailingZeros();
+        double x = Math.abs(d.doubleValue());
+        return x != 0 && (x >= 1e15 || x < 1e-9) ? d.toString() : d.toPlainString();
     }
     /** A decimal of at most 15 characters, as Excel writes most numbers: shown as stored. */
     static boolean plain(String v) {
@@ -382,10 +468,14 @@ final class Docs {
         Matcher xf = Pattern.compile("<(?:\\w+:)?xf\\b([^>]*)>").matcher(cx.group(1));
         while (xf.find()) {
             int id = toInt(attr(xf.group(1), "numFmtId"), 0);
-            out.add(id >= 14 && id <= 17 || id >= 27 && id <= 31 || id == 36 || id >= 50 && id <= 58 ? 1
-                    : id >= 18 && id <= 21 || id >= 32 && id <= 35 || id >= 45 && id <= 47 ? 2 : id == 22 ? 3 : dateKind(custom.get(id)));
+            out.add(fmtKind(id, custom.get(id)));
         }
         return out.stream().mapToInt(Integer::intValue).toArray();
+    }
+    /** Whether number format id (built in, or custom with code) shows a date (1), a time (2), both (3) or neither (0). */
+    static int fmtKind(int id, String code) {
+        return id >= 14 && id <= 17 || id >= 27 && id <= 31 || id == 36 || id >= 50 && id <= 58 ? 1
+                : id >= 18 && id <= 21 || id >= 32 && id <= 35 || id >= 45 && id <= 47 ? 2 : id == 22 ? 3 : dateKind(code);
     }
     /** Whether a number format code shows a date (1), a time (2) or both (3): quoted text, [colours] and escapes don't count. */
     static int dateKind(String code) {
@@ -404,6 +494,8 @@ final class Docs {
         String t = two(secs / 3600) + ":" + two(secs / 60 % 60) + (secs % 60 == 0 ? "" : ":" + two(secs % 60));
         return kind == 1 ? d.toString() : kind == 2 ? t : d + " " + t;
     }
+    /** A cell's text on one line. */
+    static String cell(String v) { return v.indexOf('\n') < 0 && v.indexOf('\r') < 0 && v.indexOf('\t') < 0 ? v : WS.matcher(v).replaceAll(" "); }
     static String two(long n) { return n < 10 ? "0" + n : String.valueOf(n); }
     /** "AB12" -> 28. */
     static int column(String ref) {
@@ -625,8 +717,8 @@ final class Docs {
     // ---- old Word (.doc)
 
     /** Old Word documents (Word 97 to 2003): the main text through the piece table; fields show their results. */
-    static String doc(byte[] f) throws IOException {
-        Map<String, byte[]> st = cfb(f);
+    static String doc(byte[] f) throws IOException { return doc(cfb(f)); }
+    static String doc(Map<String, byte[]> st) throws IOException {
         byte[] w = st.get("WordDocument");
         if (w == null) throw new IOException(st.containsKey("EncryptedPackage") ? "this file is password-protected" : "not a Word document");
         ByteBuffer b = ByteBuffer.wrap(w).order(ByteOrder.LITTLE_ENDIAN);
@@ -690,7 +782,7 @@ final class Docs {
         ByteBuffer.wrap(t, fc, lcb).slice().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(r);
         return r;
     }
-    /** The streams at the top level of a Compound File (the container of old Office files), by name. */
+    /** The streams of a Compound File (the container of old Office files and Outlook messages): top-level ones by name, others as "storage/name". */
     static Map<String, byte[]> cfb(byte[] f) throws IOException {
         ByteBuffer b = ByteBuffer.wrap(f).order(ByteOrder.LITTLE_ENDIAN);
         IOException bad = new IOException("the file is damaged");
@@ -714,17 +806,23 @@ final class Docs {
         int[] mfat = new int[mf.length / 4];
         ByteBuffer.wrap(mf).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(mfat);
         HashMap<String, byte[]> out = new HashMap<>();
-        ArrayDeque<Integer> todo = new ArrayDeque<>(List.of(d.getInt(0x4C))); // the root's children: a tree of siblings
+        ArrayDeque<Object[]> todo = new ArrayDeque<>(); // {entry, path}: each storage's children are a tree of siblings
+        todo.push(new Object[]{d.getInt(0x4C), ""});
+        long total = 0;
         for (int guard = 0; !todo.isEmpty() && guard < 100000; guard++) {
-            int id = todo.pop(), e = id * 128;
-            if (id < 0 || e + 128 > dir.length) continue;
-            todo.push(d.getInt(e + 0x44)); todo.push(d.getInt(e + 0x48));
+            Object[] t = todo.pop(); int id = (Integer) t[0]; String path = (String) t[1];
+            if (id < 0 || id >= dir.length / 128) continue;
+            int e = id * 128;
+            todo.push(new Object[]{d.getInt(e + 0x44), path}); todo.push(new Object[]{d.getInt(e + 0x48), path});
             int nl = d.getShort(e + 0x40);
-            if (dir[e + 0x42] != 2 || nl < 2 || nl > 64) continue; // streams only
+            if (nl < 2 || nl > 64) continue;
+            String name = path + new String(dir, e, nl - 2, StandardCharsets.UTF_16LE);
+            if (dir[e + 0x42] == 1) { if (path.length() < 400) todo.push(new Object[]{d.getInt(e + 0x4C), name + "/"}); continue; } // a storage
+            if (dir[e + 0x42] != 2) continue;
             long size = size(d, e, ss);
-            if (size > CAP) throw new IOException("the file is too large to open here");
+            if (size > CAP || (total += size) > 2L * f.length + (1 << 20)) throw new IOException(size > CAP ? "the file is too large to open here" : "the file is damaged");
             int start = d.getInt(e + 0x74);
-            out.put(new String(dir, e, nl - 2, StandardCharsets.UTF_16LE), size < cutoff ? chain(mini, mfat, start, 64, 0, size) : chain(f, fat, start, ss, ss, size));
+            out.put(name, size < cutoff ? chain(mini, mfat, start, 64, 0, size) : chain(f, fat, start, ss, ss, size));
         }
         return out;
     }
@@ -745,6 +843,614 @@ final class Docs {
         }
         byte[] r = o.toByteArray();
         return size >= 0 && r.length > size ? Arrays.copyOf(r, (int) size) : r;
+    }
+
+    /** Old Office files (Word, Excel, PowerPoint 97-2003), told apart by their streams. */
+    static String ole(Map<String, byte[]> st) throws IOException {
+        if (st.containsKey("WordDocument")) return doc(st);
+        if (st.containsKey("Workbook") || st.containsKey("Book")) return xls(st);
+        if (st.containsKey("PowerPoint Document")) return ppt(st);
+        if (st.containsKey("EncryptedPackage")) throw new IOException("this file is password-protected");
+        throw new IOException("this kind of Office file can't be opened here");
+    }
+
+    // ---- old Excel (.xls)
+
+    static int u16(byte[] w, int i) { return (w[i] & 0xff) | (w[i + 1] & 0xff) << 8; }
+    /** Old Excel workbooks (Excel 97-2003, and Excel 5/95): visible sheets as for .xlsx, dates as dates, formulas by their last result. */
+    static String xls(Map<String, byte[]> st) throws IOException {
+        byte[] w = st.containsKey("Workbook") ? st.get("Workbook") : st.get("Book");
+        if (w == null) throw new IOException("not an Excel workbook");
+        ByteBuffer b = ByteBuffer.wrap(w).order(ByteOrder.LITTLE_ENDIAN);
+        boolean biff8 = true, d1904 = false; Charset cs = WIN;
+        ArrayList<Object[]> sheets = new ArrayList<>(); ArrayList<Integer> xf = new ArrayList<>(); HashMap<Integer, String> fmt = new HashMap<>(); List<String> sst = List.of();
+        for (int p = 0; p + 4 <= w.length; ) { // the workbook globals, up to their EOF record
+            int type = u16(w, p), len = u16(w, p + 2), d = p + 4, end = d + len;
+            if (end > w.length) break;
+            p = end;
+            if (type == 0x0809) { if (len >= 2) biff8 = u16(w, d) >= 0x0600; }
+            else if (type == 0x000A) break;
+            else if (type == 0x002F) throw new IOException("this file is password-protected");
+            else if (type == 0x0042 && len >= 2) { int cp = u16(w, d); if (cp != 1200) cs = codePage(cp); }
+            else if (type == 0x0022 && len >= 2) d1904 = u16(w, d) != 0;
+            else if (type == 0x0085 && len >= 8) { // a sheet: where it starts, hidden or not, its type, its name
+                int cch = w[d + 6] & 0xff;
+                sheets.add(new Object[]{b.getInt(d), w[d + 4] & 3, w[d + 5] & 0xff, biff8 ? chars(w, d + 8, cch, (w[d + 7] & 1) != 0, end) : bytes(w, d + 7, cch, end, cs)});
+            }
+            else if (type == 0x041E && len >= 3) fmt.put(u16(w, d), biff8 ? xlString(w, d + 2, end) : bytes(w, d + 3, w[d + 2] & 0xff, end, cs));
+            else if (type == 0x00E0 && len >= 4) xf.add(u16(w, d + 2));
+            else if (type == 0x00FC && len >= 8) { // shared strings, continued in CONTINUE records
+                ByteArrayOutputStream t = new ByteArrayOutputStream(); ArrayList<Integer> cuts = new ArrayList<>();
+                t.write(w, d, len);
+                while (p + 4 <= w.length && u16(w, p) == 0x003C && p + 4 + u16(w, p + 2) <= w.length) { cuts.add(t.size()); t.write(w, p + 4, u16(w, p + 2)); p += 4 + u16(w, p + 2); }
+                sst = sst(t.toByteArray(), cuts.stream().mapToInt(Integer::intValue).toArray());
+            }
+        }
+        int[] kinds = new int[xf.size()];
+        for (int i = 0; i < kinds.length; i++) kinds[i] = fmtKind(xf.get(i), fmt.get(xf.get(i)));
+        StringBuilder o = new StringBuilder();
+        for (Object[] sh : sheets) {
+            if ((Integer) sh[1] != 0 || (Integer) sh[2] != 0) continue; // hidden, or a chart or macro sheet
+            o.append(o.length() > 0 ? "\n" : "").append("— ").append(sh[3]).append(" —\n");
+            lines(xlsSheet(w, (Integer) sh[0], biff8, cs, sst, kinds, d1904), o);
+        }
+        return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+    }
+    /** A sheet's cells by row and column (from 0), from its BOF record to its EOF record (charts inside are skipped). */
+    static TreeMap<Integer, TreeMap<Integer, String>> xlsSheet(byte[] w, int pos, boolean biff8, Charset cs, List<String> sst, int[] kinds, boolean d1904) {
+        TreeMap<Integer, TreeMap<Integer, String>> rows = new TreeMap<>();
+        ByteBuffer b = ByteBuffer.wrap(w).order(ByteOrder.LITTLE_ENDIAN);
+        int depth = 0, fr = -1, fc = -1; // a formula whose text result follows in a STRING record
+        for (int p = pos; p >= 0 && p <= w.length - 4; ) {
+            int type = u16(w, p), len = u16(w, p + 2), d = p + 4, end = d + len;
+            if (end > w.length) break;
+            p = end;
+            if (type == 0x0809) { depth++; continue; }
+            if (type == 0x000A) { if (--depth <= 0) break; continue; }
+            if (depth != 1) continue;
+            if (type == 0x0207) { if (fr >= 0) put(rows, fr, fc, biff8 ? xlString(w, d, end) : bytes(w, d + 2, len >= 2 ? u16(w, d) : 0, end, cs)); fr = -1; continue; }
+            if (len < 6) continue;
+            int r = u16(w, d), c = u16(w, d + 2), x = u16(w, d + 4);
+            switch (type) {
+                case 0x00FD: if (len >= 10) { int i = b.getInt(d + 6); put(rows, r, c, i >= 0 && i < sst.size() ? sst.get(i) : ""); } break; // LABELSST
+                case 0x0204: case 0x00D6: put(rows, r, c, biff8 ? xlString(w, d + 6, end) : bytes(w, d + 8, len >= 8 ? u16(w, d + 6) : 0, end, cs)); break; // LABEL, RSTRING
+                case 0x0203: if (len >= 14) put(rows, r, c, xnum(b.getDouble(d + 6), x, kinds, d1904)); break; // NUMBER
+                case 0x027E: if (len >= 10) put(rows, r, c, xnum(rk(b.getInt(d + 6)), x, kinds, d1904)); break; // RK
+                case 0x00BD: for (int k = 0, q = d + 4; q + 6 <= end - 2; k++, q += 6) put(rows, r, c + k, xnum(rk(b.getInt(q + 2)), u16(w, q), kinds, d1904)); break; // MULRK
+                case 0x0205: if (len >= 8) put(rows, r, c, w[d + 7] != 0 ? err(w[d + 6] & 0xff) : w[d + 6] != 0 ? "TRUE" : "FALSE"); break; // BOOLERR
+                case 0x0006: // FORMULA: its last result
+                    if (len < 14) break;
+                    if (u16(w, d + 12) != 0xFFFF) put(rows, r, c, xnum(b.getDouble(d + 6), x, kinds, d1904));
+                    else if (w[d + 6] == 0) { fr = r; fc = c; }
+                    else if (w[d + 6] == 1) put(rows, r, c, w[d + 8] != 0 ? "TRUE" : "FALSE");
+                    else if (w[d + 6] == 2) put(rows, r, c, err(w[d + 8] & 0xff));
+                    break;
+                default: break;
+            }
+        }
+        return rows;
+    }
+    static void put(TreeMap<Integer, TreeMap<Integer, String>> rows, int r, int c, String v) { if (v != null && !v.isEmpty()) rows.computeIfAbsent(r, k -> new TreeMap<>()).put(c, v); }
+    /** Rows as lines of tab-separated cells; at most two blank lines for a gap of empty rows. */
+    static void lines(TreeMap<Integer, TreeMap<Integer, String>> rows, StringBuilder o) {
+        int prev = -1;
+        for (Map.Entry<Integer, TreeMap<Integer, String>> e : rows.entrySet()) {
+            StringBuilder line = new StringBuilder(); int col = -1;
+            for (Map.Entry<Integer, String> c : e.getValue().entrySet()) {
+                line.append("\t".repeat(Math.max(0, Math.min(256, col < 0 ? c.getKey() : c.getKey() - col)))).append(cell(c.getValue()));
+                col = c.getKey();
+            }
+            if (prev >= 0) o.append("\n".repeat(Math.max(0, Math.min(2, e.getKey() - prev - 1))));
+            o.append(line).append('\n');
+            prev = e.getKey();
+        }
+    }
+    /** An Excel number: as a date or time when its cell style says so, else as in General format. */
+    static String xnum(double v, int x, int[] kinds, boolean d1904) {
+        int k = x >= 0 && x < kinds.length ? kinds[x] : 0;
+        String s = k > 0 ? serial(v, k, d1904) : null;
+        return s != null ? s : Double.isFinite(v) ? decimal(BigDecimal.valueOf(v)) : "#NUM!";
+    }
+    /** An RK number: 30 bits of an integer or of a double's top bits, maybe divided by 100. */
+    static double rk(int v) { double d = (v & 2) != 0 ? v >> 2 : Double.longBitsToDouble((long) (v & 0xFFFFFFFC) << 32); return (v & 1) != 0 ? d / 100 : d; }
+    static String err(int e) {
+        switch (e) { case 0x00: return "#NULL!"; case 0x07: return "#DIV/0!"; case 0x0F: return "#VALUE!"; case 0x17: return "#REF!"; case 0x1D: return "#NAME?"; case 0x24: return "#NUM!"; case 0x2A: return "#N/A"; default: return "#ERROR"; }
+    }
+    /** A BIFF8 string with a 16-bit length and an option byte (8- or 16-bit characters). */
+    static String xlString(byte[] w, int d, int end) { return d + 3 > end ? "" : chars(w, d + 3, u16(w, d), (w[d + 2] & 1) != 0, end); }
+    static String chars(byte[] w, int p, int cch, boolean wide, int end) {
+        int n = Math.max(0, Math.min(cch, (end - p) / (wide ? 2 : 1)));
+        return n == 0 ? "" : new String(w, p, n * (wide ? 2 : 1), wide ? StandardCharsets.UTF_16LE : StandardCharsets.ISO_8859_1);
+    }
+    static String bytes(byte[] w, int p, int cch, int end, Charset cs) { int n = Math.max(0, Math.min(cch, end - p)); return n == 0 ? "" : new String(w, p, n, cs); }
+    /**
+     * The shared strings: d is the SST record with its CONTINUE records appended, cuts where each CONTINUE begins.
+     * A string's characters may run on into the next record, which then starts with a new option byte (8- or 16-bit).
+     */
+    static List<String> sst(byte[] d, int[] cuts) {
+        ArrayList<String> out = new ArrayList<>();
+        int n = d.length, p = 8, ci = 0, count = n >= 8 ? ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN).getInt(4) : 0;
+        while (out.size() < count && p + 3 <= n) {
+            int cch = u16(d, p), fl = d[p + 2] & 0xff, runs = 0, ext = 0;
+            p += 3;
+            if ((fl & 8) != 0 && p + 2 <= n) { runs = u16(d, p); p += 2; }
+            if ((fl & 4) != 0 && p + 4 <= n) { ext = ByteBuffer.wrap(d, p, 4).order(ByteOrder.LITTLE_ENDIAN).getInt(); p += 4; }
+            boolean wide = (fl & 1) != 0;
+            StringBuilder s = new StringBuilder(Math.min(cch, 4096));
+            while (s.length() < cch && p < n) {
+                while (ci < cuts.length && cuts[ci] < p) ci++;
+                if (ci < cuts.length && cuts[ci] == p) { wide = (d[p] & 1) != 0; p++; ci++; continue; }
+                int lim = ci < cuts.length ? cuts[ci] : n;
+                if (!wide) s.append((char) (d[p++] & 0xff));
+                else if (p + 2 <= lim) { s.append((char) u16(d, p)); p += 2; }
+                else p = lim;
+            }
+            long next = (long) p + 4L * runs + Math.max(0, ext); // formatting runs and East Asian phonetic data
+            if (next > n) { out.add(s.toString()); break; }
+            p = (int) next;
+            out.add(s.toString());
+        }
+        return out;
+    }
+
+    // ---- old PowerPoint (.ppt)
+
+    /** Old PowerPoint slides (97-2003): each slide's placeholder text, then its other text boxes, in slide order. */
+    static String ppt(Map<String, byte[]> st) throws IOException {
+        byte[] p = st.get("PowerPoint Document"), cu = st.get("Current User");
+        if (p == null) throw new IOException("not a PowerPoint file");
+        ByteBuffer b = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
+        HashMap<Integer, Integer> persist = new HashMap<>(); int doc = -1;
+        if (cu != null && cu.length >= 20) { // Current User -> the newest edit -> the persist directory (newer entries win)
+            ByteBuffer c = ByteBuffer.wrap(cu).order(ByteOrder.LITTLE_ENDIAN);
+            if (c.getInt(12) == 0xF3D1C4DF) throw new IOException("this file is password-protected");
+            for (int e = c.getInt(16), guard = 0; e > 0 && e <= p.length - 28 && guard < 1000; guard++) {
+                if (u16(p, e + 2) != 0x0FF5) break;
+                if (doc < 0) doc = b.getInt(e + 24);
+                int q = b.getInt(e + 20);
+                if (q >= 0 && q <= p.length - 8 && u16(p, q + 2) == 0x1772) {
+                    long end = Math.min(p.length, q + 8L + (b.getInt(q + 4) & 0xffffffffL));
+                    for (int r = q + 8; r + 4 <= end; ) {
+                        int h = b.getInt(r), id = h & 0xFFFFF, k = h >>> 20;
+                        r += 4;
+                        for (int i = 0; i < k && r + 4 <= end; i++, r += 4) persist.putIfAbsent(id + i, b.getInt(r));
+                    }
+                }
+                int prev = b.getInt(e + 16);
+                if (prev == e) break;
+                e = prev;
+            }
+        }
+        ArrayList<Integer> refs = new ArrayList<>(); ArrayList<List<String>> texts = new ArrayList<>();
+        Integer d0 = persist.get(doc);
+        if (d0 != null && d0 >= 0 && d0 <= p.length - 8 && u16(p, d0 + 2) == 0x03E8) slideList(b, p, d0, refs, texts);
+        for (int q = 0; refs.isEmpty() && q + 8 <= p.length; ) { // no usable edit history: the first document record
+            long l = b.getInt(q + 4) & 0xffffffffL;
+            if (u16(p, q + 2) == 0x03E8) slideList(b, p, q, refs, texts);
+            if (q + 8 + l > p.length) break;
+            q += 8 + (int) l;
+        }
+        StringBuilder o = new StringBuilder();
+        for (int k = 0; k < refs.size(); k++) {
+            List<String> t = texts.get(k);
+            Integer so = persist.get(refs.get(k));
+            if (so != null && so >= 0 && so <= p.length - 8 && u16(p, so + 2) == 0x03EE) {
+                ArrayList<String> box = new ArrayList<>();
+                boxes(b, p, so, false, box, 0);
+                for (String x : box) if (!t.contains(x)) t.add(x);
+            }
+            o.append(o.length() > 0 ? "\n\n" : "").append("— Slide ").append(k + 1).append(" —");
+            for (String x : t) o.append('\n').append(x);
+        }
+        return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+    }
+    /** The document's slide list (SlideListWithText, instance 0): each slide's reference and placeholder text. */
+    static void slideList(ByteBuffer b, byte[] p, int doc, List<Integer> refs, List<List<String>> texts) {
+        long end = Math.min(p.length, doc + 8L + (b.getInt(doc + 4) & 0xffffffffL));
+        for (int q = doc + 8; q + 8 <= end; ) {
+            long len = b.getInt(q + 4) & 0xffffffffL;
+            if (u16(p, q + 2) == 0x0FF0 && u16(p, q) >>> 4 == 0) {
+                long e2 = Math.min(end, q + 8 + len);
+                for (int r = q + 8; r + 8 <= e2; ) {
+                    int t = u16(p, r + 2); long l = b.getInt(r + 4) & 0xffffffffL;
+                    if (t == 0x03F3 && r + 12 <= e2) { refs.add(b.getInt(r + 8)); texts.add(new ArrayList<>()); }
+                    else if ((t == 0x0FA0 || t == 0x0FA8) && !texts.isEmpty()) { String s = pptText(p, r + 8, (int) Math.min(l, e2 - r - 8), t == 0x0FA0); if (!s.isEmpty()) texts.get(texts.size() - 1).add(s); }
+                    if (r + 8 + l > e2) break;
+                    r += 8 + (int) l;
+                }
+            }
+            if (q + 8 + len > end) break;
+            q += 8 + (int) len;
+        }
+    }
+    /** Text in text boxes (ClientTextbox records) anywhere inside the record at "at". */
+    static void boxes(ByteBuffer b, byte[] p, int at, boolean inBox, List<String> out, int depth) {
+        int type = u16(p, at + 2);
+        long end = Math.min(p.length, at + 8L + (b.getInt(at + 4) & 0xffffffffL));
+        if (type == 0x0FA0 || type == 0x0FA8) { if (inBox) { String s = pptText(p, at + 8, (int) (end - at - 8), type == 0x0FA0); if (!s.isEmpty()) out.add(s); } return; }
+        if ((u16(p, at) & 0xF) != 0xF || depth > 40) return; // an atom
+        for (int q = at + 8; q + 8 <= end; ) {
+            long l = b.getInt(q + 4) & 0xffffffffL;
+            boxes(b, p, q, inBox || type == 0xF00D, out, depth + 1);
+            if (q + 8 + l > end) break;
+            q += 8 + (int) l;
+        }
+    }
+    static String pptText(byte[] p, int at, int len, boolean wide) {
+        if (len <= 0 || at + len > p.length) return "";
+        String s = wide ? new String(p, at, len & ~1, StandardCharsets.UTF_16LE) : new String(p, at, len, StandardCharsets.ISO_8859_1);
+        return s.replace('\r', '\n').replace('\u000B', '\n').trim();
+    }
+
+    // ---- web pages, e-mail (.eml, Outlook .msg) and saved web pages (.mht)
+
+    private static final Pattern META = Pattern.compile("(?i)<meta[^>]+charset\\s*=\\s*[\"']?([\\w.:-]+)");
+    /** A web page's text: the charset from the caller, a byte-order mark or a <meta> tag, else UTF-8 when valid, else windows-1252. */
+    static String webText(byte[] b, String cs) {
+        if (b.length >= 3 && (b[0] & 0xff) == 0xEF && (b[1] & 0xff) == 0xBB && (b[2] & 0xff) == 0xBF) return new String(b, 3, b.length - 3, StandardCharsets.UTF_8);
+        if (b.length >= 2 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xFE) return new String(b, 2, b.length - 2, StandardCharsets.UTF_16LE);
+        if (b.length >= 2 && (b[0] & 0xff) == 0xFE && (b[1] & 0xff) == 0xFF) return new String(b, 2, b.length - 2, StandardCharsets.UTF_16BE);
+        if (cs == null) { Matcher m = META.matcher(new String(b, 0, Math.min(b.length, 4096), StandardCharsets.ISO_8859_1)); if (m.find()) cs = m.group(1); }
+        return decodeText(b, cs);
+    }
+    /** Bytes in the named charset; without one (or an unknown one, or plain ASCII), UTF-8 when valid, else windows-1252. */
+    static String decodeText(byte[] b, String cs) {
+        if (cs != null) try { Charset c = Charset.forName(cs.trim()); if (!c.equals(StandardCharsets.US_ASCII)) return new String(b, c); } catch (RuntimeException ignored) { }
+        try { return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString(); } catch (java.nio.charset.CharacterCodingException e) { return new String(b, WIN); }
+    }
+    static String esc(String s) { return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); }
+
+    /** An e-mail (.eml) or saved web page (.mht): header lines, the readable body (plain text preferred), and for e-mail the attachments. */
+    static void mime(byte[] raw, Out o, boolean mail) {
+        String m = new String(raw, StandardCharsets.ISO_8859_1); // bytes as chars, one to one
+        Map<String, String> h = headers(split(m)[0]);
+        StringBuilder t = new StringBuilder();
+        if (mail) for (String[] k : new String[][]{{"from", "From"}, {"to", "To"}, {"cc", "Cc"}, {"date", "Date"}, {"subject", "Subject"}})
+            if (h.containsKey(k[0])) t.append(k[1]).append(": ").append(words(h.get(k[0]))).append('\n');
+        if (!mail) {
+            if (h.containsKey("subject")) t.append(words(h.get("subject"))).append('\n');
+            String url = h.get("snapshot-content-location");
+            if (url != null) t.append("Saved from ").append(url).append('\n');
+        }
+        StringBuilder body = new StringBuilder();
+        walk(m, o, body, new boolean[1], 0, false, mail);
+        o.text = (t + (t.length() > 0 && body.length() > 0 ? "\n" : "") + body).trim();
+    }
+    /** A message or part: {headers, body}. */
+    static String[] split(String raw) {
+        int a = raw.indexOf("\r\n\r\n"), b = raw.indexOf("\n\n");
+        if (a >= 0 && (b < 0 || a < b)) return new String[]{raw.substring(0, a), raw.substring(a + 4)};
+        if (b >= 0) return new String[]{raw.substring(0, b), raw.substring(b + 2)};
+        return new String[]{raw, ""};
+    }
+    /** Header fields by lower-case name (the first of each), folded lines joined. */
+    static Map<String, String> headers(String h) {
+        HashMap<String, String> out = new HashMap<>();
+        for (String line : h.replaceAll("\\r?\\n[ \\t]+", " ").split("\\r?\\n")) {
+            int c = line.indexOf(':');
+            if (c > 0) out.putIfAbsent(line.substring(0, c).trim().toLowerCase(Locale.ROOT), line.substring(c + 1).trim());
+        }
+        return out;
+    }
+    private static final Pattern WORD = Pattern.compile("=\\?([^?\\s]+)\\?([bBqQ])\\?([^?\\s]*)\\?=");
+    /** A header's text: raw UTF-8 bytes and RFC 2047 encoded words (=?utf-8?B?...?=) decoded. */
+    static String words(String s) {
+        if (s == null) return null;
+        s = decodeText(s.getBytes(StandardCharsets.ISO_8859_1), null).replaceAll("(\\?=)\\s+(=\\?)", "$1$2");
+        Matcher m = WORD.matcher(s);
+        StringBuilder o = new StringBuilder(); int last = 0;
+        while (m.find()) {
+            o.append(s, last, m.start());
+            last = m.end();
+            try {
+                Charset cs = Charset.forName(m.group(1).replaceAll("\\*.*", ""));
+                byte[] b = m.group(2).equalsIgnoreCase("B") ? java.util.Base64.getMimeDecoder().decode(m.group(3)) : qp(m.group(3).replace('_', ' '));
+                o.append(new String(b, cs));
+            } catch (RuntimeException e) { o.append(m.group()); }
+        }
+        return o.append(s.substring(last)).toString();
+    }
+    /** A parameter of a structured header (Content-Type, Content-Disposition), plain, quoted or RFC 2231 encoded. */
+    static String param(String header, String name) {
+        Matcher m = Pattern.compile("(?i);\\s*" + Pattern.quote(name) + "(\\*?)\\s*=\\s*(\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"|[^;\\s]+)").matcher(header);
+        if (!m.find()) return null;
+        String v = m.group(3) != null ? m.group(3).replaceAll("\\\\(.)", "$1") : m.group(2);
+        int a = v.indexOf('\''), b = a < 0 ? -1 : v.indexOf('\'', a + 1);
+        if (!m.group(1).isEmpty() && b > a) // charset'language'percent-encoded
+            try { return new String(qp(v.substring(b + 1).replace('%', '=')), Charset.forName(a == 0 ? "UTF-8" : v.substring(0, a))); } catch (RuntimeException e) { return v.substring(b + 1); }
+        return words(v);
+    }
+    /** Quoted-printable: =XX bytes, soft line breaks dropped (chars are bytes, one to one). */
+    static byte[] qp(String s) {
+        ByteArrayOutputStream o = new ByteArrayOutputStream(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '=' && i + 1 < s.length()) {
+                char a = s.charAt(i + 1);
+                if (a == '\r' || a == '\n') { i += a == '\r' && i + 2 < s.length() && s.charAt(i + 2) == '\n' ? 2 : 1; continue; }
+                if (i + 2 < s.length() && Character.digit(a, 16) >= 0 && Character.digit(s.charAt(i + 2), 16) >= 0) { o.write(Character.digit(a, 16) * 16 + Character.digit(s.charAt(i + 2), 16)); i += 2; continue; }
+            }
+            o.write(c & 0xff);
+        }
+        return o.toByteArray();
+    }
+    /** A part's bytes, undoing its transfer encoding. */
+    static byte[] content(Map<String, String> h, String body) {
+        String te = h.getOrDefault("content-transfer-encoding", "").trim().toLowerCase(Locale.ROOT);
+        if (te.equals("base64")) try { return java.util.Base64.getMimeDecoder().decode(body.replaceAll("[^A-Za-z0-9+/=]", "").replaceAll("=+(?=[A-Za-z0-9+/])", "")); } catch (IllegalArgumentException e) { return new byte[0]; }
+        if (te.equals("quoted-printable")) return qp(body);
+        return body.getBytes(StandardCharsets.ISO_8859_1);
+    }
+    /** The parts of a multipart body. */
+    static List<String> parts(String body, String boundary) {
+        ArrayList<String> out = new ArrayList<>();
+        String d = "--" + boundary;
+        int p = body.startsWith(d) ? 0 : body.indexOf("\n" + d);
+        if (p < 0) return out;
+        if (p > 0 || !body.startsWith(d)) p++;
+        for (int guard = 0; guard < 10000; guard++) {
+            int q = p + d.length();
+            if (body.startsWith("--", q)) break; // the closing delimiter
+            int s = body.indexOf('\n', q);
+            if (s < 0) break;
+            s++;
+            int e = body.indexOf("\n" + d, s - 1);
+            if (e < 0) { out.add(body.substring(s)); break; }
+            out.add(body.substring(s, Math.max(s, e > s && body.charAt(e - 1) == '\r' ? e - 1 : e)));
+            p = e + 1;
+        }
+        return out;
+    }
+    /** Walks a MIME entity: the first readable text is the body (in alternatives, plain text first); named or non-text parts are attachments. */
+    static void walk(String raw, Out o, StringBuilder text, boolean[] got, int depth, boolean related, boolean mail) {
+        if (depth > 30) return;
+        String[] hb = split(raw);
+        Map<String, String> h = headers(hb[0]);
+        String ct = h.getOrDefault("content-type", "text/plain"), type = ct.replaceAll(";.*", "").trim().toLowerCase(Locale.ROOT);
+        String disp = h.getOrDefault("content-disposition", ""), name = first(param(disp, "filename"), param(ct, "name"));
+        boolean attach = disp.trim().toLowerCase(Locale.ROOT).startsWith("attachment");
+        if (type.startsWith("multipart/")) {
+            String bnd = param(ct, "boundary");
+            if (bnd == null) return;
+            List<String> ps = parts(hb[1], bnd);
+            if (type.equals("multipart/alternative")) {
+                String pick = null;
+                for (String x : ps) {
+                    String t = headers(split(x)[0]).getOrDefault("content-type", "text/plain").replaceAll(";.*", "").trim().toLowerCase(Locale.ROOT);
+                    if (t.equals("text/plain")) { pick = x; break; }
+                    if (t.equals("text/html") || t.startsWith("multipart/")) pick = x;
+                }
+                if (pick != null) walk(pick, o, text, got, depth + 1, false, mail);
+                return;
+            }
+            for (String x : ps) walk(x, o, text, got, depth + 1, type.equals("multipart/related"), mail);
+            return;
+        }
+        boolean readable = type.equals("text/plain") || type.equals("text/html");
+        if (readable && !attach && !got[0] && (name == null || depth == 0)) {
+            byte[] b = content(h, hb[1]);
+            if (type.equals("text/html")) o.html.add(webText(b, param(ct, "charset")));
+            else text.append(decodeText(b, param(ct, "charset")).replace("\r\n", "\n"));
+            got[0] = true;
+            return;
+        }
+        if (!mail || related && h.containsKey("content-id") && !attach) return; // a picture or style sheet shown inside the message or page
+        if (name == null) name = (type.equals("message/rfc822") ? "message" : "part-" + (o.files.size() + 1)) + extOf(type);
+        o.files.add(new Object[]{name, content(h, hb[1])});
+    }
+    static String extOf(String type) {
+        switch (type) {
+            case "message/rfc822": return ".eml"; case "text/plain": return ".txt"; case "text/html": return ".html"; case "application/pdf": return ".pdf";
+            case "image/jpeg": return ".jpg"; case "image/png": return ".png"; case "image/gif": return ".gif"; default: return "";
+        }
+    }
+
+    /** An Outlook message (.msg): header lines, the body (plain text, else HTML, else the compressed RTF) and the attachments. */
+    static void msg(Map<String, byte[]> st, Out o) {
+        StringBuilder t = new StringBuilder();
+        String from = mprop(st, "", "0C1A"), addr = first(mprop(st, "", "5D01"), mprop(st, "", "0C1F"));
+        line(t, "From", from == null ? addr : addr == null || !addr.contains("@") || from.contains(addr) ? from : from + " <" + addr + ">");
+        line(t, "To", mprop(st, "", "0E04"));
+        line(t, "Cc", mprop(st, "", "0E03"));
+        String hd = mprop(st, "", "007D"), date = null;
+        if (hd != null) { Matcher m = Pattern.compile("(?im)^date:[ \\t]*(.+)$").matcher(hd); if (m.find()) date = m.group(1).trim(); }
+        if (date == null) date = msgTime(st.get("__properties_version1.0"));
+        line(t, "Date", date);
+        line(t, "Subject", mprop(st, "", "0037"));
+        String body = mprop(st, "", "1000");
+        if (body != null && !body.isBlank()) t.append('\n').append(body.replace("\r\n", "\n"));
+        else {
+            byte[] html = st.get("__substg1.0_10130102"); String hs = mprop(st, "", "1013"); byte[] rtf = st.get("__substg1.0_10090102");
+            if (html != null) o.html.add(webText(html, null));
+            else if (hs != null) o.html.add(hs);
+            else if (rtf != null) try { t.append('\n').append(rtf(new String(lzfu(rtf), StandardCharsets.ISO_8859_1))); } catch (IOException ignored) { }
+        }
+        o.text = t.toString().trim();
+        TreeSet<String> att = new TreeSet<>();
+        for (String k : st.keySet()) if (k.startsWith("__attach_version1.0_#") && k.indexOf('/') > 0) att.add(k.substring(0, k.indexOf('/') + 1));
+        for (String a : att) {
+            byte[] data = st.get(a + "__substg1.0_37010102");
+            if (data != null) o.files.add(new Object[]{first(mprop(st, a, "3707"), mprop(st, a, "3704"), mprop(st, a, "3001"), "attachment-" + (o.files.size() + 1)), data});
+        }
+    }
+    static void line(StringBuilder t, String k, String v) { if (v != null && !v.isBlank()) t.append(k).append(": ").append(v).append('\n'); }
+    /** A string property of an Outlook message (Unicode or 8-bit), or null. */
+    static String mprop(Map<String, byte[]> st, String pre, String id) {
+        byte[] u = st.get(pre + "__substg1.0_" + id + "001F"), a = u != null ? null : st.get(pre + "__substg1.0_" + id + "001E");
+        if (u == null && a == null) return null;
+        String s = u != null ? new String(u, StandardCharsets.UTF_16LE) : new String(a, WIN);
+        int z = s.indexOf('\0');
+        return (z >= 0 ? s.substring(0, z) : s).trim();
+    }
+    /** The delivery (else sending) time from a message's fixed-size property table, in UTC. */
+    static String msgTime(byte[] p) {
+        if (p == null) return null;
+        ByteBuffer b = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
+        for (int tag : new int[]{0x0E060040, 0x00390040})
+            for (int i = 32; i + 16 <= p.length; i += 16)
+                if (b.getInt(i) == tag) {
+                    long ft = b.getLong(i + 8);
+                    if (ft <= 0) continue;
+                    java.time.LocalDateTime d = java.time.LocalDateTime.ofEpochSecond(ft / 10_000_000L - 11_644_473_600L, 0, java.time.ZoneOffset.UTC);
+                    return d.toLocalDate() + " " + two(d.getHour()) + ":" + two(d.getMinute()) + " UTC";
+                }
+        return null;
+    }
+    static final byte[] LZFU = ("{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier"
+            + "{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx").getBytes(StandardCharsets.US_ASCII);
+    /** Outlook's compressed RTF (MS-OXRTFCP): LZ77 over a 4 KB dictionary that starts with LZFU; "MELA" means stored as is. */
+    static byte[] lzfu(byte[] c) throws IOException {
+        if (c.length < 16) throw new IOException("the message body is damaged");
+        ByteBuffer b = ByteBuffer.wrap(c).order(ByteOrder.LITTLE_ENDIAN);
+        int raw = b.getInt(4), type = b.getInt(8);
+        if (type == 0x414C454D) return Arrays.copyOfRange(c, 16, (int) Math.min(c.length, 16L + Math.max(0, raw)));
+        if (type != 0x75465A4C) throw new IOException("the message body is damaged");
+        byte[] dict = Arrays.copyOf(LZFU, 4096);
+        int w = LZFU.length;
+        ByteArrayOutputStream o = new ByteArrayOutputStream(Math.max(16, Math.min(raw, 1 << 20)));
+        for (int p = 16; p < c.length; ) {
+            int ctl = c[p++] & 0xff;
+            for (int bit = 0; bit < 8; bit++) {
+                if ((ctl & 1 << bit) == 0) {
+                    if (p >= c.length) return o.toByteArray();
+                    o.write(c[p]); dict[w] = c[p++]; w = (w + 1) & 0xFFF;
+                } else {
+                    if (p + 1 >= c.length) return o.toByteArray();
+                    int ref = (c[p] & 0xff) << 8 | c[p + 1] & 0xff, off = ref >> 4, len = (ref & 0xF) + 2;
+                    p += 2;
+                    if (off == w) return o.toByteArray(); // the end marker
+                    for (int k = 0; k < len; k++) { byte x = dict[(off + k) & 0xFFF]; o.write(x); dict[w] = x; w = (w + 1) & 0xFFF; }
+                }
+                if (o.size() > CAP) throw new IOException("the file is too large to open here");
+            }
+        }
+        return o.toByteArray();
+    }
+
+    // ---- FictionBook (.fb2) and Kindle / Palm books (.mobi, .azw, .azw3, .prc, .pdb)
+
+    /** XML bytes as text: a byte-order mark, else the encoding of the XML declaration, else UTF-8. */
+    static String xmlText(byte[] b) {
+        if (b.length >= 2 && ((b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xFE || (b[0] & 0xff) == 0xFE && (b[1] & 0xff) == 0xFF)) return webText(b, null);
+        int off = b.length >= 3 && (b[0] & 0xff) == 0xEF && (b[1] & 0xff) == 0xBB && (b[2] & 0xff) == 0xBF ? 3 : 0;
+        Matcher m = Pattern.compile("^\\s*<\\?xml[^>]*encoding\\s*=\\s*[\"']([\\w.:-]+)[\"']").matcher(new String(b, off, Math.min(b.length - off, 300), StandardCharsets.ISO_8859_1));
+        Charset cs = StandardCharsets.UTF_8;
+        if (m.find()) try { cs = Charset.forName(m.group(1)); } catch (RuntimeException ignored) { }
+        return new String(b, off, b.length - off, cs);
+    }
+    /** A FictionBook: title and authors, then its bodies (notes come last) as HTML. */
+    static String fb2(byte[] raw) throws IOException {
+        String x = xmlText(raw);
+        if (!x.contains("<FictionBook")) throw new IOException("not a FictionBook file");
+        StringBuilder h = new StringBuilder();
+        Matcher ti = Pattern.compile("(?s)<title-info>(.*?)</title-info>").matcher(x);
+        if (ti.find()) {
+            Matcher t = Pattern.compile("(?s)<book-title>(.*?)</book-title>").matcher(ti.group(1));
+            if (t.find()) h.append("<h1>").append(t.group(1).replaceAll("<[^>]*>", "").trim()).append("</h1>");
+            ArrayList<String> au = new ArrayList<>();
+            Matcher a = Pattern.compile("(?s)<author>(.*?)</author>").matcher(ti.group(1));
+            while (a.find()) {
+                String n = a.group(1).replaceAll("(?s)<(email|home-page|id)>.*?</\\1>", "").replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").trim();
+                if (!n.isEmpty()) au.add(n);
+            }
+            if (!au.isEmpty()) h.append("<p><i>").append(String.join(", ", au)).append("</i></p>");
+        }
+        int s = x.indexOf("<body");
+        String body = s < 0 ? "" : x.substring(s).replaceAll("(?s)<binary\\b.*?</binary>|<binary\\b[^>]*/>", "");
+        Matcher m = Pattern.compile("<(/?)([\\w:.-]+)([^>]*?)(/?)>").matcher(body);
+        int last = 0; ArrayDeque<Boolean> notes = new ArrayDeque<>();
+        while (m.find()) {
+            h.append(body, last, m.start());
+            last = m.end();
+            String c = m.group(1); boolean empty = !m.group(4).isEmpty();
+            switch (m.group(2)) {
+                case "section": case "poem": case "annotation": case "body": h.append('<').append(c).append("div>"); break;
+                case "title": h.append('<').append(c).append("h2>"); break;
+                case "subtitle": h.append('<').append(c).append("h3>"); break;
+                case "emphasis": h.append('<').append(c).append("i>"); break;
+                case "strong": h.append('<').append(c).append("b>"); break;
+                case "strikethrough": h.append('<').append(c).append("strike>"); break;
+                case "code": h.append('<').append(c).append("tt>"); break;
+                case "epigraph": case "cite": h.append('<').append(c).append("blockquote>"); break;
+                case "p": case "sup": case "sub": case "table": case "tr": case "td": case "th": h.append('<').append(c).append(m.group(2)).append(empty ? "/>" : ">"); break;
+                case "stanza": h.append(c.isEmpty() ? "<p>" : "</p>"); break;
+                case "v": if (!c.isEmpty() || empty) h.append("<br>"); break;
+                case "text-author": h.append(c.isEmpty() ? "<p><i>" : "</i></p>"); break;
+                case "empty-line": h.append("<br>"); break;
+                case "a":
+                    if (c.isEmpty() && !empty) { boolean n = "note".equals(attr(m.group(3), "type")); notes.push(n); if (n) h.append("<sup>"); }
+                    else if (!c.isEmpty() && !notes.isEmpty() && notes.pop()) h.append("</sup>");
+                    break;
+                default: break; // pictures and the rest: their text stays
+            }
+        }
+        return h.append(body.substring(last)).toString();
+    }
+    /** A Kindle or Palm e-book without DRM: MOBI books as HTML, Palm DOC books as text. */
+    static void mobi(byte[] f, Out o) throws IOException {
+        ByteBuffer b = ByteBuffer.wrap(f); // big-endian
+        boolean palm = at(f, f.length, 60, "TEXtREAd");
+        if (f.length < 86 || !palm && !at(f, f.length, 60, "BOOKMOBI")) throw new IOException("not a Kindle or Palm e-book");
+        int n = b.getShort(76) & 0xffff;
+        if (n == 0 || 78L + 8L * n > f.length) throw new IOException("the file is damaged");
+        int[] off = new int[n + 1];
+        for (int i = 0; i < n; i++) off[i] = b.getInt(78 + 8 * i);
+        off[n] = f.length;
+        int r0 = off[0];
+        if (r0 < 0 || r0 > f.length - 16) throw new IOException("the file is damaged");
+        int comp = b.getShort(r0) & 0xffff, textLen = b.getInt(r0 + 4), count = b.getShort(r0 + 8) & 0xffff, crypt = b.getShort(r0 + 12) & 0xffff;
+        boolean mobi = at(f, f.length, r0 + 16, "MOBI");
+        int hlen = mobi && r0 + 24 <= f.length ? b.getInt(r0 + 20) : 0, enc = mobi && r0 + 32 <= f.length ? b.getInt(r0 + 28) : 1252;
+        if (crypt != 0) throw new IOException("this e-book is DRM-protected (locked to another app), so it can't be opened here");
+        if (comp == 17480) throw new IOException("this Kindle book uses a compression this app can't read; convert it to EPUB first");
+        if (comp != 1 && comp != 2) throw new IOException("the file is damaged");
+        int extra = mobi && hlen >= 0xE4 && r0 + 0xF4 <= f.length ? b.getShort(r0 + 0xF2) & 0xffff : 0; // which records carry trailing entries
+        ByteArrayOutputStream t = new ByteArrayOutputStream();
+        for (int i = 1; i <= count && i < n; i++) {
+            int s = off[i], e = off[i + 1];
+            if (s < 0 || e > f.length || s > e) throw new IOException("the file is damaged");
+            int len = Math.max(0, e - s - trailing(f, s, e - s, extra));
+            if (comp == 2) palmdoc(f, s, len, t); else t.write(f, s, len);
+            if (t.size() > CAP) throw new IOException("the file is too large to open here");
+        }
+        byte[] x = t.toByteArray();
+        if (textLen > 0 && x.length > textLen) x = Arrays.copyOf(x, textLen);
+        if (!mobi) { o.text = decodeText(x, null).replace("\r\n", "\n").trim(); return; } // Palm DOC names no encoding
+        String s = new String(x, enc == 65001 ? StandardCharsets.UTF_8 : codePage(enc));
+        int e = s.toLowerCase(Locale.ROOT).lastIndexOf("</html>"); // newer (KF8) books keep their style sheets in flows after the text
+        if (e >= 0) s = s.substring(0, e + 7);
+        o.html.add(s.replaceAll("(?i)<mbp:pagebreak\\s*/?>", "<br><br>"));
+    }
+    /** The size of a text record's trailing entries (MOBI extra data flags), which follow the text and must be cut off. */
+    static int trailing(byte[] f, int s, int size, int flags) {
+        int num = 0;
+        for (int fl = flags >> 1; fl != 0; fl >>= 1)
+            if ((fl & 1) != 0) { // each entry ends with its own size, 7 bits a byte, read backwards
+                int bits = 0, v = 0;
+                for (int k = size - num; k > 0; ) { int c = f[s + --k] & 0xff; v |= (c & 0x7F) << bits; bits += 7; if ((c & 0x80) != 0 || bits >= 28) break; }
+                if ((num += v) >= size) return size;
+            }
+        if ((flags & 1) != 0 && size - num - 1 >= 0) num += (f[s + size - num - 1] & 0x3) + 1; // multibyte character overlap
+        return Math.max(0, num);
+    }
+    /** Palm DOC compression: literals, runs of literals, (distance, length) pairs and space + character bytes, per 4 KB record. */
+    static void palmdoc(byte[] f, int s, int len, ByteArrayOutputStream out) {
+        byte[] o = new byte[Math.max(4096, len * 2)];
+        int n = 0;
+        for (int p = s, end = s + len; p < end; ) {
+            if (n + 16 > o.length) o = Arrays.copyOf(o, o.length * 2);
+            int c = f[p++] & 0xff;
+            if (c >= 1 && c <= 8) { for (int k = 0; k < c && p < end; k++) { if (n >= o.length) o = Arrays.copyOf(o, o.length * 2); o[n++] = f[p++]; } }
+            else if (c < 0x80) o[n++] = (byte) c;
+            else if (c >= 0xC0) { o[n++] = ' '; o[n++] = (byte) (c ^ 0x80); }
+            else {
+                if (p >= end) break;
+                int pair = c << 8 | f[p++] & 0xff, dist = (pair >> 3) & 0x7FF, l = (pair & 7) + 3;
+                if (dist == 0 || dist > n) continue; // damaged: nothing to copy from
+                for (int k = 0; k < l; k++) { if (n >= o.length) o = Arrays.copyOf(o, o.length * 2); o[n] = o[n - dist]; n++; }
+            }
+        }
+        out.write(o, 0, n);
     }
 
     // ---- EPUB

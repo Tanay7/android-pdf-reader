@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<description>
+    <title-info>
+        <genre>antique</genre>
+        <author><first-name></first-name><last-name>Unknown</last-name></author>
+        <book-title>Sample</book-title>
+        <lang>en</lang>
+    </title-info>
+    <document-info>
+        <author><first-name></first-name><last-name>Unknown</last-name></author>
+        <program-used>calibre 7.6.0</program-used>
+        <date>14.11.2026</date>
+        <id>34b5ed3d-0f23-42c4-8938-f7314beb1a87</id>
+        <version>1.0</version>
+    </document-info>
+    <publish-info>
+        <year>2026</year>
+    </publish-info>
+</description>
+<body>
+<section>
+<empty-line/><empty-line/>
+<p><strong>Sample</strong></p>
+<empty-line/>
+</section>
+<section>
+<empty-line/><empty-line/>
+<p><strong>Heading One</strong></p>
+<p>Plain <strong>bold</strong> and <emphasis>italic</emphasis> text with a <a l:href="http://example.com">link</a>.</p>
+<p>Café — “quotes” € 日本語 😀 &amp; more.</p>
+<p>bullet one</p>
+<p>nested bullet</p>
+<p>bullet two</p>
+<empty-line/>
+<p>first</p>
+<p>second</p>
+<p>second point one</p>
+<empty-line/>
+<p><strong>Name</strong></p>
+<p><strong>Price</strong></p>
+<empty-line/>
+<p>Tea</p>
+<p>3.50</p>
+<empty-line/>
+<p>Cited here.1 And here.2</p>
+<empty-line/><empty-line/>
+<p>1. First note.</p>
+<empty-line/>
+<p>2. Second note.</p>
+<empty-line/>
+</section>
+</body>
+
+</FictionBook>

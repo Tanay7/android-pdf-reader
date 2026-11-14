@@ -1,0 +1,11 @@
+From: shop@example.com
+To: me@example.com
+Subject: Your receipt =?utf-8?q?=C2=A3?= 12
+Date: Tue, 03 Nov 2026 10:00:00 +0000
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+
+PGh0bWw+PGhlYWQ+PHN0eWxlPnB7Y29sb3I6cmVkfTwvc3R5bGU+PC9oZWFkPjxib2R5PjxoMT5S
+ZWNlaXB0PC9oMT48dGFibGU+PHRyPjx0ZD5UZWE8L3RkPjx0ZD7CozMuNTA8L3RkPjwvdHI+PC90
+YWJsZT48L2JvZHk+PC9odG1sPgo=

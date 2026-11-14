@@ -1,0 +1,110 @@
+From: =?utf-8?q?Jos=C3=A9_P=C3=A9rez?= <jose@example.com>
+To: team@example.com
+Cc: =?utf-8?q?Zo=C3=AB?= <zoe@example.org>
+Subject: =?utf-8?b?UsOpc3Vtw6kgYW5kIHBsYW4g4pyT?=
+Date: Tue, 03 Nov 2026 09:30:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============6245030541543487084=="
+
+--===============6245030541543487084==
+Content-Type: multipart/alternative;
+ boundary="===============6732806940574850379=="
+
+--===============6732806940574850379==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Hello team,
+
+The plan is attached =E2=80=94 caf=C3=A9 at 10.
+Long line Long line Long line Long line Long line Long line Long line Long li=
+ne Long line Long line Long line Long line Long line Long line Long line Long=
+ line Long line Long line Long line Long line=20
+
+--===============6732806940574850379==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Hello <b>team</b>,</p><p>The plan is attached.</p><img src=3D"=
+cid:logo"></body></html>
+
+--===============6732806940574850379==--
+
+--===============6245030541543487084==
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="plan.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjcKJcK1wrYKJSBXcml0dGVuIGJ5IE11UERGIDEuMjguNgoKMSAwIG9iago8PC9UeXBl
+L0NhdGFsb2cvUGFnZXMgMiAwIFIvSW5mbzw8L1Byb2R1Y2VyKE11UERGIDEuMjguNik+Pi9BY3Jv
+Rm9ybTw8L0ZpZWxkc1syMiAwIFIgMjcgMCBSXS9OZWVkQXBwZWFyYW5jZXMgZmFsc2U+Pi9PdXRs
+aW5lcyAyOCAwIFI+PgplbmRvYmoKCjYgMCBvYmoKPDwvTGVuZ3RoIDEwNS9GaWx0ZXIvRmxhdGVE
+ZWNvZGU+PgpzdHJlYW0KeNodijEOwkAMBHu/wj/A9p3XKRAFUho6JHeIKlyUAgoa3h8HbbGrmaUv
+XZOUpaIM4YBxfui0jfePdeJc+XHuCxyKYeL2Xx0eZhJHt+gmRVa0cLzKjyJLWalnwE2aXp55oznp
+TjugVxlGCmVuZHN0cmVhbQplbmRvYmoKCjcgMCBvYmoKPDwvTGVuZ3RoIDE0Mi9GaWx0ZXIvRmxh
+dGVEZWNvZGU+PgpzdHJlYW0KeNotjLEKAjEQRPt8Rf7AZHM7kwOxOLCxE9KJxakJFlrY+P2OIlvs
+Y3fehFdYWsgxaXJEijSL7Rk29/54x5xjG/G09QkVbomZjhkFF0swGgaJLoaoaq/635hYxIOAqy7x
+b+OKzJWzaMIATaYXuK6mzooMU8Z/hrNyKquyXQmX8f303bkdwr6FY/gAJ1Up9wplbmRzdHJlYW0K
+ZW5kb2JqCgo5IDAgb2JqCjw8L0xlbmd0aCAxMDYvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFt
+CnjaHYoxDoNADAR7v8I/iM93XlOgFJFo6CK5i1KRQxSkSJP3Y9AWu5pZ+tEjqLBkCkPYoRxfum19
+/3MZOFZ+jW2BoaCrmF6rwVxV/OzqTSXJiuqGT/qeZEkr+XSYStX7O2aagp50AKBiGUcKZW5kc3Ry
+ZWFtCmVuZG9iagoKMTEgMCBvYmoKPDwvTGVuZ3RoIDEwNi9GaWx0ZXIvRmxhdGVEZWNvZGU+Pgpz
+dHJlYW0KeNodijEOwkAMBHu/wj+Iz3deU6AUkdLQIblDVMdFFKRIk/dj0Ba7mlk6aAkqLJnCEHYo
+x07Te3xOLheOjR/X1mEoGCqm/9Vgrir+6+pNJcmG6oZX+pGkp5V8Okyl1vkZN1qD7vQFoG0ZSApl
+bmRzdHJlYW0KZW5kb2JqCgoxMyAwIG9iago8PC9MZW5ndGggMTA2L0ZpbHRlci9GbGF0ZURlY29k
+ZT4+CnN0cmVhbQp42h2KMQ7CQAwEe7/CP4jPd15ToBSR0tAhuUNUx0UUpEiT92PQFruaWTpoCSos
+mcIQdijHTtN7fE4uF46NH9fWYSgYKqb/1WCuKv7r6k0lyYbqhlf6kaSnlXw6TKW2+Rk3WoPu9AWg
+eBlJCmVuZHN0cmVhbQplbmRvYmoKCjE1IDAgb2JqCjw8L0xlbmd0aCAxMDYvRmlsdGVyL0ZsYXRl
+RGVjb2RlPj4Kc3RyZWFtCnjaHYoxDsJADAR7v8I/iM93XlOgFJHS0CG5Q1THRRSkSJP3Y9AWu5pZ
+OmgJKiyZwhB2KMdO03t8Ti4Xjo0f19ZhKBgqpv/VYK4q/uvqTSXJhuqGV/qRpKeVfDpMpdr8jBut
+QXf6AqCDGUoKZW5kc3RyZWFtCmVuZG9iagoKMTcgMCBvYmoKPDwvTGVuZ3RoIDExNC9GaWx0ZXIv
+RmxhdGVEZWNvZGU+PgpzdHJlYW0KeNo1irEKw0AMQ3d/hb8gPTtEvkDIUCiFbi3eSpeEu2RIh3bo
+98cEigbpSaIPnZ2EU0gYysjG/qbTWrYfi7DXY2syP67/9F34OXSGDqoJM3oUTJo0Q6zFZG20GitQ
+LTyoWgoux9O0H19+o4vTnXYBfByJCmVuZHN0cmVhbQplbmRvYmoKCjE5IDAgb2JqCjw8L0xlbmd0
+aCAxMDUvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnja4yrkcgrhMlQwAEJDBTMjBTNTc4WQ
+XC79jNScMgVDQ4WQNLCcnoVCkDuMVZSuEG1jYmmWam4CVG5klmpmaJZsZGCWbAYUM0syMgCKpwFJ
+A6C4uZmpkYGxiV1siBeXawhXIBcAlAYZZgplbmRzdHJlYW0KZW5kb2JqCgoyMSAwIG9iago8PC9U
+eXBlL1hPYmplY3QvU3VidHlwZS9Gb3JtL0JCb3hbMCAwIDI0MCAyNV0vTWF0cml4WzEgMCAwIDEg
+MCAwXS9SZXNvdXJjZXM8PC9Gb250PDwvSGVsdiA1IDAgUj4+Pj4vTGVuZ3RoIDYxL0ZpbHRlci9G
+bGF0ZURlY29kZT4+CnN0cmVhbQp4nNMPqVBw8nXmKuQyUCgHYgMFIxMgNlUoSuUK58rjcgoBCxoo
+FKUDGRZ6lgohKVyuIVyBXK5AXQChzQz8CmVuZHN0cmVhbQplbmRvYmoKCjI0IDAgb2JqCjw8L1R5
+cGUvWE9iamVjdC9TdWJ0eXBlL0Zvcm0vQkJveFswIDAgMTggMThdL01hdHJpeFsxIDAgMCAxIDAg
+MF0vTGVuZ3RoIDE2L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nCvkMlAo5wrkAgAIPAGo
+CmVuZHN0cmVhbQplbmRvYmoKCjI2IDAgb2JqCjw8L1R5cGUvWE9iamVjdC9TdWJ0eXBlL0Zvcm0v
+QkJveFswIDAgMTggMThdL01hdHJpeFsxIDAgMCAxIDAgMF0vUmVzb3VyY2VzPDwvRm9udDw8L1ph
+RGIgMjUgMCBSPj4+Pi9MZW5ndGggNTkvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnicK+Qy
+UCjncgoBUulchnoWCsZ6ppZAYGGqEJLCpR+V6JKkYGihEJLGpWGsqRCSxeUawhXIBQA88guVCmVu
+ZHN0cmVhbQplbmRvYmoKCjMzIDAgb2JqCjw8L1R5cGUvT2JqU3RtL0ZpcnN0IDE0MC9OIDIwL0xl
+bmd0aCA3MTQvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnictVXbbhoxEP2VeYSH1Je9VxES
+JKGNmgsCWpogHjZgyKrEi3ZNRPv1PV4H2FQoJZUqWMb2es45M54xkjh5FEryKQ4pIOlJisnjPglO
+PuckJAVSkPApFDGJkCIREEYxViSnBNukxGYP1oNNYLFBesCKSHj2Pfy8KCaZAAY/2CoCHyyADaVP
+oBQRQE5P2fDnSrFeulAlO8vX2lDAvmSzcuxDZh/C7C8QKyOdqV5NWi14d3NtYB7V8hmhYLnVqtZ3
+qOxazbK0k2/GFiNIAop9OWH93KRGEWd9VebrYqpK5ATu8CkURFRMEKQNZuU4rIgjR/9ikkoFa2ud
+Y4dwW4QTLJ1g6e2VVoqsXDZYPxg7sSuCddJSVcufEYMy2TRlF3qazzK9YKNMt3WZbef/I7JkH9nk
+PfjJsQRC1BjYWZGvLCQKAt8gBKiQ7yI+mtf7x8iOJgj+JGjjGbCv/Uv7NB6NWZUfGVOb9Gm1VB+m
++RNrtlpAn5pxyCmMJXLAKeLg7gzgOyKO99vyuMr0D3Zz3Zhn5tfJFW/WKD7lw5ydj10/sO9397AI
+gfikjh84/DA6Bl809zmqSnq3b5TNFsqwHvmvkuG4t/4j3twRB0nkiCWIu+Q78gE+TkC7h+kNSVHv
+14ZOn1TTtb7rHvgO2XDDunMcyXm7YRc5FQuqOgXD4fy9mquzYu0Bu53P99JFTXroE66tIH5LOR74
+k3TYdygTGW5DOa7V79PV/BwN/ZCa8i/d3kgXhdolxtslpmP0m5lh36zIvZzbtVlmenfJeqybFaWx
+F7QN4irF2JMuCri4TSfidb35u3KL8JfBQ1dvDsjjNSA3vlEbY2/8+glU1yMbZmapGpfaFPlsPTVZ
+rg9U92G2LVBSA7KVXFKqZzTPi6fyUKfwOljkv4A5hfKAwl6hnl+TuNthRitcIIcY3pZbQ33JiEO9
+0PaogfcbYQkaAAplbmRzdHJlYW0KZW5kb2JqCgozNCAwIG9iago8PC9UeXBlL1hSZWYvUm9vdCAx
+IDAgUi9JRFs8NzRDMzgxQzJBOTNFMTczQzY1QzNCNTREQzM5NUMyOTA+PENCNUZFQzVBMEQ0NDM4
+Njc4NzkxNzFEMzdFREM4MzQ1Pl0vU2l6ZSAzNS9XWzEgNCAxXS9JbmRleFswIDM1XS9MZW5ndGgg
+MTE4L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nCXOuxGDQAyEYd2BAYN52K7AKWU4JaIL
+MmqiDCKGRijAGRXg1e4F/3wjKTgzvCsgvUX0owY2solvd0PDrG0Kx698c59yBieLnMPpKBcw7ui7
+e5VLOJvkin1gkg+a1O5DbtiW7dgn+2LfuCw2/2H1sz/Otgw4CmVuZHN0cmVhbQplbmRvYmoKCnN0
+YXJ0eHJlZgozMDUwCiUlRU9GCg==
+
+--===============6245030541543487084==
+Content-Type: text/plain
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename*=utf-8''na%C3%AFve%20r%C3%A9sum%C3%A9.txt
+MIME-Version: 1.0
+
+Tm90ZXMgaW4gYSBmaWxlCg==
+
+--===============6245030541543487084==--

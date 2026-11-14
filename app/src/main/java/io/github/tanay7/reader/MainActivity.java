@@ -2,6 +2,7 @@ package io.github.tanay7.reader;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -54,11 +55,34 @@ import java.util.regex.Pattern;
  * picker, which need no "All files access"), recent files, file actions, new text files and pictures-to-PDF.
  */
 public class MainActivity extends Activity {
-    static final Pattern DOCS = Pattern.compile("(?i).+\\.(pdf|epub|docx?|docm|dotx|odt|rtf|xlsx|xlsm|ods|pptx|pptm|ppsx|odp|txt|text|md|markdown|mdown|log|json|xml|csv|tsv|ini|cfg|conf|yaml|yml|toml|html?|xhtml|css|scss|less"
-            + "|srt|vtt|ass|tex|bib|rst|org|adoc|java|kts?|py|js|mjs|ts|tsx|jsx|vue|svelte|dart|scala|c|cc|cpp|h|hpp|cs|go|rs|rb|php|pl|r|swift|sh|bash|zsh|bat|cmd|ps1"
-            + "|gradle|properties|sql|lua|diff|patch|eml|ics|vcf|nfo|gpx|kml|rss|opml|env|reg|plist"
-            + "|jpe?g|png|gif|webp|bmp|heic|heif|avif|ico)$");
-    static final Pattern PICS = Pattern.compile("(?i).+\\.(jpe?g|png|gif|webp|bmp|heic|heif|avif|ico)$");
+    /** Everything the app opens, by extension (files without one are shown too, and recognised from their bytes). */
+    static final Pattern DOCS = Pattern.compile("(?i).+\\.(pdf|epub|fb2|fbz|mobi|azw3?|prc|pdb|cbz"
+            + "|docx?|docm|dotx?|dotm|odt|ott|fodt|sxw|odg|otg|fodg|rtf|xlsx?|xlsm|xlt|xltx|xltm|ods|ots|fods|sxc|pptx?|pptm|pps|ppsx|ppsm|pot|potx|potm|odp|otp|fodp|sxi"
+            + "|eml|msg|mht|mhtml|zip|tar|tgz|gz"
+            + "|txt|text|md|markdown|mdown|log|json|jsonl|ndjson|geojson|ipynb|xml|xsl|xslt|xsd|dtd|svg|csv|tsv|ini|cfg|conf|yaml|yml|toml|html?|xhtml|shtml|css|scss|less"
+            + "|srt|vtt|ass|lrc|tex|bib|rst|org|adoc|java|kts?|py|js|mjs|ts|tsx|jsx|vue|svelte|dart|scala|c|cc|cpp|h|hpp|m|mm|cs|vb|fs|go|rs|rb|php|pl|r|jl|swift|hs|clj|ex|exs|erl|elm|nim|zig|sol|asm"
+            + "|sh|bash|zsh|bat|cmd|ps1|gradle|cmake|mk|properties|sql|graphql|gql|proto|tf|hcl|nix|lua|diff|patch|ics|vcf|nfo|gpx|kml|rss|opml|env|reg|plist|po|strings|m3u8?|pls|cue"
+            + "|mp3|m4a|m4b|aac|ogg|oga|opus|wav|flac|amr|awb|midi?|mka|mp4|m4v|webm|mkv|3gp|3g2|mov|mpe?g"
+            + "|jpe?g|png|gif|webp|bmp|heic|heif|avif|ico|cur|wbmp|dng|cr2|nef|nrw|arw|orf|raf|rw2|pef|srw)$");
+    /** Pictures Android's own decoder reads, camera RAW included. */
+    static final Pattern PICS = Pattern.compile("(?i).+\\.(jpe?g|png|gif|webp|bmp|heic|heif|avif|ico|cur|wbmp|dng|cr2|nef|nrw|arw|orf|raf|rw2|pef|srw)$");
+    static final Pattern MEDIA = Pattern.compile("(?i).+\\.(mp3|m4a|m4b|aac|ogg|oga|opus|wav|flac|amr|awb|midi?|mka|mp4|m4v|webm|mkv|3gp|3g2|mov|mpe?g)$");
+    /** Whether the browser shows a file: a type the app opens, or no extension at all (README, LICENSE...). Hidden files never. */
+    static boolean listed(String n) { return !n.startsWith(".") && (DOCS.matcher(n).matches() || n.indexOf('.') < 0); }
+    static boolean known(String n) { return n != null && DOCS.matcher(n).matches(); }
+    /** The viewer for a file name: pictures and comic books, audio and video, archives, or the document viewer (PDFs, office files, e-books, text and anything else). */
+    static Class<?> viewerClass(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (PICS.matcher(n).matches() || n.endsWith(".cbz")) return ImageActivity.class;
+        if (MEDIA.matcher(n).matches()) return MediaActivity.class;
+        if (n.matches(".+\\.(zip|tar|tgz|gz)$") && !n.endsWith(".fb2.zip")) return ArchiveActivity.class;
+        return ViewerActivity.class;
+    }
+    /** The viewer for what a file's first bytes say it is (see Docs.sniff); null: the document viewer. */
+    static Class<?> viewerFor(String sniffed) {
+        switch (sniffed) { case "picture": return ImageActivity.class; case "media": return MediaActivity.class; case "zip": case "gzip": return ArchiveActivity.class; default: return null; }
+    }
+    static Intent viewer(Context c, Uri u, String name) { return new Intent(c, viewerClass(name)).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); }
     static final String UP = "UP";
     static final int RQ_PICK = 1, RQ_TREE = 2, RQ_NEW = 3, RQ_IMGS = 4, RQ_IMGPDF = 5;
     static final String[] SORTS = {"Name", "Date", "Size"};
@@ -109,8 +133,18 @@ public class MainActivity extends Activity {
     };
     static String kind(String name) {
         String n = name.toLowerCase(Locale.ROOT);
-        return n.endsWith(".pdf") ? "PDF" : PICS.matcher(n).matches() ? "PICTURE" : n.endsWith(".epub") ? "E-BOOK" : n.matches(".+\\.(docx?|docm|dotx|odt|rtf)$") ? "DOCUMENT"
-                : n.matches(".+\\.(xlsx|xlsm|ods)$") ? "SPREADSHEET" : n.matches(".+\\.(pptx|pptm|ppsx|odp)$") ? "SLIDES" : "TEXT";
+        if (n.endsWith(".pdf")) return "PDF";
+        if (PICS.matcher(n).matches()) return "PICTURE";
+        if (n.endsWith(".cbz")) return "COMIC";
+        if (MEDIA.matcher(n).matches()) return n.matches(".+\\.(mp4|m4v|webm|mkv|3gp|3g2|mov|mpe?g)$") ? "VIDEO" : "AUDIO";
+        if (n.matches(".+\\.(epub|fb2|fbz|mobi|azw3?|prc|pdb)$") || n.endsWith(".fb2.zip")) return "E-BOOK";
+        if (n.matches(".+\\.(zip|tar|tgz|gz)$")) return "ARCHIVE";
+        if (n.matches(".+\\.(eml|msg)$")) return "E-MAIL";
+        if (n.matches(".+\\.(mht|mhtml|html?|xhtml|shtml)$")) return "WEB PAGE";
+        if (n.matches(".+\\.(docx?|docm|dotx?|dotm|odt|ott|fodt|sxw|odg|otg|fodg|rtf)$")) return "DOCUMENT";
+        if (n.matches(".+\\.(xlsx?|xlsm|xlt|xltx|xltm|ods|ots|fods|sxc)$")) return "SPREADSHEET";
+        if (n.matches(".+\\.(pptx?|pptm|pps|ppsx|ppsm|pot|potx|potm|odp|otp|fodp|sxi)$")) return "SLIDES";
+        return n.indexOf('.') < 0 ? "FILE" : "TEXT";
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -251,13 +285,13 @@ public class MainActivity extends Activity {
                     new String[]{Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
                 while (c != null && c.moveToNext()) {
                     Doc d = new Doc(c.getString(0), c.getString(1) == null ? "?" : c.getString(1), c.getString(2), c.isNull(3) ? 0 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4));
-                    if (!d.name.startsWith(".") && (d.dir() || DOCS.matcher(d.name).matches())) l.add(d);
+                    if (d.dir() ? !d.name.startsWith(".") : listed(d.name)) l.add(d);
                 }
             } catch (Exception e) { Ui.toast(this, "This folder can't be read any more; remove it and add it again"); }
             l.sort(order(x -> x.dir(), x -> x.name, x -> x.mod, x -> x.size, sort));
             if (crumbs.size() > 1) rows.add(UP);
             rows.addAll(l);
-            empty.setText("No folders, PDFs or text files here.");
+            empty.setText("No folders or files this app opens here.");
         } else if (dir == null) {
             path.setText("Recent files · long-press for more");
             JSONArray r = Ui.recents(this);
@@ -266,11 +300,11 @@ public class MainActivity extends Activity {
         } else {
             path.setText(label(dir) + " · long-press for more");
             File[] fs = dir.listFiles(); ArrayList<File> l = new ArrayList<>();
-            if (fs != null) for (File f : fs) if (!f.getName().startsWith(".") && (f.isDirectory() || DOCS.matcher(f.getName()).matches())) l.add(f);
+            if (fs != null) for (File f : fs) if (f.isDirectory() ? !f.getName().startsWith(".") : listed(f.getName())) l.add(f);
             l.sort(order(File::isDirectory, File::getName, File::lastModified, File::length, sort));
             if (parent() != null) rows.add(UP);
             rows.addAll(l);
-            empty.setText("No folders, PDFs or text files here.");
+            empty.setText("No folders or files this app opens here.");
         }
         adapter.notifyDataSetChanged();
         boolean want = dir != null || tree != null; // back gesture goes up a folder while browsing
@@ -429,11 +463,7 @@ public class MainActivity extends Activity {
     void edit(Uri u) { startActivity(new Intent(this, ViewerActivity.class).setData(u).putExtra("edit", true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)); }
 
     void pick() {
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "text/*", "image/*", "application/epub+zip", "application/rtf", "application/json", "application/xml",
-                        "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.oasis.opendocument.text",
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.oasis.opendocument.spreadsheet",
-                        "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.presentation"}), RQ_PICK);
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), RQ_PICK); // any file: the viewer works out what it is
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null) return;
@@ -467,10 +497,10 @@ public class MainActivity extends Activity {
         try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
         open(u, Ui.name(this, u), false);
     }
-    /** Pictures open in the picture viewer, everything else in the document viewer. newWindow: its own task and window (a separate window in desktop windowing; beside this one in split screen). */
+    /** Opens a file with the viewer for its type (see viewerClass). newWindow: its own task and window (a separate window in desktop windowing; beside this one in split screen). */
     void open(Uri u, String name, boolean newWindow) {
         boolean pic = name != null && PICS.matcher(name).matches();
-        Intent i = new Intent(this, pic ? ImageActivity.class : ViewerActivity.class).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent i = viewer(this, u, name);
         if (pic) { // swipe through the pictures of the folder being browsed, in the order shown (at most 1,000 around this one)
             ArrayList<Uri> l = new ArrayList<>();
             for (Object o : rows)

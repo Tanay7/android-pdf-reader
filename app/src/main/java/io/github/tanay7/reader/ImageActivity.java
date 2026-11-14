@@ -34,12 +34,14 @@ import java.util.function.IntConsumer;
 
 /**
  * Picture viewer: whatever Android's own decoder reads (JPEG, PNG, GIF and WebP including animation, BMP, HEIF/HEIC,
- * AVIF, ICO...). Pinch or double-tap to zoom, swipe to the next picture of the folder, quarter turns, Save as, Save as PDF.
+ * AVIF, ICO, camera RAW...). Pinch or double-tap to zoom, swipe to the next picture of the folder, quarter turns, Save as,
+ * Save as PDF. Comic books (.cbz) open as books: their pictures in order, read straight from the ZIP.
  */
 public class ImageActivity extends Activity {
     static final int RQ_SAVE = 1, RQ_PDF = 2, PREV = 1, NEXT = 2, TURN = 3, INFO = 4, SAVEAS = 5, PDF = 6, SHARE = 7;
     final ArrayList<Uri> list = new ArrayList<>();
     int at, w0, h0; Uri uri; String name = ""; Pic pv; boolean focus;
+    java.util.zip.ZipFile comic; final ArrayList<String> pages = new ArrayList<>(); File comicCopy; // a comic book and its pages
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -50,6 +52,7 @@ public class ImageActivity extends Activity {
         if (l != null && !l.isEmpty()) { list.addAll(l); at = Math.max(0, Math.min(l.size() - 1, in.getIntExtra("at", 0))); }
         else if (u != null) list.add(u);
         if (list.isEmpty()) { finish(); return; }
+        boolean book = list.size() == 1 && (Ui.name(this, list.get(0)).toLowerCase(Locale.ROOT).endsWith(".cbz") || String.valueOf(in.getType()).matches("application/(vnd\\.comicbook\\+zip|x-cbz)"));
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
         pv = new Pic(this);
         pv.setBackgroundColor(Ui.colors(this)[0]);
@@ -57,19 +60,57 @@ public class ImageActivity extends Activity {
         pv.swipe = d -> show(at + d);
         FrameLayout f = new FrameLayout(this); f.addView(pv);
         Ui.content(this, f);
-        show(at);
+        if (book) openComic(list.get(0)); else show(at);
+    }
+    int count() { return comic != null ? pages.size() : list.size(); }
+    /** A comic book: a local copy for random access (unless it is a local file), then its pictures in natural order. */
+    void openComic(Uri u) {
+        uri = u; name = Ui.name(this, u); setTitle(name); Ui.apply(this);
+        new Thread(() -> {
+            String err = null; java.util.zip.ZipFile z = null; ArrayList<String> ps = new ArrayList<>();
+            try {
+                File f;
+                if ("file".equals(u.getScheme())) f = new File(u.getPath());
+                else {
+                    f = comicCopy = new File(getCacheDir(), "comic-" + Integer.toHexString(u.toString().hashCode()) + ".cbz");
+                    try (InputStream in = getContentResolver().openInputStream(u); OutputStream os = new java.io.FileOutputStream(f)) { in.transferTo(os); }
+                }
+                for (java.nio.charset.Charset cs : new java.nio.charset.Charset[]{java.nio.charset.StandardCharsets.UTF_8, java.nio.charset.Charset.forName("IBM437")}) // names in UTF-8, or an older code page
+                    try {
+                        z = new java.util.zip.ZipFile(f, cs);
+                        for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+                            java.util.zip.ZipEntry e = en.nextElement();
+                            if (!e.isDirectory() && Archives.picture(e.getName()) && !Archives.clutter(e.getName())) ps.add(e.getName());
+                        }
+                        break;
+                    } catch (IllegalArgumentException | java.util.zip.ZipException e) { if (z != null) z.close(); z = null; ps.clear(); if (cs != java.nio.charset.StandardCharsets.UTF_8) throw e; }
+                ps.sort(Archives::natural);
+                if (ps.isEmpty()) err = "there are no pictures in it";
+            } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+            String fe = err; java.util.zip.ZipFile fz = z;
+            runOnUiThread(() -> {
+                if (isDestroyed()) { try { if (fz != null) fz.close(); } catch (Exception ignored) { } return; }
+                if (fe != null) { Ui.toast(this, "Can't open this comic book: " + fe); finish(); return; }
+                comic = fz; pages.addAll(ps);
+                show(0);
+            });
+        }, "comic").start();
     }
     /** Decodes picture i off the main thread; very large photos are read at a reduced size (at most ~24 megapixels). */
     void show(int i) {
-        if (i < 0 || i >= list.size()) return;
-        at = i; uri = list.get(i); name = Ui.name(this, uri);
-        setTitle(list.size() > 1 ? name + "  ·  " + (i + 1) + "/" + list.size() : name); Ui.apply(this);
+        if (i < 0 || i >= count()) return;
+        at = i;
+        if (comic == null) { uri = list.get(i); name = Ui.name(this, uri); }
+        setTitle(count() > 1 ? name + "  ·  " + (i + 1) + "/" + count() : name); Ui.apply(this);
         invalidateOptionsMenu();
-        Uri u = uri;
+        Uri u = uri; java.util.zip.ZipFile z = comic; String page = z != null ? pages.get(i) : null;
         new Thread(() -> {
             Drawable d = null; String err = null; int[] wh = {0, 0};
             try {
-                d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(getContentResolver(), u), (dec, info, src) -> {
+                ImageDecoder.Source s;
+                if (z == null) s = ImageDecoder.createSource(getContentResolver(), u);
+                else try (InputStream in = z.getInputStream(z.getEntry(page))) { s = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(in.readAllBytes())); } // a page of the comic book
+                d = ImageDecoder.decodeDrawable(s, (dec, info, src) -> {
                     wh[0] = info.getSize().getWidth(); wh[1] = info.getSize().getHeight();
                     int ss = 1; while ((long) wh[0] * wh[1] / ((long) ss * ss) > 24_000_000L) ss *= 2;
                     dec.setTargetSampleSize(ss);
@@ -78,7 +119,7 @@ public class ImageActivity extends Activity {
             } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
             Drawable fd = d; String fe = err;
             runOnUiThread(() -> {
-                if (isDestroyed() || u != uri) return;
+                if (isDestroyed() || u != uri || at != i) return;
                 w0 = wh[0]; h0 = wh[1];
                 pv.set(fd);
                 if (fd == null) Ui.toast(this, "Can't show this picture" + (fe == null ? "" : ": " + fe));
@@ -94,9 +135,11 @@ public class ImageActivity extends Activity {
     String type() { String t = getContentResolver().getType(uri); return t != null ? t : ViewerActivity.mime(name); }
 
     @Override public boolean onCreateOptionsMenu(Menu m) {
-        if (list.size() > 1) { ViewerActivity.bar(m, PREV, "Previous picture", "‹"); ViewerActivity.bar(m, NEXT, "Next picture", "›"); }
+        String unit = comic != null ? "page" : "picture";
+        if (count() > 1) { ViewerActivity.bar(m, PREV, "Previous " + unit, "‹"); ViewerActivity.bar(m, NEXT, "Next " + unit, "›"); }
         ViewerActivity.bar(m, TURN, "Rotate ↻", "↻");
-        ViewerActivity.item(m, INFO, "Picture info", false); ViewerActivity.item(m, SAVEAS, "Save as…", false); ViewerActivity.item(m, PDF, "Save as PDF…", false);
+        ViewerActivity.item(m, INFO, comic != null ? "Comic book info" : "Picture info", false); ViewerActivity.item(m, SAVEAS, "Save as…", false);
+        if (comic == null) ViewerActivity.item(m, PDF, "Save as PDF…", false);
         if (uri != null && "content".equals(uri.getScheme())) ViewerActivity.item(m, SHARE, "Share…", false); // a file:// address can't be handed to other apps
         return true;
     }
@@ -121,6 +164,7 @@ public class ImageActivity extends Activity {
         if ("file".equals(uri.getScheme())) { File f = new File(uri.getPath()); size = f.length(); where = f.getParent(); }
         else try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) { if (c != null && c.moveToFirst() && !c.isNull(0)) size = c.getLong(0); } catch (Exception ignored) { }
         StringBuilder s = new StringBuilder(name).append("\n\n").append(type());
+        if (comic != null) s.append("\n").append(pages.size()).append(" pages; this one is ").append(pages.get(at));
         if (w0 > 0) s.append("\n").append(w0).append(" × ").append(h0).append(" pixels (").append(String.format(Locale.ROOT, "%.1f", w0 * (double) h0 / 1e6)).append(" MP)");
         if (size >= 0) s.append("\n").append(Formatter.formatShortFileSize(this, size));
         if (where != null) s.append("\n").append(where);
@@ -147,7 +191,12 @@ public class ImageActivity extends Activity {
         if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_S) { create(RQ_SAVE, type(), name); return true; }
         return super.onKeyDown(k, e);
     }
-    @Override protected void onDestroy() { super.onDestroy(); if (pv != null) pv.set(null); }
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (pv != null) pv.set(null);
+        try { if (comic != null) comic.close(); } catch (Exception ignored) { }
+        if (comicCopy != null && isFinishing()) comicCopy.delete();
+    }
 
     /** The picture, fitted to the view: pinch or double-tap to zoom (up to 12x), drag to pan; at normal size a sideways swipe moves on. */
     static final class Pic extends View {

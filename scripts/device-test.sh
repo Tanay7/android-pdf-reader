@@ -19,6 +19,7 @@ done
 echo "SDK $(adb shell getprop ro.build.version.sdk | tr -d '\r'), ABIs $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
 view() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -n $PKG/.ViewerActivity >/dev/null; sleep "${2:-4}"; }
 pic() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -t "$2" -n $PKG/.ImageActivity >/dev/null; sleep "${3:-4}"; }
+other() { adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/$1" -t "$2" -n $PKG/.$3 >/dev/null; sleep "${4:-4}"; } # file, type, activity
 # install the previous release first (upgrade test); its data folder also serves the private-folder fallback below
 OLDOK=0
 if [ -n "$OLD" ] && [ -f "$OLD" ]; then adb install "$OLD" >/dev/null && OLDOK=1 && echo "installed previous release"; else adb install "$APK" >/dev/null; fi
@@ -108,6 +109,11 @@ view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 for f in sample.docx sheet.xlsx slides.pptx sample.epub; do view $f 5; shot "$f" 0; done   # office files and e-books open as text
 pic picture.png image/png 5; shot picture 0; pic animated.gif image/gif 5; shot animated-gif 0
+for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done                # e-mail, old Excel, Kindle, a file without an extension
+pic comic.cbz application/vnd.comicbook+zip 5; shot comic 0
+other archive.zip application/zip ArchiveActivity 5; shot archive 0
+other clip.mp4 video/mp4 MediaActivity 5; shot video 0
+other tone.wav audio/wav MediaActivity 5; shot audio 0
 view notes.md 4; tap_text "More options"; tap_text "Word count"; shot word-count 1; tap_text OK
 tap_text "More options"; tap_text "Find and replace"; shot find-replace 1; tap_text Close
 adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; sleep 3
@@ -127,8 +133,10 @@ view sample.pdf 5; shot dark-pdf 0
 view notes.md 4; shot dark-text 0
 echo "screenshots: $(ls shots | wc -l)"
 # ---- smoke test: every fixture through every entry point ----
-for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf sample.docx sample.doc sample.odt sample.rtf sheet.xlsx slides.pptx sample.epub; do view "$f"; done
-pic picture.png image/png; pic animated.gif image/gif
+for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf sample.docx sample.doc sample.odt sample.rtf sheet.xlsx slides.pptx sample.epub \
+    book.xls letter.eml page.mhtml war.fb2 book.mobi book.azw3 README scan; do view "$f"; done   # scan: a PDF without an extension
+pic picture.png image/png; pic animated.gif image/gif; pic comic.cbz application/vnd.comicbook+zip
+other archive.zip application/zip ArchiveActivity; other clip.mp4 video/mp4 MediaActivity; other tone.wav audio/wav MediaActivity
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "Shared text check" -n $PKG/.ViewerActivity >/dev/null; sleep 3
 adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 3
 for seed in 11 22 33 44 55 66 77 88; do

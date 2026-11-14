@@ -1,0 +1,102 @@
+package io.github.tanay7.reader;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+import java.util.zip.GZIPInputStream;
+import org.junit.Test;
+
+/** Tar listings (files made by Python's tarfile in GNU, POSIX and ustar formats), natural order, safe names, and which viewer opens what. */
+public class ArchivesTest {
+    static File unpack(String res) throws IOException {
+        File f = File.createTempFile("tarlist", ".tar");
+        f.deleteOnExit();
+        try (InputStream in = new GZIPInputStream(ArchivesTest.class.getResourceAsStream("/docs/" + res))) { Files.write(f.toPath(), in.readAllBytes()); }
+        return f;
+    }
+    static String names(List<Object[]> l) { StringBuilder b = new StringBuilder(); for (Object[] e : l) b.append(e[0]).append(" (").append(e[1]).append(")\n"); return b.toString(); }
+
+    @Test public void tarListings() throws IOException {
+        String longName = "folder/" + "very-long-folder-name-".repeat(6) + "/file.txt";
+        for (String fmt : new String[]{"gnu", "pax", "ustar"}) {
+            try (RandomAccessFile r = new RandomAccessFile(unpack(fmt + ".tar.gz"), "r")) {
+                List<Object[]> l = Archives.tar(r); // the folder and the link are left out
+                String want = "folder/page 10.txt (4)\nfolder/page 2.txt (4)\n" + (fmt.equals("ustar") ? "prefix-part/".repeat(9) + "name.txt" : longName) + " (1000)\n"
+                        + (fmt.equals("pax") ? "Grüße/日本.txt (10)\n" : "");
+                assertEquals(fmt, want, names(l));
+                Object[] two = l.get(1);
+                try (InputStream in = Archives.part(r, (Long) two[2], (Long) two[1])) { assertEquals("two\n", new String(in.readAllBytes(), StandardCharsets.US_ASCII)); }
+                try (InputStream in = Archives.part(r, (Long) l.get(2)[2], (Long) l.get(2)[1])) { assertEquals("x".repeat(1000), new String(in.readAllBytes(), StandardCharsets.US_ASCII)); }
+            }
+        }
+    }
+
+    @Test(timeout = 30000) public void damagedTarsStopCleanly() throws IOException {
+        byte[] good = Files.readAllBytes(unpack("pax.tar.gz").toPath());
+        Random rnd = new Random(5);
+        File f = File.createTempFile("damaged", ".tar");
+        f.deleteOnExit();
+        for (int k = 0; k < 300; k++) {
+            byte[] b = good.clone();
+            for (int j = rnd.nextInt(16) + 1; j > 0; j--) b[rnd.nextInt(2048)] = (byte) rnd.nextInt(256);
+            if (k % 3 == 0) b = Arrays.copyOf(b, rnd.nextInt(b.length));
+            Files.write(f.toPath(), b);
+            try (RandomAccessFile r = new RandomAccessFile(f, "r")) { for (Object[] e : Archives.tar(r)) assertTrue((Long) e[1] >= 0 && (Long) e[2] + (Long) e[1] <= b.length); }
+            catch (IOException expected) { }
+        }
+    }
+
+    @Test public void naturalOrder() {
+        List<String> l = new ArrayList<>(List.of("page 10.jpg", "page 2.jpg", "page 1.jpg", "cover.jpg", "page 02a.jpg", "Page 3.jpg", "img 100000000000000000000", "img 99999999999999999999"));
+        l.sort(Archives::natural);
+        assertEquals(List.of("cover.jpg", "img 99999999999999999999", "img 100000000000000000000", "page 1.jpg", "page 2.jpg", "page 02a.jpg", "Page 3.jpg", "page 10.jpg"), l);
+    }
+
+    @Test public void safeNamesStayInside() {
+        assertEquals(List.of("etc", "passwd"), Archives.safePath("../../etc/passwd"));
+        assertEquals("passwd", Archives.safeName("../../etc/passwd"));
+        assertEquals(List.of("a", "b", "c.txt"), Archives.safePath("a/./b/../c.txt"));
+        assertEquals(List.of("C_", "dir", "x.txt"), Archives.safePath("C:\\dir\\x.txt"));
+        assertEquals("a_b_c.txt", Archives.safeName("a\u0001b|c.txt"));
+        assertEquals("file", Archives.safeName("/../"));
+        String n = Archives.safeName("n".repeat(300) + ".jpeg");
+        assertEquals(120, n.length());
+        assertTrue(n.endsWith("n.jpeg"));
+        assertTrue(Archives.picture("Pages/001.JPG") && Archives.picture("x.webp") && !Archives.picture("notes.txt"));
+        assertTrue(Archives.clutter("__MACOSX/a/._b.jpg") && Archives.clutter("comic/._001.jpg") && Archives.clutter("x/Thumbs.db") && !Archives.clutter("comic/001.jpg"));
+    }
+
+    @Test public void eachTypeOpensInItsViewer() {
+        for (String n : new String[]{"a.jpg", "b.HEIC", "c.dng", "d.cr2", "e.cbz", "f.wbmp"}) assertSame(n, ImageActivity.class, MainActivity.viewerClass(n));
+        for (String n : new String[]{"a.mp3", "b.m4a", "c.opus", "d.flac", "e.mp4", "f.MKV", "g.webm", "h.3gp", "i.mid"}) assertSame(n, MediaActivity.class, MainActivity.viewerClass(n));
+        for (String n : new String[]{"a.zip", "b.tar", "c.tgz", "d.tar.gz", "e.gz"}) assertSame(n, ArchiveActivity.class, MainActivity.viewerClass(n));
+        for (String n : new String[]{"a.pdf", "b.docx", "c.xls", "d.ppt", "e.eml", "f.msg", "g.mhtml", "h.fb2", "i.fb2.zip", "j.mobi", "k.azw3", "README", "notes.txt", "x.unknown", ""})
+            assertSame(n, ViewerActivity.class, MainActivity.viewerClass(n));
+        assertSame(MediaActivity.class, MainActivity.viewerFor("media"));
+        assertSame(ArchiveActivity.class, MainActivity.viewerFor("gzip"));
+        assertSame(null, MainActivity.viewerFor("binary"));
+        assertTrue(MainActivity.listed("README") && MainActivity.listed("Makefile") && MainActivity.listed("song.flac") && MainActivity.listed("book.azw3") && MainActivity.listed("mail.msg"));
+        assertFalse(MainActivity.listed(".hidden") || MainActivity.listed("setup.exe") || MainActivity.listed("app.apk"));
+        assertEquals("E-BOOK", MainActivity.kind("war.fb2.zip"));
+        assertEquals("E-MAIL", MainActivity.kind("x.msg"));
+        assertEquals("VIDEO", MainActivity.kind("clip.mov"));
+        assertEquals("AUDIO", MainActivity.kind("voice.opus"));
+        assertEquals("ARCHIVE", MainActivity.kind("photos.zip"));
+        assertEquals("SPREADSHEET", MainActivity.kind("old.xls"));
+        assertEquals("SLIDES", MainActivity.kind("old.pps"));
+        assertEquals("WEB PAGE", MainActivity.kind("page.mhtml"));
+        assertEquals("FILE", MainActivity.kind("LICENSE"));
+    }
+}

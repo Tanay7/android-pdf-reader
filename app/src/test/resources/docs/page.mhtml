@@ -1,0 +1,27 @@
+From: <Saved by Blink>
+Snapshot-Content-Location: https://example.com/article
+Subject: An article
+MIME-Version: 1.0
+Content-Type: multipart/related;
+ boundary="===============3704354778260509026=="
+
+--===============3704354778260509026==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+Content-Disposition: inline
+
+<!DOCTYPE html><html><head><meta charset=3D"utf-8"><title>An article</title><=
+/head><body><h1>Article title</h1><p>Some <i>text</i> =E2=80=94 here.</p><img=
+ src=3D"pic.png"></body></html>
+
+--===============3704354778260509026==
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+Content-Disposition: inline
+Content-Location: https://example.com/pic.png
+
+iVBORw0KGgpmYWtl
+
+--===============3704354778260509026==--

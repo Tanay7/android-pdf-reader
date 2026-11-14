@@ -1,8 +1,8 @@
 # Lean Reader: features & how to use
 
-Lean Reader is a reader, viewer and annotator for PDFs, pictures, office documents, e-books and text files on **Android 16 and 17**. It runs completely offline: the app has no internet permission, so nothing you open ever leaves your device.
+Lean Reader is a reader, viewer and annotator for PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives and text files on **Android 16 and 17**. It runs completely offline: the app has no internet permission, so nothing you open ever leaves your device.
 
-**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Pictures](#pictures) · [Office documents & e-books](#office-documents--e-books) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
+**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Pictures](#pictures) · [Office documents & e-books](#office-documents--e-books) · [E-mail & web pages](#e-mail--web-pages) · [Audio & video](#audio--video) · [Archives & comic books](#archives--comic-books) · [Any other file](#any-other-file) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -25,7 +25,7 @@ The app opens straight into a **built-in file browser**.
   - **📁 folders you added** with **+ Add folder** (Android's own folder picker): browse, open, rename and delete inside them without *All files access*. Long-press such a chip to remove it from the bar; the folder itself is not touched.
   - **Open with system picker…**: the Android picker, which also reaches Google Drive and other providers.
 - **Browsing:** tap a folder to enter it. **⬆ Up one level** (or the back gesture) goes up. Back from the top of a storage goes to Recent, and back from Recent leaves the app. The app reopens in the last folder you used.
-- Folders are listed first, then PDFs, pictures, office documents, e-books and text files (`pdf, jpg, png, docx, doc, xlsx, pptx, odt, epub, rtf, txt, md, csv, json, html`, source code and more). Each card shows type, size and date. Hidden files are not shown. A picture opens in the [picture viewer](#pictures), where you can swipe through the other pictures of the folder.
+- Folders are listed first, then every file the app opens: PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives, text and source code, and files without an extension. Each card shows type, size and date. Hidden files are not shown. A picture opens in the [picture viewer](#pictures), where you can swipe through the other pictures of the folder; audio and video in the [player](#audio--video); an archive as a [list of its files](#archives--comic-books).
 - **Menu (⋮):**
   - **New text file…** (Ctrl+N): creates an empty file in the folder you're browsing (or wherever you choose in the system's save screen) and opens it ready to type.
   - **Pictures to PDF…**: pick one or more photos or images; each becomes one page of a new PDF, upright and shaped like the picture (long side 842 pt, the height of A4), saved where you choose.
@@ -211,17 +211,56 @@ Opens **JPEG, PNG, GIF, WebP, HEIC/HEIF, AVIF, BMP and ICO**, from the browser, 
 ---
 
 ## Office documents & e-books
-Opens **Word** (`.docx`, `.docm`, and old `.doc` from Word 97–2003), **Excel** (`.xlsx`, `.xlsm`), **PowerPoint** (`.pptx`, `.pptm`, `.ppsx`), **OpenDocument** (`.odt`, `.ods`, `.odp`, as written by LibreOffice and others), **RTF** and **EPUB** e-books, from the browser, *Open with* or *Share* (for example an attachment in Gmail or WhatsApp).
+Opens, from the browser, *Open with* or *Share* (for example an attachment in Gmail or WhatsApp):
+- **Word:** `.docx`, `.docm`, templates, and old `.doc` from Word 97–2003.
+- **Excel:** `.xlsx`, `.xlsm`, and old `.xls` from Excel 97–2003 (and Excel 5/95).
+- **PowerPoint:** `.pptx`, `.pptm`, `.ppsx`, and old `.ppt` and `.pps` from PowerPoint 97–2003.
+- **OpenDocument** (LibreOffice and others): `.odt`, `.ods`, `.odp`, `.odg`, their templates, flat XML `.fodt` / `.fods` / `.fodp`, and old OpenOffice `.sxw` / `.sxc` / `.sxi`.
+- **RTF.**
+- **E-books:** EPUB, FictionBook (`.fb2` and zipped `.fbz` / `.fb2.zip`), and Kindle and Palm books without DRM (`.mobi`, `.azw`, `.azw3`, `.prc`, `.pdb`).
 
 They open **read-only, as text**, quickly and offline. The file itself is never changed.
 - **Word, OpenDocument text and RTF:** paragraphs and headings in order, list numbers and bullets (`1.`, `1.a)`, `•`), tables as one line per row with the cells separated by tabs, and footnotes where they are cited, as `[1: the note]`.
-- **Spreadsheets:** each visible sheet under its name (`— Sheet1 —`), one line per row with the cells separated by tabs. Dates show as dates (`2024-03-15`) and formula cells show their last result.
+- **Spreadsheets:** each visible sheet under its name (`— Sheet1 —`), one line per row with the cells separated by tabs. Dates show as dates (`2024-03-15`) and formula cells show their last result. Hidden sheets stay hidden.
 - **Slides:** each slide under `— Slide 1 —`, with its text boxes and tables in order. Speaker notes are left out.
 - **E-books:** chapters in reading order, keeping headings, bold, italic and lists. Pictures are not shown.
 - Comments, tracked deletions, headers and footers are left out.
-- The type is read from the file's contents, so an attachment with the wrong extension (an old `.doc` renamed `.docx`, say) still opens.
+- The type is read from the file's contents, so an attachment with the wrong extension (an old `.doc` renamed `.docx`, say) still opens. "Excel" files that are really web pages or tab-separated text (some web sites export those) open too.
 
 **What works:** Find, Search results, Bookmarks, Read aloud, Word count, highlights and notes, text size and font, themes, auto-scroll, focus mode and Print, as for [text files](#text-files). **Save as…** saves an exact copy of the original file (not the text) in any folder you pick. Very long documents use the fast read-only view of large text files.
+
+---
+
+## E-mail & web pages
+- **E-mail:** saved messages (`.eml`) and Outlook messages (`.msg`) open with their From, To, Cc, Date and Subject, then the message itself (its plain-text version when it has one, otherwise the formatted one).
+  - **⋮ ▸ Attachments (N)…** lists the attached files with their sizes. Tap one, then **Open** to view it with the right viewer (a forwarded message opens as an e-mail too), or **Save as…** to keep it in any folder.
+  - Pictures shown inside a message are not listed as attachments.
+- **Saved web pages:** `.mht` / `.mhtml` (Chrome's *Download page*, Edge, Word) open formatted, with the page's title and the address it was saved from.
+- **Web pages:** `.html` and `.htm` open formatted (headings, lists, tables, links' text). To see or edit the HTML itself, turn off **View ▸ Web page formatted**; it stays off until you turn it on again.
+
+---
+
+## Audio & video
+Plays **MP3, AAC / M4A, Ogg, Opus, FLAC, WAV, AMR and MIDI** audio, and **MP4, WebM, MKV, 3GP and MOV** video, with Android's own player, offline. Exactly which files play depends on the phone.
+- Android's own controls show over the picture: play / pause, rewind, fast-forward and a position bar to drag. Tap the screen to show or hide them; for audio they stay up.
+- Audio shows the track's title, artist and album when the file has them.
+- The screen stays on in the player. Playback pauses when you leave; when you come back it is at the same place, ready to continue. On a keyboard, Space pauses and resumes.
+
+---
+
+## Archives & comic books
+- **Archives:** `.zip`, `.tar`, `.tar.gz` / `.tgz` and `.gz` open as a list of the files inside, with their sizes, in natural order (`page 2` before `page 10`).
+  - **Tap** a file to open it with the right viewer (a PDF in the PDF viewer, a picture in the picture viewer, and so on).
+  - **Long-press** a file to **save** it anywhere.
+  - **⋮ ▸ Extract all to a folder…** puts every file, in its folders, into a new folder named after the archive, inside a folder you pick.
+  - A `.gz` file that holds a single file opens that file straight away.
+  - Names that would point outside the folder (`../`) are cleaned, so extracting can't overwrite anything elsewhere.
+- **Comic books** (`.cbz`): open in the [picture viewer](#pictures) as a book, one page at a time, in page order. Swipe, use the **‹ ›** buttons or the arrow keys to turn pages; pinch to zoom. **Save as…** and **Share…** use the whole book.
+
+---
+
+## Any other file
+Files without an extension (`README`, `LICENSE`, `Makefile`...) are shown in the browser too, and the system picker (**Open with system picker…**) offers every file. The app reads the first bytes of a file whose name doesn't tell its type: PDFs, pictures, audio and video, archives, old Office files, RTF and Kindle books open in the right viewer, and anything that looks like text opens as text. For anything else it asks before showing it as text.
 
 ---
 
@@ -280,7 +319,9 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **OCR** recognises English only.
 - **Text files over 250 KB** open read-only; over 4 MB only the first 4 MB is shown.
 - **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either. Spreadsheet numbers show as stored (`0.125`, not `12.5%`).
-- **Not supported:** old binary Excel `.xls` and PowerPoint `.ppt` files, Word 95 and older, password-protected office files and DRM-protected (store-locked) e-books. The app says so when you open one.
+- **Not supported:** `.7z` and `.rar` archives and `.cbr` comics, TIFF pictures, Word 95 and older, password-protected office files and archives, DRM-protected (store-locked) e-books, and Kindle books that use the old "HUFF/CDIC" compression (converting them to EPUB with calibre helps). The app says so when you open one. SVG pictures open as their XML text.
+- **E-mail:** pictures inside a message aren't shown, and messages attached inside Outlook `.msg` files (as opposed to `.eml`) aren't listed.
+- **Audio and video** play with whatever the phone's Android supports; there is no playlist, and playback stops when you leave the player.
 
 ---
 
@@ -291,6 +332,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 | "App not installed" when updating | The installed version uses a different signing key (v1.0 / v2.0). Uninstall once, then install. |
 | Read aloud does nothing | Install or enable a text-to-speech engine and download an offline voice: Settings › System › Languages › Text-to-speech output |
 | OCR returns nothing | The page may be blank or very low resolution. Only English is bundled. |
+| A video or song says "This phone can't play this file" | Its format or codec isn't one your phone's Android can play (for example AVI or WMA files). |
 | A document says "password-protected" or "DRM-protected" | The file is locked. Open it in the program or store app it came from, or ask the sender for an unlocked copy. |
 | Copy page text is empty | It's a scanned page with no text layer. Use *Recognize text (OCR)*. |
 | Edited PDF text has missing letters | The PDF's font lacks them. Undo, then use *Cover & replace*. |

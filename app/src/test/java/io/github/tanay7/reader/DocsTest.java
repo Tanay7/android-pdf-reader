@@ -77,15 +77,16 @@ public class DocsTest {
     }
 
     @Test public void fileTypeComesFromTheBytes() throws IOException {
-        assertEquals("doc", kind("a.docx", res("sample.doc")));   // an old Word file named .docx
+        assertEquals("ole", kind("a.docx", res("sample.doc")));   // an old Word file named .docx: old Office files are told apart by their streams
         assertEquals("docx", kind("a.doc", res("sample.docx")));  // and the other way round
         assertEquals("rtf", kind("a.doc", "{\\rtf1 hi}".getBytes(StandardCharsets.US_ASCII)));
-        assertEquals("doc", kind("a.doc", "plain".getBytes(StandardCharsets.US_ASCII)));
+        assertEquals("txt", kind("a.doc", "plain".getBytes(StandardCharsets.US_ASCII))); // plain text saved under a Word name
         assertEquals("pptx", kind("a.ppsx", res("slides.pptx")));
         assertEquals("xlsx", kind("a.xlsm", res("sheet.xlsx")));
         assertEquals("odt", kind("a.odt", res("sample.odt")));
         assertEquals("Sample", open("misnamed.docx", res("sample.doc")).split("\n")[0]);
-        try { open("x.doc", "plain".getBytes(StandardCharsets.US_ASCII)); fail(); } catch (IOException e) { assertTrue(e.getMessage().contains("not a valid")); }
+        assertEquals("plain", open("x.doc", "plain".getBytes(StandardCharsets.US_ASCII)));
+        try { open("x.docx", "plain".getBytes(StandardCharsets.US_ASCII)); fail(); } catch (IOException e) { assertTrue(e.getMessage().contains("not a valid")); }
     }
 
     @Test public void wordParagraphsTabsBreaksAndEntities() {
