@@ -98,6 +98,11 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.slideshow" />
             </intent-filter>
         </activity>
+        <!-- spreadsheets as a grid; opened by the file browser, Recent, and the document viewer (which other apps open) -->
+        <activity
+            android:name=".SheetActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:exported="false" />
         <activity
             android:name=".ImageActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"

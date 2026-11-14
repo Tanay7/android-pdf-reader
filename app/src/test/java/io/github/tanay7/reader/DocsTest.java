@@ -179,7 +179,7 @@ public class DocsTest {
                         + "<c r=\"D6\" s=\"4\"><v>1.5</v></c><c r=\"E6\"><v>0.30000000000000004</v></c><c r=\"F6\"><v>1.5E+20</v></c><c r=\"G6\"/></row><row r=\"7\" spans=\"1:2\"/></sheetData></worksheet>",
                 "xl/worksheets/b.xml", "<x:worksheet><x:sheetData><x:row><x:c><x:v>1</x:v></x:c><x:c><x:v>2</x:v></x:c></x:row></x:sheetData></x:worksheet>",
                 "xl/worksheets/c.xml", "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>secret</v></c></row></sheetData></worksheet>");
-        assertEquals("— Data & more —\nplain\t\trich text\n\tline break\tinline\tTRUE\t#DIV/0!\tcalc\n\n\n2027-03-16\t1.5\t18:00\t1904-01-02 12:00\t0.3\t1.5E+20\n\n— Second —\n1\t2",
+        assertEquals("— Data & more —\nplain\t\trich text\n\tline break\tinline\tTRUE\t#DIV/0!\tcalc\n\n\n2027-03-16\t1.50days\t18:00\t1904-01-02 12:00\t0.3\t1.5E+20\n\n— Second —\n1\t2", // [Red]0.00"days": as Excel shows it
                 open("book.xlsx", x));
     }
 

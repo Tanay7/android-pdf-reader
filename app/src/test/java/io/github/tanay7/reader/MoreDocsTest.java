@@ -55,7 +55,7 @@ public class MoreDocsTest {
 
     @Test public void oldExcelWorkbook() throws IOException {
         String t = read("book.xls.gz").text;
-        assertTrue(t, t.startsWith("— Prices —\nItem\tPrice\tBought\tPaid\nTea\t3.5\t2024-03-15\tTRUE\t\t0.3\t1.5E+20\nCoffee ☕ café\t12\t2023-12-31 18:30\tFALSE\n\n\n"
+        assertTrue(t, t.startsWith("— Prices —\nItem\tPrice\tBought\tPaid\nTea\t3.50\t2024-03-15\tTRUE\t\t0.3\t1.5E+20\nCoffee ☕ café\t12\t2023-12-31 18:30\tFALSE\n\n\n"
                 + "Total\t15.5\t#DIV/0!\txy\n\n— Long text —\n")); // dates, TRUE/FALSE, formula results (number, error, text)
         String longText = t.substring(t.indexOf("— Long text —"), t.indexOf("— Empty —"));
         assertEquals(3000, count(longText, "word "));    // 15,000 characters: the string runs on through CONTINUE records
@@ -340,7 +340,7 @@ public class MoreDocsTest {
         assertEquals(tail, str.substring(Math.max(0, str.length() - tail.length())));
         assertEquals(2, str.split("— ", -1).length); // the hidden sheet is left out
         for (String[] v : new String[][]{{"3.0", "3"}, {"2.50", "2.5"}, {".5", "0.5"}, {"5.", "5"}, {"007", "7"}, {"0.25", "0.25"}, {"-12", "-12"}, {"0", "0"}})
-            assertEquals(v[0], v[1], Docs.value("", "<v>" + v[0] + "</v>", List.of(), new int[0], false)); // as Excel's General format shows them
+            assertEquals(v[0], v[1], Docs.value("", "<v>" + v[0] + "</v>", List.of(), Docs.Styles.NONE, false)); // as Excel's General format shows them
         StringBuilder piece = new StringBuilder("<row r=\"1\"><c><v>1</v></c></row><x:row r=\"2\"></x:row><row r=\"3\">");
         assertEquals(piece.indexOf("<row r=\"3\">"), Docs.rowsEnd(piece));
         assertEquals(0, Docs.rowsEnd(new StringBuilder("<row r=\"9\"><c><v>1</v>")));

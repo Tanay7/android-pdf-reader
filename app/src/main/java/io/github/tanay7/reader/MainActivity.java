@@ -70,12 +70,13 @@ public class MainActivity extends Activity {
     /** Whether the browser shows a file: a type the app opens, or no extension at all (README, LICENSE...). Hidden files never. */
     static boolean listed(String n) { return !n.startsWith(".") && (DOCS.matcher(n).matches() || n.indexOf('.') < 0); }
     static boolean known(String n) { return n != null && DOCS.matcher(n).matches(); }
-    /** The viewer for a file name: pictures and comic books, audio and video, archives, or the document viewer (PDFs, office files, e-books, text and anything else). */
+    /** The viewer for a file name: pictures and comic books, audio and video, archives, spreadsheets, or the document viewer (PDFs, office files, e-books, text and anything else). */
     static Class<?> viewerClass(String name) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (PICS.matcher(n).matches() || n.endsWith(".cbz")) return ImageActivity.class;
         if (MEDIA.matcher(n).matches()) return MediaActivity.class;
         if (n.matches(".+\\.(zip|tar|tgz|gz)$") && !n.endsWith(".fb2.zip")) return ArchiveActivity.class;
+        if (SheetActivity.TYPES.contains(n.substring(n.lastIndexOf('.') + 1)) && n.lastIndexOf('.') > 0) return SheetActivity.class;
         return ViewerActivity.class;
     }
     /** The viewer for what a file's first bytes say it is (see Docs.sniff); null: the document viewer. */
@@ -408,16 +409,16 @@ public class MainActivity extends Activity {
     }
     /** Drops a deleted file from the recent files, with its notes, so a new file of the same name starts clean. */
     void forget(String key) {
-        for (String k : new String[]{key, key + "#converted"}) if (!side(k).delete() && side(k).exists()) Ui.toast(this, "Its notes could not be removed");
+        for (String k : new String[]{key, key + "#converted", key + "#grid"}) if (!side(k).delete() && side(k).exists()) Ui.toast(this, "Its notes could not be removed");
         JSONArray rec = Ui.recents(this), keep = new JSONArray();
         for (int k = 0; k < rec.length(); k++) if (rec.optJSONArray(k) != null && !key.equals(rec.optJSONArray(k).optString(0))) keep.put(rec.optJSONArray(k));
         Ui.saveRecents(this, keep);
     }
-    /** Notes, bookmarks and position of a document (ViewerActivity's sidecar file, named by the document's address; "#converted" added for a converted view). */
+    /** Notes, bookmarks and position of a document (ViewerActivity's sidecar file, named by the document's address; "#converted" added for a converted view, "#grid" for SheetActivity's place). */
     File side(String key) { return new File(getFilesDir(), Integer.toHexString(key.hashCode()) + ".json"); }
     /** A renamed file keeps its place in the recent files and its notes. */
     void moved(String from, String to, String name) {
-        for (String x : new String[]{"", "#converted"}) {
+        for (String x : new String[]{"", "#converted", "#grid"}) {
             File a = side(from + x), b = side(to + x);
             if (a.exists() && !b.exists() && !a.renameTo(b)) Ui.toast(this, "Its notes could not be moved to the new name");
         }

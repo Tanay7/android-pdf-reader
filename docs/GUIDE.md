@@ -2,7 +2,7 @@
 
 Lean Reader is a reader, viewer and annotator for PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives and text files on **Android 16 and 17**. It runs completely offline: the app has no internet permission, so nothing you open ever leaves your device.
 
-**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Pictures](#pictures) · [Office documents & e-books](#office-documents--e-books) · [E-mail & web pages](#e-mail--web-pages) · [Audio & video](#audio--video) · [Archives & comic books](#archives--comic-books) · [Any other file](#any-other-file) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
+**Contents:** [Install & update](#install--update) · [Home & file browser](#home--file-browser) · [Reading PDFs](#reading-pdfs) · [Annotating PDFs](#annotating-pdfs) · [Editing PDF text](#editing-pdf-text) · [Page tools](#page-tools-rotate-delete-reorder-merge-extract) · [Forms](#filling-in-pdf-forms) · [Saving, exporting & printing](#saving-exporting--printing) · [Text files](#text-files) · [Pictures](#pictures) · [Office documents & e-books](#office-documents--e-books) · [Spreadsheets](#spreadsheets) · [E-mail & web pages](#e-mail--web-pages) · [Audio & video](#audio--video) · [Archives & comic books](#archives--comic-books) · [Any other file](#any-other-file) · [Read aloud & OCR](#read-aloud--ocr) · [Themes & display](#themes--display) · [Keyboard & mouse](#keyboard--mouse) · [Privacy & storage](#privacy--where-your-data-lives) · [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -25,7 +25,7 @@ The app opens straight into a **built-in file browser**.
   - **📁 folders you added** with **+ Add folder** (Android's own folder picker): browse, open, rename and delete inside them without *All files access*. Long-press such a chip to remove it from the bar; the folder itself is not touched.
   - **Open with system picker…**: the Android picker, which also reaches Google Drive and other providers.
 - **Browsing:** tap a folder to enter it. **⬆ Up one level** (or the back gesture) goes up. Back from the top of a storage goes to Recent, and back from Recent leaves the app. The app reopens in the last folder you used.
-- Folders are listed first, then every file the app opens: PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives, text and source code, and files without an extension. Each card shows a **thumbnail**, then the type, size and date. The thumbnail is a PDF's first page, the picture itself, a frame of a video (with a ▶ mark), an album's cover art, a book's cover (EPUB, FictionBook, Kindle), the preview Word, Excel, PowerPoint and LibreOffice keep inside their files, or a small page of the text of text files and other documents. Files without one (archives, damaged or locked files) and folders get a coloured tile with their type. Thumbnails are made in the background while a tile stands in, and kept in the app's cache, so they show at once next time. Hidden files are not shown. A picture opens in the [picture viewer](#pictures), where you can swipe through the other pictures of the folder; audio and video in the [player](#audio--video); an archive as a [list of its files](#archives--comic-books).
+- Folders are listed first, then every file the app opens: PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives, text and source code, and files without an extension. Each card shows a **thumbnail**, then the type, size and date. The thumbnail is a PDF's first page, the picture itself, a frame of a video (with a ▶ mark), an album's cover art, a book's cover (EPUB, FictionBook, Kindle), the preview Word, Excel, PowerPoint and LibreOffice keep inside their files, or a small page of the text of text files and other documents. Files without one (archives, damaged or locked files) and folders get a coloured tile with their type. Thumbnails are made in the background while a tile stands in, and kept in the app's cache, so they show at once next time. Hidden files are not shown. A picture opens in the [picture viewer](#pictures), where you can swipe through the other pictures of the folder; audio and video in the [player](#audio--video); an archive as a [list of its files](#archives--comic-books); a spreadsheet or CSV file in the [grid](#spreadsheets).
 - **Menu (⋮):**
   - **New text file…** (Ctrl+N): creates an empty file in the folder you're browsing (or wherever you choose in the system's save screen) and opens it ready to type.
   - **Pictures to PDF…**: pick one or more photos or images; each becomes one page of a new PDF, upright and shaped like the picture (long side 842 pt, the height of A4), saved where you choose.
@@ -167,7 +167,7 @@ Form entries stay with the open document and survive screen rotation and theme c
 ---
 
 ## Text files
-Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code and more.
+Opens `txt, md, log, json, xml, yaml, ini, html`, subtitles, source code and more. CSV and TSV files open in the [spreadsheet grid](#spreadsheets); its ⋮ **View as text** shows them here, where they can be edited.
 
 **Large files:** files over 250 KB (such as long logs) open in a fast **read-only view**. Find, search results, bookmarks, read aloud, print, font and size, and encoding all work there. Highlights, notes and editing are available for files under 250 KB.
 
@@ -225,15 +225,36 @@ Opens, from the browser, *Open with* or *Share* (for example an attachment in Gm
 - **RTF.**
 - **E-books:** EPUB, FictionBook (`.fb2` and zipped `.fbz` / `.fb2.zip`), and Kindle and Palm books without DRM (`.mobi`, `.azw`, `.azw3`, `.prc`, `.pdb`).
 
-They open **read-only, as text**, quickly and offline. The file itself is never changed.
+They open **read-only, as text**, quickly and offline. The file itself is never changed. Spreadsheets (Excel, OpenDocument `.ods` and their kin) open in the [spreadsheet grid](#spreadsheets) instead; its ⋮ **View as text** shows them here.
 - **Word, OpenDocument text and RTF:** paragraphs and headings in order, list numbers and bullets (`1.`, `1.a)`, `•`), tables as one line per row with the cells separated by tabs, and footnotes where they are cited, as `[1: the note]`.
-- **Spreadsheets:** each visible sheet under its name (`— Sheet1 —`), one line per row with the cells separated by tabs. Dates show as dates (`2024-03-15`) and formula cells show their last result. Hidden sheets stay hidden.
+- **Spreadsheets** (**View as text**): each visible sheet under its name (`— Sheet1 —`), one line per row with the cells separated by tabs. Numbers, dates and formula results show as in the [grid](#spreadsheets). Hidden sheets stay hidden.
 - **Slides:** each slide under `— Slide 1 —`, with its text boxes and tables in order. Speaker notes are left out.
 - **E-books:** chapters in reading order, keeping headings, bold, italic and lists. Pictures are not shown.
 - Comments, tracked deletions, headers and footers are left out.
 - The type is read from the file's contents, so an attachment with the wrong extension (an old `.doc` renamed `.docx`, say) still opens. "Excel" files that are really web pages or tab-separated text (some web sites export those) open too.
 
 **What works:** Find, Search results, Bookmarks, Read aloud, Word count, highlights and notes, text size and font, themes, auto-scroll, focus mode and Print, as for [text files](#text-files). **Save as…** saves an exact copy of the original file (not the text) in any folder you pick. Very long documents use the fast read-only view of large text files.
+
+---
+
+## Spreadsheets
+Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and old `.xls` / `.xlt`), OpenDocument (`.ods`, `.ots`, flat `.fods`, old `.sxc`), CSV and TSV files open in a **grid**, read-only. The file itself is never changed.
+- Column letters along the top and row numbers down the side stay in place while you scroll. Each visible sheet has a **tab** at the bottom; hidden sheets stay hidden.
+- **Tap a cell** to choose it: the bar above the grid shows its address and value. Tap the cell again, or tap the bar, to see all of its value, select part of it, or **Copy** it. **Long-press** a cell to copy its value at once.
+- Excel values show as the spreadsheet formats them: thousands separators, decimals, percentages, currencies, scientific notation, and the formats for negative numbers and zero (`1,234.50 €`, `12.5%`, `(5)`). Dates and times show as `2024-03-15`, `18:30` or `2024-03-15 18:30`, and formula cells their last saved result. OpenDocument files show each cell as LibreOffice saved it for display; CSV and TSV files show the text as it is in the file.
+- Numbers, dates and times sit on the right of their cells, text on the left. Each column is as wide as the longest value in the first 200 rows, up to a limit; longer text ends in `…`, and a number too wide for its column shows `###` (tap it to see it). A cell with several lines shows its first line and ` …`.
+- **Pinch** to zoom (or **A−** / **A+** in the bar), drag to scroll, fling, or drag the **bar on the right edge** to move through a long sheet.
+- **⋮ menu:**
+  - **Find** (🔍), **Next match** / **Previous match** (they go round the sheet), and **Search results…** (the first 500 matching cells; tap one to go there). Case doesn't matter, and matching cells are tinted. A long search shows how far it has got under the title; **Stop search** stops it.
+  - **Go to cell…:** `B12`, a row number (`12`) or a column (`C`).
+  - **Sheets…:** the list of sheets, handy when a workbook has many.
+  - **Keep first row on screen:** the first row (usually the column names) stays at the top while the rest scrolls. It starts on for CSV and TSV files.
+  - **View as text:** the [text view](#office-documents--e-books) the app used for spreadsheets before; for a CSV file, the [text editor](#text-files).
+  - **Save as…** (an exact copy of the file), **Theme…**, **About**.
+- With a keyboard: the arrow keys move the chosen cell, Page Up / Page Down a screen, Home / End to the start or end of the row (with Ctrl, of the sheet), Enter down and Tab right; Ctrl+F, Ctrl+G and Shift+Ctrl+G find, Ctrl+= / Ctrl+− zoom, Ctrl+Shift+S saves a copy.
+- **Any size:** a workbook's sheets are written into the app's cache in pieces as the file is read ("Reading…"); a CSV or TSV file is read where it is. Rows are then read from there as they come into view, so even a sheet of millions of rows opens at once. Its rows are counted in the background ("Counting rows…" under the title, then the number of rows and columns), and you can scroll, search and go to the rows already counted meanwhile. The grid comes back to the sheet and cell you left.
+- **CSV and TSV:** the separator (comma, semicolon, tab or `|`) is found from the first lines; a .tsv file always uses tabs. Quoted cells may hold separators, quotes (`""`) and line breaks. UTF-8 (with or without a byte-order mark) and Windows-1252 text are read as they are; UTF-16 text with a byte-order mark is first copied into the cache as UTF-8.
+- "Excel" files that are really web pages (some web sites export those), and documents of another kind under a spreadsheet's name, open in the text view instead; "Excel" files that are really tab-separated text open in the grid. A password-protected workbook can't be opened; the app says so.
 
 ---
 
@@ -302,6 +323,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 | Space / Shift+Space · PgDn / PgUp | Next / previous screen or page |
 | ↑ ↓ · ← → | Scroll · turn pages (page-by-page mode) |
 | Mouse wheel | Scroll |
+| ↑ ↓ ← → · PgUp / PgDn · Home / End · Enter · Tab | Spreadsheet grid: move the chosen cell · a screen up / down · start / end of the row (with Ctrl, of the sheet) · down · right |
 
 ---
 
@@ -312,6 +334,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - Annotations belong to a file's location. Renaming a file in the app's browser keeps them, and deleting it there removes them. If you move or rename a file in another app, or open it through a different route (picker vs browser), it starts without them. Embed them with *Save copy with annotations* to keep them with the file.
 - **Signature, pictures:** your saved signature (strokes only) and inserted pictures are kept privately inside the app, like annotations.
 - **Thumbnails** of your files are kept in the app's private cache folder (40 MB at most; Android may clear it when space runs low), and made again when a file changes.
+- **Spreadsheets** are written into the app's private cache while they are open (their sheets as plain cell files), and that copy is deleted when you close the spreadsheet. The sheet, cell and zoom you left are kept with the document's other data.
 - Uninstalling removes all of the app's private data.
 
 ---
@@ -326,8 +349,9 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **Text boxes with non-Latin characters** (for example Hindi or Chinese) are saved as "?" by *Save copy with annotations*; the app tells you when that happens. *Export flattened PDF* keeps them.
 - **OCR** recognises English only.
 - **Text files over 250 KB** open read-only, and those over 4 MB can't be printed. A file passed on by an app that only streams it is copied into the cache first, so it needs that much free space.
-- **Office documents, e-books and e-mail** are converted in memory, up to 64 MB of the parts the app reads. Old Word, Excel and PowerPoint files and Kindle books are read where they are, so their pictures, videos and the rest of the file don't count, whatever the file's size; for .docx, .pptx, OpenDocument and EPUB only their text parts count. **Excel workbooks (.xlsx) too large for that** are converted a sheet at a time into the app's cache ("Converting…" under the title) and then shown like a very large text file, with search and Go to line; their shared strings must fit in 64 MB. A web page, e-mail, RTF or FictionBook file too large to convert opens as plain text instead, read straight from the file.
-- **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either. Spreadsheet numbers show as stored (`0.125`, not `12.5%`).
+- **Office documents, e-books and e-mail** are converted in memory, up to 64 MB of the parts the app reads. Old Word, Excel and PowerPoint files and Kindle books are read where they are, so their pictures, videos and the rest of the file don't count, whatever the file's size; for .docx, .pptx, OpenDocument and EPUB only their text parts count. In **View as text**, **Excel workbooks (.xlsx) too large for that** are converted a sheet at a time into the app's cache ("Converting…" under the title) and then shown like a very large text file, with search and Go to line; their shared strings must fit in 64 MB. A web page, e-mail, RTF or FictionBook file too large to convert opens as plain text instead, read straight from the file.
+- **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either.
+- **The spreadsheet grid** shows values, not the look of a sheet: fonts, colours, borders, merged cells, the column widths saved in the file, pictures and charts are not shown, hidden rows and columns are shown, and formulas show the result saved in the file (nothing is recalculated). Number formats with fractions (`# ?/?`) or conditions show the number as General would. For an .xlsx file the text shared by its sheets must fit in 64 MB, and for an old .xls file its workbook part; at most 16,384 columns are shown. Rows are read 64 at a time, and if 64 rows hold more than 16 MB of text, only the first 16 MB of them is shown.
 - **Not supported:** `.7z` and `.rar` archives and `.cbr` comics, TIFF pictures, Word 95 and older, password-protected office files and archives, DRM-protected (store-locked) e-books, and Kindle books that use the old "HUFF/CDIC" compression (converting them to EPUB with calibre helps). The app says so when you open one. SVG pictures open as their XML text.
 - **E-mail:** pictures inside a message aren't shown, and messages attached inside Outlook `.msg` files (as opposed to `.eml`) aren't listed.
 - **Audio and video** play with whatever the phone's Android supports; there is no playlist, and playback stops when you leave the player.

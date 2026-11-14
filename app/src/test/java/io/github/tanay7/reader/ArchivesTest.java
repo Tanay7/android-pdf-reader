@@ -82,8 +82,9 @@ public class ArchivesTest {
         for (String n : new String[]{"a.jpg", "b.HEIC", "c.dng", "d.cr2", "e.cbz", "f.wbmp"}) assertSame(n, ImageActivity.class, MainActivity.viewerClass(n));
         for (String n : new String[]{"a.mp3", "b.m4a", "c.opus", "d.flac", "e.mp4", "f.MKV", "g.webm", "h.3gp", "i.mid"}) assertSame(n, MediaActivity.class, MainActivity.viewerClass(n));
         for (String n : new String[]{"a.zip", "b.tar", "c.tgz", "d.tar.gz", "e.gz"}) assertSame(n, ArchiveActivity.class, MainActivity.viewerClass(n));
-        for (String n : new String[]{"a.pdf", "b.docx", "c.xls", "d.ppt", "e.eml", "f.msg", "g.mhtml", "h.fb2", "i.fb2.zip", "j.mobi", "k.azw3", "README", "notes.txt", "x.unknown", ""})
+        for (String n : new String[]{"a.pdf", "b.docx", "d.ppt", "e.eml", "f.msg", "g.mhtml", "h.fb2", "i.fb2.zip", "j.mobi", "k.azw3", "README", "notes.txt", "x.unknown", ""})
             assertSame(n, ViewerActivity.class, MainActivity.viewerClass(n));
+        for (String n : new String[]{"c.xls", "c.xlsx", "c.ods", "c.csv"}) assertSame(n, SheetActivity.class, MainActivity.viewerClass(n)); // spreadsheets: the grid (since v3.7)
         assertSame(MediaActivity.class, MainActivity.viewerFor("media"));
         assertSame(ArchiveActivity.class, MainActivity.viewerFor("gzip"));
         assertSame(null, MainActivity.viewerFor("binary"));

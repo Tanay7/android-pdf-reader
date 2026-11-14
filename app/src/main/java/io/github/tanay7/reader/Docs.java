@@ -409,7 +409,7 @@ final class Docs {
 
     // ---- Excel (.xlsx)
 
-    private static final Pattern ROW = Pattern.compile("(?s)<(?:\\w+:)?row\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?row>)"),
+    static final Pattern ROW = Pattern.compile("(?s)<(?:\\w+:)?row\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?row>)"),
             CELL = Pattern.compile("(?s)<(?:\\w+:)?c\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?c>)"),
             V = Pattern.compile("(?s)<(?:\\w+:)?v(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?v>"),
             T = Pattern.compile("(?s)<(?:\\w+:)?t(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?t>"),
@@ -425,7 +425,7 @@ final class Docs {
         ArrayList<String> ss = new ArrayList<>();
         Matcher si = SI.matcher(utf8(z.get("xl/sharedStrings.xml")));
         while (si.find()) ss.add(si.group(1) == null ? "" : runs(si.group(1)));
-        int[] kinds = dateStyles(utf8(z.get("xl/styles.xml")));
+        Styles kinds = styles(utf8(z.get("xl/styles.xml")));
         boolean d1904 = Pattern.compile("date1904\\s*=\\s*[\"'](1|true)[\"']").matcher(wb).find();
         StringBuilder o = new StringBuilder();
         Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
@@ -442,7 +442,7 @@ final class Docs {
      * The rows in a piece of a sheet's XML (whole rows) as lines of tab-separated cells. row[0]: the number of the last
      * row written, carried from piece to piece (a gap of empty rows shows as at most two empty lines).
      */
-    static String rows(String x, int[] row, List<String> ss, int[] kinds, boolean d1904) {
+    static String rows(String x, int[] row, List<String> ss, Styles kinds, boolean d1904) {
         StringBuilder o = new StringBuilder();
         Matcher r = ROW.matcher(x);
         while (r.find()) {
@@ -478,7 +478,7 @@ final class Docs {
         ArrayList<String> ss = new ArrayList<>();
         Matcher si = SI.matcher(utf8(entry(z, "xl/sharedStrings.xml")));
         while (si.find()) ss.add(si.group(1) == null ? "" : runs(si.group(1)));
-        int[] kinds = dateStyles(utf8(entry(z, "xl/styles.xml")));
+        Styles kinds = styles(utf8(entry(z, "xl/styles.xml")));
         boolean d1904 = Pattern.compile("date1904\\s*=\\s*[\"'](1|true)[\"']").matcher(wb).find(), first = true;
         Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
         long seen = 0;
@@ -517,7 +517,7 @@ final class Docs {
         try (InputStream in = z.getInputStream(e)) { byte[] b = in.readNBytes(CAP + 1); if (b.length > CAP) throw new IOException("the file is too large to open here"); return b; }
     }
     /** A cell's shown value: shared or inline text, TRUE/FALSE, errors, numbers (at most 15 significant digits) and dates. */
-    static String value(String a, String body, List<String> ss, int[] kinds, boolean d1904) {
+    static String value(String a, String body, List<String> ss, Styles kinds, boolean d1904) {
         if (body == null) return "";
         String t = attr(a, "t");
         if ("inlineStr".equals(t)) return runs(body);
@@ -527,11 +527,12 @@ final class Docs {
         if ("s".equals(t)) { int i = toInt(v, -1); return i >= 0 && i < ss.size() ? ss.get(i) : ""; }
         if ("b".equals(t)) return v.trim().equals("1") ? "TRUE" : "FALSE";
         if (t != null && !t.equals("n")) return v; // str (a formula's text), e (an error such as #DIV/0!), d (an ISO date)
-        int s = toInt(attr(a, "s"), 0), k = s >= 0 && s < kinds.length ? kinds[s] : 0;
-        if (k == 0 && plain(v)) return v; // the common case, without BigDecimal
+        int s = toInt(attr(a, "s"), 0), k = kinds.kind(s);
+        String code = kinds.code(s);
+        if (k == 0 && NumFmt.general(code) && plain(v)) return v; // the common case, without BigDecimal
         try {
             BigDecimal d = new BigDecimal(v.trim());
-            String w = k > 0 ? serial(d.doubleValue(), k, d1904) : null;
+            String w = k > 0 ? serial(d.doubleValue(), k, d1904) : k == 0 ? NumFmt.format(d.doubleValue(), code) : null;
             if (w != null) return w;
             return decimal(d);
         } catch (NumberFormatException e) { return v; }
@@ -564,19 +565,27 @@ final class Docs {
         return o.append(b, last, b.length()).toString();
     }
     /** For each cell style (xf) of xl/styles.xml: 0 a number or text, 1 a date, 2 a time, 3 a date and time. */
-    static int[] dateStyles(String x) {
+    /** A workbook's cell styles, by style index: whether each shows a date or time (see fmtKind), and its number format code. */
+    static final class Styles {
+        static final Styles NONE = new Styles(new int[0], new String[0]);
+        final int[] kinds; final String[] codes;
+        Styles(int[] kinds, String[] codes) { this.kinds = kinds; this.codes = codes; }
+        int kind(int s) { return s >= 0 && s < kinds.length ? kinds[s] : 0; }
+        String code(int s) { return s >= 0 && s < codes.length ? codes[s] : null; }
+    }
+    /** The cell styles of an .xlsx styles.xml: its own number formats, or Excel's built-in ones. */
+    static Styles styles(String x) {
         HashMap<Integer, String> custom = new HashMap<>();
         Matcher f = Pattern.compile("<(?:\\w+:)?numFmt\\b([^>]*)>").matcher(x);
         while (f.find()) custom.put(toInt(attr(f.group(1), "numFmtId"), -1), attr(f.group(1), "formatCode"));
         Matcher cx = Pattern.compile("(?s)<(?:\\w+:)?cellXfs\\b[^>]*>(.*?)</(?:\\w+:)?cellXfs>").matcher(x);
-        if (!cx.find()) return new int[0];
-        ArrayList<Integer> out = new ArrayList<>();
+        if (!cx.find()) return Styles.NONE;
+        ArrayList<Integer> ids = new ArrayList<>();
         Matcher xf = Pattern.compile("<(?:\\w+:)?xf\\b([^>]*)>").matcher(cx.group(1));
-        while (xf.find()) {
-            int id = toInt(attr(xf.group(1), "numFmtId"), 0);
-            out.add(fmtKind(id, custom.get(id)));
-        }
-        return out.stream().mapToInt(Integer::intValue).toArray();
+        while (xf.find()) ids.add(toInt(attr(xf.group(1), "numFmtId"), 0));
+        int[] kinds = new int[ids.size()]; String[] codes = new String[ids.size()];
+        for (int i = 0; i < kinds.length; i++) { int id = ids.get(i); codes[i] = custom.containsKey(id) ? custom.get(id) : NumFmt.builtin(id); kinds[i] = fmtKind(id, custom.get(id)); }
+        return new Styles(kinds, codes);
     }
     /** Whether number format id (built in, or custom with code) shows a date (1), a time (2), both (3) or neither (0). */
     static int fmtKind(int id, String code) {
@@ -612,7 +621,7 @@ final class Docs {
 
     // ---- OpenDocument (.odt, .ods, .odp)
 
-    private static final Pattern TAG = Pattern.compile("<(/?)([\\w:.-]+)([^>]*?)(/?)>|([^<]+)");
+    static final Pattern TAG = Pattern.compile("<(/?)([\\w:.-]+)([^>]*?)(/?)>|([^<]+)");
 
     static String odf(Map<String, byte[]> z) throws IOException {
         byte[] c = z.get("content.xml");
@@ -1000,7 +1009,19 @@ final class Docs {
 
     static int u16(byte[] w, int i) { return (w[i] & 0xff) | (w[i + 1] & 0xff) << 8; }
     /** Old Excel workbooks (Excel 97-2003, and Excel 5/95): visible sheets as for .xlsx, dates as dates, formulas by their last result. */
+    /** An old Excel workbook's globals: its sheets {start, hidden, type, name}, shared strings, styles, text encoding, date system. */
+    static final class Xls { byte[] w; boolean biff8, d1904; Charset cs; ArrayList<Object[]> sheets; List<String> sst; Styles styles; }
     static String xls(Map<String, byte[]> st) throws IOException {
+        Xls x = xlsBook(st);
+        StringBuilder o = new StringBuilder();
+        for (Object[] sh : x.sheets) {
+            if ((Integer) sh[1] != 0 || (Integer) sh[2] != 0) continue; // hidden, or a chart or macro sheet
+            o.append(o.length() > 0 ? "\n" : "").append("— ").append(sh[3]).append(" —\n");
+            lines(xlsSheet(x.w, (Integer) sh[0], x.biff8, x.cs, x.sst, x.styles, x.d1904), o);
+        }
+        return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+    }
+    static Xls xlsBook(Map<String, byte[]> st) throws IOException {
         byte[] w = st.containsKey("Workbook") ? st.get("Workbook") : st.get("Book");
         if (w == null) throw new IOException("not an Excel workbook");
         ByteBuffer b = ByteBuffer.wrap(w).order(ByteOrder.LITTLE_ENDIAN);
@@ -1028,18 +1049,14 @@ final class Docs {
                 sst = sst(t.toByteArray(), cuts.stream().mapToInt(Integer::intValue).toArray());
             }
         }
-        int[] kinds = new int[xf.size()];
-        for (int i = 0; i < kinds.length; i++) kinds[i] = fmtKind(xf.get(i), fmt.get(xf.get(i)));
-        StringBuilder o = new StringBuilder();
-        for (Object[] sh : sheets) {
-            if ((Integer) sh[1] != 0 || (Integer) sh[2] != 0) continue; // hidden, or a chart or macro sheet
-            o.append(o.length() > 0 ? "\n" : "").append("— ").append(sh[3]).append(" —\n");
-            lines(xlsSheet(w, (Integer) sh[0], biff8, cs, sst, kinds, d1904), o);
-        }
-        return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+        int[] ks = new int[xf.size()]; String[] codes = new String[xf.size()];
+        for (int i = 0; i < ks.length; i++) { ks[i] = fmtKind(xf.get(i), fmt.get(xf.get(i))); codes[i] = fmt.containsKey(xf.get(i)) ? fmt.get(xf.get(i)) : NumFmt.builtin(xf.get(i)); }
+        Xls x = new Xls();
+        x.w = w; x.biff8 = biff8; x.d1904 = d1904; x.cs = cs; x.sheets = sheets; x.sst = sst; x.styles = new Styles(ks, codes);
+        return x;
     }
     /** A sheet's cells by row and column (from 0), from its BOF record to its EOF record (charts inside are skipped). */
-    static TreeMap<Integer, TreeMap<Integer, String>> xlsSheet(byte[] w, int pos, boolean biff8, Charset cs, List<String> sst, int[] kinds, boolean d1904) {
+    static TreeMap<Integer, TreeMap<Integer, String>> xlsSheet(byte[] w, int pos, boolean biff8, Charset cs, List<String> sst, Styles kinds, boolean d1904) {
         TreeMap<Integer, TreeMap<Integer, String>> rows = new TreeMap<>();
         ByteBuffer b = ByteBuffer.wrap(w).order(ByteOrder.LITTLE_ENDIAN);
         int depth = 0, fr = -1, fc = -1; // a formula whose text result follows in a STRING record
@@ -1088,9 +1105,9 @@ final class Docs {
         }
     }
     /** An Excel number: as a date or time when its cell style says so, else as in General format. */
-    static String xnum(double v, int x, int[] kinds, boolean d1904) {
-        int k = x >= 0 && x < kinds.length ? kinds[x] : 0;
-        String s = k > 0 ? serial(v, k, d1904) : null;
+    static String xnum(double v, int x, Styles kinds, boolean d1904) {
+        int k = kinds.kind(x);
+        String s = k > 0 ? serial(v, k, d1904) : k == 0 ? NumFmt.format(v, kinds.code(x)) : null;
         return s != null ? s : Double.isFinite(v) ? decimal(BigDecimal.valueOf(v)) : "#NUM!";
     }
     /** An RK number: 30 bits of an integer or of a double's top bits, maybe divided by 100. */

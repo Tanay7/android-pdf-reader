@@ -116,9 +116,10 @@ if [ "$DL" = /sdcard/Download ]; then
 fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
-for f in sample.docx sheet.xlsx slides.pptx sample.epub; do view $f 5; shot "$f" 0; done   # office files and e-books open as text
+for f in sample.docx slides.pptx sample.epub; do view $f 5; shot "$f" 0; done               # office files and e-books open as text
+for f in sheet.xlsx prices.csv; do view $f 5; shot "$f" 0; done                             # spreadsheets open in the grid (the viewer passes them on)
 pic picture.png image/png 5; shot picture 0; pic animated.gif image/gif 5; shot animated-gif 0
-for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done                # e-mail, old Excel, Kindle, a file without an extension
+for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done                # e-mail, old Excel (grid), Kindle, a file without an extension
 pic comic.cbz application/vnd.comicbook+zip 5; shot comic 0
 other archive.zip application/zip ArchiveActivity 5; shot archive 0
 other clip.mp4 video/mp4 MediaActivity 5; shot video 0
@@ -151,7 +152,8 @@ view notes.md 4; shot dark-text 0
 echo "screenshots: $(ls shots | wc -l)"
 # ---- smoke test: every fixture through every entry point ----
 for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf sample.docx sample.doc sample.odt sample.rtf sheet.xlsx slides.pptx sample.epub \
-    book.xls letter.eml page.mhtml war.fb2 book.mobi book.azw3 README scan; do view "$f"; done   # scan: a PDF without an extension
+    book.xls prices.csv letter.eml page.mhtml war.fb2 book.mobi book.azw3 README scan; do view "$f"; done   # scan: a PDF without an extension
+adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/sheet.xlsx" --ez astext true -n $PKG/.ViewerActivity >/dev/null; sleep 4   # "View as text"
 pic picture.png image/png; pic animated.gif image/gif; pic comic.cbz application/vnd.comicbook+zip
 other archive.zip application/zip ArchiveActivity; other clip.mp4 video/mp4 MediaActivity; other tone.wav audio/wav MediaActivity
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "Shared text check" -n $PKG/.ViewerActivity >/dev/null; sleep 3

@@ -256,6 +256,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                     if (uri.toString().startsWith(p.getUri().toString() + "/document/")) { inRecents = true; writable |= p.isWritePermission(); }
             if (in.getBooleanExtra("temp", false)) inRecents = false; // unpacked from an archive or an e-mail: not worth keeping in Recent
             if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : MainActivity.kind(name), null);
+            if (!pdf && !in.getBooleanExtra("astext", false) && SheetActivity.TYPES.contains(ext())) { // a spreadsheet: the grid (its "View as text" comes back here)
+                startActivity(new Intent(this, SheetActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("temp", in.getBooleanExtra("temp", false)));
+                finish();
+                return;
+            }
         }
         editNew = in.getBooleanExtra("edit", false); // a new, empty text file: start in editing mode
         // highlights, bookmarks and the place are text offsets: a document shown converted (a formatted web page, an e-mail
@@ -1596,11 +1601,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }).start();
     }
     /** The file's extension, or one taken from its type when the name has none. */
-    String ext() {
+    String ext() { return ext(this, uri, name); }
+    static String ext(android.content.Context c, Uri uri, String name) {
         String n = name.toLowerCase(Locale.ROOT); int d = n.lastIndexOf('.');
         if (n.endsWith(".fb2.zip")) return "fbz";
         if (d >= 0 && d < n.length() - 1) return n.substring(d + 1);
-        String t = uri == null ? null : getContentResolver().getType(uri);
+        String t = uri == null ? null : c.getContentResolver().getType(uri);
         if (t == null) return "";
         for (String[] k : MIMES) if (t.contains(k[0])) return k[1];
         return "";
@@ -1608,7 +1614,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Parts of MIME types and the file types they mean, for files shared without a name. */
     static final String[][] MIMES = {{"epub", "epub"}, {"wordprocessingml", "docx"}, {"msword", "doc"}, {"spreadsheetml", "xlsx"}, {"ms-excel", "xls"}, {"presentationml", "pptx"},
             {"ms-powerpoint", "ppt"}, {"ms-outlook", "msg"}, {"rfc822", "eml"}, {"mimearchive", "mht"}, {"multipart/related", "mht"}, {"fictionbook", "fb2"}, {"mobipocket", "mobi"},
-            {"amazon.ebook", "azw"}, {"opendocument.text", "odt"}, {"opendocument.spreadsheet", "ods"}, {"opendocument.presentation", "odp"}, {"rtf", "rtf"}, {"text/html", "html"}, {"xhtml", "xhtml"}};
+            {"amazon.ebook", "azw"}, {"opendocument.text", "odt"}, {"opendocument.spreadsheet", "ods"}, {"opendocument.presentation", "odp"}, {"rtf", "rtf"}, {"text/html", "html"}, {"xhtml", "xhtml"},
+            {"text/csv", "csv"}, {"comma-separated", "csv"}, {"tab-separated", "tsv"}};
     /** File types shown as read-only text converted from the file (Save as copies the file itself). */
     static final Set<String> CONVERT = Set.of("epub", "fb2", "fbz", "mobi", "azw", "azw3", "prc", "pdb", "doc", "dot", "docx", "docm", "dotx", "dotm", "rtf",
             "odt", "ott", "fodt", "sxw", "odg", "otg", "fodg", "xls", "xlt", "xlsx", "xlsm", "xltx", "xltm", "ods", "ots", "fods", "sxc",
