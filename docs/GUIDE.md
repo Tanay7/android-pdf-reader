@@ -175,7 +175,7 @@ Opens `txt, md, log, json, xml, csv, yaml, ini, html`, subtitles, source code an
 - **Find**, **Next / Previous match** and **Search results…** (the first 500, with line numbers) search the whole file in the background, with their progress under the title. ⋮ **Stop search** stops them.
 - **Go to line…** takes a line number, or a percentage such as `50%`.
 - Bookmarks, your place, Word count, Read aloud, text size, font and encoding work as usual, and **Save as…** saves an exact copy of the file. These files can't be printed.
-- A file passed on by an app that only streams it (some cloud apps) can't be read at any place: then its first 4 MB are shown.
+- A file passed on by an app that only streams it (some cloud apps) is first copied into the app's private cache ("Copying…" under the title), then read in place. That needs free space for the copy; without it, the first 4 MB are shown.
 
 - **A− / A+**: text size. **View ▸ Font** cycles Sans, Serif, Mono.
 - **Highlights & notes:** select text (long-press, drag the handles). The selection menu adds **Highlight**, **Note** (an underlined highlight with your note), **Unmark** (removes highlights in the selection) and **Read aloud**.
@@ -318,15 +318,15 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 
 ## Known limits
 - **Android 17:** the app is built against Android 17's SDK and the automated on-device test runs on both Android 16 and Android 17 emulators. The Android 17 one is still marked experimental because GitHub's Android 17 image is slow and flaky.
-- **Very large PDFs** are read where they are (memory-mapped), so the contents, saving and page tools work at any size the phone can store. Files over 2 GB are the exception: those can only be read.
+- **Very large PDFs** are read where they are (memory-mapped, in 1 GB windows past 2 GB), so the contents, annotations and page tools work at any size the phone can store, also over 2 GB. Saving a copy with annotations, or a new PDF from the page tools, needs free space for that copy, and the PDF written must stay under 10 GB (the limit of the PDF cross-reference table). A PDF passed on by an app that only streams it is copied into the cache first.
 - **Editing PDF text** in the PDF itself needs Android 17 or Android 16 QPR2; see [Editing PDF text](#editing-pdf-text) for its other limits. Elsewhere the app covers and replaces.
 - **Trim white margins** uses one crop for all pages, so a page with content close to its edge can be cut; turn it off for such pages.
 - **Signatures** are drawn signatures, not certificate-based digital signatures.
 - **Password-protected PDFs:** annotations cannot be added to a copy. *Export flattened PDF* and *Print* still include them.
 - **Text boxes with non-Latin characters** (for example Hindi or Chinese) are saved as "?" by *Save copy with annotations*; the app tells you when that happens. *Export flattened PDF* keeps them.
 - **OCR** recognises English only.
-- **Text files over 250 KB** open read-only, and those over 4 MB can't be printed. A file passed on by an app that only streams it shows its first 4 MB.
-- **Office documents, e-books and e-mail** are converted in memory: up to 64 MB of what the app reads from each file. For .docx, .xlsx, .pptx, OpenDocument and EPUB only their text parts count, not their pictures. A web page, e-mail, RTF or FictionBook file too large for that opens as plain text instead, read straight from the file.
+- **Text files over 250 KB** open read-only, and those over 4 MB can't be printed. A file passed on by an app that only streams it is copied into the cache first, so it needs that much free space.
+- **Office documents, e-books and e-mail** are converted in memory, up to 64 MB of the parts the app reads. Old Word, Excel and PowerPoint files and Kindle books are read where they are, so their pictures, videos and the rest of the file don't count, whatever the file's size; for .docx, .pptx, OpenDocument and EPUB only their text parts count. **Excel workbooks (.xlsx) too large for that** are converted a sheet at a time into the app's cache ("Converting…" under the title) and then shown like a very large text file, with search and Go to line; their shared strings must fit in 64 MB. A web page, e-mail, RTF or FictionBook file too large to convert opens as plain text instead, read straight from the file.
 - **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either. Spreadsheet numbers show as stored (`0.125`, not `12.5%`).
 - **Not supported:** `.7z` and `.rar` archives and `.cbr` comics, TIFF pictures, Word 95 and older, password-protected office files and archives, DRM-protected (store-locked) e-books, and Kindle books that use the old "HUFF/CDIC" compression (converting them to EPUB with calibre helps). The app says so when you open one. SVG pictures open as their XML text.
 - **E-mail:** pictures inside a message aren't shown, and messages attached inside Outlook `.msg` files (as opposed to `.eml`) aren't listed.

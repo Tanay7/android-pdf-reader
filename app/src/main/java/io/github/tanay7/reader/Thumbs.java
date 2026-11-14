@@ -159,7 +159,7 @@ final class Thumbs {
             case "epub": { Bitmap b = epub(c, s, w, h); return b != null ? b : preview(c, s, ext, w, h); }
             case "fb2": { byte[] x = all(c, s, 32 << 20); Bitmap b = x == null ? null : bytes(Docs.fb2Cover(new String(x, StandardCharsets.ISO_8859_1)), w, h); return b != null ? b : preview(c, s, ext, w, h); }
             case "fbz": { Bitmap b = inZip(c, s, w, h, null); return b != null ? b : preview(c, s, ext, w, h); }
-            case "mobi": case "azw": case "azw3": case "prc": case "pdb": { byte[] x = all(c, s, 64 << 20); Bitmap b = x == null ? null : bytes(Docs.mobiCover(x), w, h); return b != null ? b : preview(c, s, ext, w, h); }
+            case "mobi": case "azw": case "azw3": case "prc": case "pdb": { PdfLite.Buf x = map(c, s); Bitmap b = x == null ? null : bytes(Docs.mobiCover(x), w, h); return b != null ? b : preview(c, s, ext, w, h); }
             default:
         }
         if (n.matches(".+\\.(docx|docm|dotx|dotm|xlsx|xlsm|xltx|xltm|pptx|pptm|ppsx|ppsm|potx|potm)$")) { // the preview Office keeps, when it saved one
@@ -183,6 +183,11 @@ final class Thumbs {
     static byte[] all(Context c, Src s, int cap) throws IOException {
         if (s.size > cap) return null;
         try (InputStream in = open(c, s)) { byte[] b = in.readNBytes(cap + 1); return b.length > cap ? null : b; }
+    }
+    /** The file mapped where it is (any size, nothing copied); null for a stream or an unreadable file. */
+    static PdfLite.Buf map(Context c, Src s) {
+        try (ParcelFileDescriptor p = fd(c, s)) { return p.getStatSize() > 0 ? PdfLite.Buf.map(new FileInputStream(p.getFileDescriptor()).getChannel()) : null; }
+        catch (Exception e) { return null; }
     }
     static ParcelFileDescriptor fd(Context c, Src s) throws IOException {
         ParcelFileDescriptor p = s.file != null ? ParcelFileDescriptor.open(s.file, ParcelFileDescriptor.MODE_READ_ONLY) : c.getContentResolver().openFileDescriptor(s.uri, "r");

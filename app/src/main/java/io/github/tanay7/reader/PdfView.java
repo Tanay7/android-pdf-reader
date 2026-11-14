@@ -1240,17 +1240,19 @@ public final class PdfView extends View {
             ui.post(() -> done.accept(f));
         });
     }
-    /** The file's bytes where they are: memory-mapped when it is a real file (no copy on the Java heap), else read whole. */
-    static ByteBuffer read(Context c, Uri u) throws IOException {
+    /**
+     * The file's bytes where they are: memory-mapped when it is a real file (no copy on the Java heap; past 2 GB in
+     * 1 GB windows), else read whole.
+     */
+    static PdfLite.Buf read(Context c, Uri u) throws IOException {
         try (ParcelFileDescriptor p = c.getContentResolver().openFileDescriptor(u, "r")) {
             FileChannel ch = new FileInputStream(p.getFileDescriptor()).getChannel();
-            long n = ch.size();
-            if (n > 0 && n < Integer.MAX_VALUE) return ch.map(FileChannel.MapMode.READ_ONLY, 0, n);
+            if (ch.size() > 0) return PdfLite.Buf.map(ch);
         } catch (Exception ignored) { }
-        try (InputStream in = c.getContentResolver().openInputStream(u)) { if (in == null) throw new IOException("unreadable"); return ByteBuffer.wrap(in.readAllBytes()); }
+        try (InputStream in = c.getContentResolver().openInputStream(u)) { if (in == null) throw new IOException("unreadable"); return new PdfLite.Buf(ByteBuffer.wrap(in.readAllBytes())); }
     }
-    static ByteBuffer read(File f) throws IOException {
-        try (FileInputStream in = new FileInputStream(f)) { FileChannel ch = in.getChannel(); return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size()); }
+    static PdfLite.Buf read(File f) throws IOException {
+        try (FileInputStream in = new FileInputStream(f)) { return PdfLite.Buf.map(in.getChannel()); }
     }
 
     // ---------- auto-scroll ----------
@@ -1371,7 +1373,7 @@ public final class PdfView extends View {
         bg(() -> {
             File out = null, base = null; String msg = null; boolean lz = false;
             try {
-                ByteBuffer in;
+                PdfLite.Buf in;
                 if (fe) {
                     base = File.createTempFile("base", ".pdf", c.getCacheDir());
                     try (ParcelFileDescriptor o = ParcelFileDescriptor.open(base, ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE)) { pdf.write(o, plain); }
@@ -1381,7 +1383,7 @@ public final class PdfView extends View {
                 try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16)) {
                     PdfLite L = its.isEmpty() ? null : new PdfLite(in);
                     if (L != null && (L.encrypted() || L.pages.size() != count)) { lz = true; msg = "Saved, but annotations could not be added to this PDF. Use Export flattened PDF instead."; L = null; }
-                    if (L == null) { ByteBuffer d = in.duplicate(); d.position(0); byte[] buf = new byte[1 << 16]; while (d.hasRemaining()) { int k = Math.min(buf.length, d.remaining()); d.get(buf, 0, k); os.write(buf, 0, k); } }
+                    if (L == null) in.writeTo(os);
                     else {
                         L.flat = flat;
                         for (Object o : its) {

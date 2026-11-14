@@ -301,6 +301,74 @@ public class MoreDocsTest {
         try { Docs.read("docx", new ByteArrayInputStream(bad)); fail(); } catch (IOException e) { assertEquals("the file is damaged", e.getMessage()); }
     }
 
+    static String streamed(byte[] xlsx) throws IOException {
+        java.io.File f = java.io.File.createTempFile("sheets", ".xlsx"); f.deleteOnExit(); java.nio.file.Files.write(f.toPath(), xlsx);
+        java.io.StringWriter w = new java.io.StringWriter(); long[] seen = {0};
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(f)) { Docs.xlsx(z, w, n -> seen[0] = n); }
+        assertTrue(seen[0] > 0);
+        return w.toString().trim();
+    }
+
+    @Test(timeout = 120000) public void hugeSheetsAreConvertedPieceByPiece() throws IOException {
+        byte[] real = res("sheet.xlsx");
+        assertEquals(Docs.text("xlsx", new ByteArrayInputStream(real)), streamed(real));
+        ByteArrayOutputStream zip = new ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(zip)) {
+            z.putNextEntry(new java.util.zip.ZipEntry("xl/workbook.xml"));
+            z.write("<workbook xmlns:r=\"r\"><sheets><sheet name=\"Big\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Hidden\" state=\"hidden\" sheetId=\"2\" r:id=\"rId1\"/></sheets></workbook>".getBytes(StandardCharsets.UTF_8));
+            z.putNextEntry(new java.util.zip.ZipEntry("xl/_rels/workbook.xml.rels"));
+            z.write("<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>".getBytes(StandardCharsets.UTF_8));
+            z.putNextEntry(new java.util.zip.ZipEntry("xl/sharedStrings.xml"));
+            z.write("<sst><si><t>shared é</t></si><si><r><t>rich</t></r><r><t> text</t></r></si></sst>".getBytes(StandardCharsets.UTF_8));
+            z.putNextEntry(new java.util.zip.ZipEntry("xl/worksheets/sheet1.xml"));
+            StringBuilder x = new StringBuilder("<?xml version=\"1.0\"?><x:worksheet xmlns:x=\"m\"><x:sheetData>");
+            for (int r = 1; r <= 300_000; r++) {
+                if (r % 997 == 0) continue; // a missing row: an empty line
+                x.append("<x:row r=\"").append(r).append("\"><x:c r=\"A").append(r).append("\" t=\"s\"><x:v>").append(r % 2).append("</x:v></x:c>")
+                        .append("<x:c r=\"C").append(r).append("\"><x:v>").append(r * 1.5).append("</x:v></x:c>")
+                        .append("<x:c r=\"D").append(r).append("\" t=\"inlineStr\"><x:is><x:t>row ").append(r).append("</x:t></x:is></x:c></x:row>");
+                if (r % 5000 == 0) x.append("<x:row r=\"").append(r + 1).append("\" spans=\"1:4\"/>"); // an empty self-closed row
+                if (x.length() > 1 << 20) { z.write(x.toString().getBytes(StandardCharsets.UTF_8)); x.setLength(0); }
+            }
+            z.write(x.append("</x:sheetData></x:worksheet>").toString().getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] big = zip.toByteArray();
+        String mem = Docs.text("xlsx", new ByteArrayInputStream(big)), str = streamed(big);
+        assertEquals(mem, str);
+        String head = "— Big —\nrich text\t\t1.5\trow 1\nshared é\t\t3\trow 2\n", tail = "shared é\t\t450000\trow 300000"; // odd rows: shared string 1
+        assertEquals(head, str.substring(0, Math.min(str.length(), head.length())));
+        assertEquals(tail, str.substring(Math.max(0, str.length() - tail.length())));
+        assertEquals(2, str.split("— ", -1).length); // the hidden sheet is left out
+        for (String[] v : new String[][]{{"3.0", "3"}, {"2.50", "2.5"}, {".5", "0.5"}, {"5.", "5"}, {"007", "7"}, {"0.25", "0.25"}, {"-12", "-12"}, {"0", "0"}})
+            assertEquals(v[0], v[1], Docs.value("", "<v>" + v[0] + "</v>", List.of(), new int[0], false)); // as Excel's General format shows them
+        StringBuilder piece = new StringBuilder("<row r=\"1\"><c><v>1</v></c></row><x:row r=\"2\"></x:row><row r=\"3\">");
+        assertEquals(piece.indexOf("<row r=\"3\">"), Docs.rowsEnd(piece));
+        assertEquals(0, Docs.rowsEnd(new StringBuilder("<row r=\"9\"><c><v>1</v>")));
+    }
+
+    @Test public void oldOfficeAndKindleFilesAreReadInPlace() throws IOException {
+        String[][] files = {{"sample.doc", "WordDocument|[01]Table"}, {"book.xls.gz", "Workbook|Book"}, {"deck.ppt.gz", "PowerPoint Document|Current User"}};
+        for (String[] f : files) {
+            byte[] b = res(f[0]);
+            String whole = Docs.ole(Docs.cfb(b));
+            for (int shift : new int[]{9, 12, 16}) { // the file read where it is, through windows of 512 bytes to 64 KB
+                Docs.Streams st = (Docs.Streams) Docs.cfb(PdfLite.Buf.split(b, shift));
+                assertTrue(f[0], st.got.isEmpty()); // nothing read yet but the directory
+                assertEquals(f[0], whole, Docs.ole(st));
+                for (String k : st.got.keySet()) assertTrue(f[0] + " read " + k, k.matches(f[1])); // only what the reader needs
+            }
+            Docs.Out o = Docs.read("ole", new ByteArrayInputStream(new byte[0]), () -> PdfLite.Buf.split(b, 10)); // in place: the stream is not used
+            assertEquals(f[0], whole, o.text);
+        }
+        for (String k : new String[]{"book.mobi", "book.azw3", "palm.pdb"}) {
+            byte[] b = res(k);
+            Docs.Out a = new Docs.Out(), c = new Docs.Out();
+            Docs.mobi(b, a); Docs.mobi(PdfLite.Buf.split(b, 8), c);
+            assertEquals(k, a.text + a.html, c.text + c.html);
+        }
+        assertArrayEquals(Docs.mobiCover(res("covered.mobi")), Docs.mobiCover(PdfLite.Buf.split(res("covered.mobi"), 8)));
+    }
+
     @Test public void bookCoversForThumbnails() throws IOException {
         Map<String, byte[]> z = new HashMap<>();
         try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(new ByteArrayInputStream(res("covered.epub")))) { // made by pandoc --epub-cover-image

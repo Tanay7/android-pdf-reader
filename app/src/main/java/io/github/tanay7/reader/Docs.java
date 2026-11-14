@@ -134,7 +134,12 @@ final class Docs {
         final List<Object[]> files = new ArrayList<>();
     }
     /** Any document kind (see kind) as text, HTML pages and attached files. */
-    static Out read(String kind, InputStream in) throws IOException {
+    static Out read(String kind, InputStream in) throws IOException { return read(kind, in, null); }
+    /**
+     * As read(kind, in); whole gives the file read where it is, when it can be (null otherwise), so old Office files
+     * and Kindle books of any size load only the parts they need instead of the whole file (at most CAP).
+     */
+    static Out read(String kind, InputStream in, java.util.function.Supplier<PdfLite.Buf> whole) throws IOException {
         Out o = new Out();
         switch (kind) {
             case "epub": o.html.addAll(epub(unzip(in, Docs::markup, CAP))); break;
@@ -147,10 +152,11 @@ final class Docs {
                 o.html.add(fb2(z.values().iterator().next()));
                 break;
             }
-            case "mobi": mobi(bytes(in), o); break;
+            case "mobi": mobi(buf(in, whole), o); break;
             case "ole": {
-                Map<String, byte[]> st = cfb(bytes(in));
-                if (st.containsKey("__properties_version1.0") && !st.containsKey("WordDocument")) msg(st, o); else o.text = ole(st);
+                Map<String, byte[]> st = cfb(buf(in, whole));
+                try { if (st.containsKey("__properties_version1.0") && !st.containsKey("WordDocument")) msg(st, o); else o.text = ole(st); }
+                catch (java.io.UncheckedIOException e) { throw e.getCause(); } // a stream read when asked for
                 break;
             }
             default: o.text = text(kind, in);
@@ -161,7 +167,7 @@ final class Docs {
     static String text(String kind, InputStream in) throws IOException {
         switch (kind) {
             case "rtf": return rtf(new String(bytes(in), StandardCharsets.ISO_8859_1));
-            case "ole": return ole(cfb(bytes(in)));
+            case "ole": try { return ole(cfb(bytes(in))); } catch (java.io.UncheckedIOException e) { throw e.getCause(); }
             case "doc": return doc(bytes(in));
             case "docx": return docx(unzip(in, n -> n.matches("word/(document|numbering|footnotes|endnotes)\\.xml"), CAP));
             case "xlsx": return xlsx(unzip(in, n -> n.matches("xl/(workbook|sharedStrings|styles)\\.xml|xl/_rels/workbook\\.xml\\.rels|xl/worksheets/[^/]+\\.xml"), CAP));
@@ -176,6 +182,11 @@ final class Docs {
             case "txt": return decodeText(bytes(in), null);
             default: throw new IOException("this kind of file can't be opened here");
         }
+    }
+    /** The file in place from whole when there is one, else its bytes (at most CAP). */
+    static PdfLite.Buf buf(InputStream in, java.util.function.Supplier<PdfLite.Buf> whole) throws IOException {
+        PdfLite.Buf b = whole == null ? null : whole.get();
+        return b != null ? b : new PdfLite.Buf(ByteBuffer.wrap(bytes(in)));
     }
     static byte[] bytes(InputStream in) throws IOException {
         byte[] b = in.readNBytes(CAP + 1);
@@ -423,28 +434,87 @@ final class Docs {
             byte[] b = z.get(rel.get(attr(a, "r:id")));
             if (b == null || state != null && !state.equals("visible")) continue;
             o.append(o.length() > 0 ? "\n" : "").append("— ").append(attr(a, "name")).append(" —\n"); // rows end their lines
-            Matcher r = ROW.matcher(utf8(b));
-            for (int row = 0; r.find(); ) {
-                int n = toInt(attr(r.group(1), "r"), row + 1), col = 0, last = 0;
-                if (r.group(2) == null) continue;
-                StringBuilder line = new StringBuilder();
-                Matcher c = CELL.matcher(r.group(2));
-                while (c.find()) {
-                    String ref = attr(c.group(1), "r"), v = value(c.group(1), c.group(2), ss, kinds, d1904);
-                    int cn = ref != null ? column(ref) : last + 1;
-                    last = cn;
-                    if (v.isEmpty()) continue;
-                    line.append("\t".repeat(Math.max(0, Math.min(256, col == 0 ? cn - 1 : cn - col))))
-                            .append(cell(v));
-                    col = cn;
+            o.append(rows(utf8(b), new int[1], ss, kinds, d1904));
+        }
+        return o.toString().trim();
+    }
+    /**
+     * The rows in a piece of a sheet's XML (whole rows) as lines of tab-separated cells. row[0]: the number of the last
+     * row written, carried from piece to piece (a gap of empty rows shows as at most two empty lines).
+     */
+    static String rows(String x, int[] row, List<String> ss, int[] kinds, boolean d1904) {
+        StringBuilder o = new StringBuilder();
+        Matcher r = ROW.matcher(x);
+        while (r.find()) {
+            int n = toInt(attr(r.group(1), "r"), row[0] + 1), col = 0, last = 0;
+            if (r.group(2) == null) continue;
+            StringBuilder line = new StringBuilder();
+            Matcher c = CELL.matcher(r.group(2));
+            while (c.find()) {
+                String ref = attr(c.group(1), "r"), v = value(c.group(1), c.group(2), ss, kinds, d1904);
+                int cn = ref != null ? column(ref) : last + 1;
+                last = cn;
+                if (v.isEmpty()) continue;
+                line.append("\t".repeat(Math.max(0, Math.min(256, col == 0 ? cn - 1 : cn - col))))
+                        .append(cell(v));
+                col = cn;
+            }
+            if (line.length() == 0) continue;
+            if (row[0] > 0) o.append("\n".repeat(Math.max(0, Math.min(2, n - row[0] - 1)))); // a gap of empty rows
+            o.append(line).append('\n');
+            row[0] = n;
+        }
+        return o.toString().replaceAll("[ \\t]+\\n", "\n");
+    }
+    /**
+     * A workbook too large to convert in memory, written to out as text a sheet at a time, laid out as xlsx() does: each
+     * sheet's XML is read in pieces of whole rows, so its size doesn't matter. Its shared strings (and any one row) must
+     * fit in CAP. progress gets the number of the sheet's characters read so far.
+     */
+    static void xlsx(java.util.zip.ZipFile z, java.io.Writer out, java.util.function.LongConsumer progress) throws IOException {
+        String wb = utf8(entry(z, "xl/workbook.xml"));
+        if (wb.isEmpty()) throw new IOException("not a valid Excel file");
+        Map<String, String> rel = rels(utf8(entry(z, "xl/_rels/workbook.xml.rels")), "xl/");
+        ArrayList<String> ss = new ArrayList<>();
+        Matcher si = SI.matcher(utf8(entry(z, "xl/sharedStrings.xml")));
+        while (si.find()) ss.add(si.group(1) == null ? "" : runs(si.group(1)));
+        int[] kinds = dateStyles(utf8(entry(z, "xl/styles.xml")));
+        boolean d1904 = Pattern.compile("date1904\\s*=\\s*[\"'](1|true)[\"']").matcher(wb).find(), first = true;
+        Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
+        long seen = 0;
+        while (sh.find()) {
+            String a = sh.group(1), state = attr(a, "state"), path = rel.get(attr(a, "r:id"));
+            ZipEntry e = path == null ? null : z.getEntry(path);
+            if (e == null || state != null && !state.equals("visible")) continue;
+            out.write((first ? "" : "\n") + "— " + attr(a, "name") + " —\n"); first = false;
+            try (java.io.Reader r = new java.io.InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) {
+                char[] buf = new char[1 << 20]; StringBuilder pend = new StringBuilder(); int[] row = new int[1];
+                for (int k; (k = r.read(buf)) > 0; ) {
+                    pend.append(buf, 0, k); seen += k;
+                    int cut = rowsEnd(pend);
+                    if (cut > 0) { out.write(rows(pend.substring(0, cut), row, ss, kinds, d1904)); pend.delete(0, cut); }
+                    else if (pend.length() > CAP) throw new IOException("the file is too large to open here"); // a single row this long
+                    if (progress != null) progress.accept(seen);
                 }
-                if (line.length() == 0) continue;
-                if (row > 0) o.append("\n".repeat(Math.max(0, Math.min(2, n - row - 1)))); // a gap of empty rows
-                o.append(line).append('\n');
-                row = n;
+                out.write(rows(pend.toString(), row, ss, kinds, d1904));
             }
         }
-        return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+        if (first) throw new IOException("not a valid Excel file");
+    }
+    /** Where the last complete row ends in a piece of sheet XML: just after its "</row>" (any namespace prefix); 0 if none. */
+    static int rowsEnd(StringBuilder x) {
+        for (int i = x.lastIndexOf("row>"); i > 0; i = x.lastIndexOf("row>", i - 1)) {
+            int j = i - 1;
+            if (x.charAt(j) == ':') { j--; while (j >= 0 && (Character.isLetterOrDigit(x.charAt(j)) || x.charAt(j) == '_' || x.charAt(j) == '-' || x.charAt(j) == '.')) j--; }
+            if (j >= 1 && x.charAt(j) == '/' && x.charAt(j - 1) == '<') return i + 4;
+        }
+        return 0;
+    }
+    /** A ZIP entry's bytes (at most CAP); null if it isn't there. */
+    static byte[] entry(java.util.zip.ZipFile z, String name) throws IOException {
+        ZipEntry e = z.getEntry(name);
+        if (e == null) return null;
+        try (InputStream in = z.getInputStream(e)) { byte[] b = in.readNBytes(CAP + 1); if (b.length > CAP) throw new IOException("the file is too large to open here"); return b; }
     }
     /** A cell's shown value: shared or inline text, TRUE/FALSE, errors, numbers (at most 15 significant digits) and dates. */
     static String value(String a, String body, List<String> ss, int[] kinds, boolean d1904) {
@@ -472,12 +542,15 @@ final class Docs {
         double x = Math.abs(d.doubleValue());
         return x != 0 && (x >= 1e15 || x < 1e-9) ? d.toString() : d.toPlainString();
     }
-    /** A decimal of at most 15 characters, as Excel writes most numbers: shown as stored. */
+    /**
+     * A decimal of at most 15 characters written the way Excel shows it in General format, so it can be shown as stored.
+     * Not "3.0", "2.50", ".5", "5." or "007" (some programs write those): those go through decimal().
+     */
     static boolean plain(String v) {
         int n = v.length(), i = v.startsWith("-") ? 1 : 0, dots = 0;
-        if (n == i || n - i > 15) return false;
+        if (n == i || n - i > 15 || v.charAt(i) == '.' || v.charAt(n - 1) == '.' || n - i > 1 && v.charAt(i) == '0' && v.charAt(i + 1) != '.') return false;
         for (; i < n; i++) { char c = v.charAt(i); if (c == '.' ? ++dots > 1 : c < '0' || c > '9') return false; }
-        return true;
+        return dots == 0 || v.charAt(n - 1) != '0';
     }
     /** The text of an Excel string item: its runs without phonetic guides, with _xHHHH_ escapes decoded. */
     static String runs(String x) {
@@ -818,29 +891,41 @@ final class Docs {
         return r;
     }
     /** The streams of a Compound File (the container of old Office files and Outlook messages): top-level ones by name, others as "storage/name". */
-    static Map<String, byte[]> cfb(byte[] f) throws IOException {
-        ByteBuffer b = ByteBuffer.wrap(f).order(ByteOrder.LITTLE_ENDIAN);
+    static Map<String, byte[]> cfb(byte[] f) throws IOException { return cfb(new PdfLite.Buf(ByteBuffer.wrap(f))); }
+    /**
+     * A compound file's streams by path ("storage/name"). Read where the file is: each stream is read from its sectors
+     * only when a reader asks for it, so pictures and videos inside an old Office file never take memory. A stream
+     * that is damaged or over CAP throws UncheckedIOException when asked for.
+     */
+    static Map<String, byte[]> cfb(PdfLite.Buf f) throws IOException {
         IOException bad = new IOException("the file is damaged");
-        if (f.length < 512 || b.getLong(0) != OLE) throw new IOException("not a valid Office file");
+        if (f.n < 512) throw new IOException("not a valid Office file");
+        byte[] head = new byte[512]; f.get(0, head, 0, 512);
+        ByteBuffer b = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN);
+        if (b.getLong(0) != OLE) throw new IOException("not a valid Office file");
         int shift = b.getShort(0x1E), nFat = b.getInt(0x2C), cutoff = b.getInt(0x38), ss = shift == 9 || shift == 12 ? 1 << shift : 0, per = ss / 4;
-        if (ss == 0 || nFat < 0 || nFat > f.length / ss + 1) throw bad;
+        if (ss == 0 || nFat < 0 || nFat > f.n / ss + 1) throw bad;
         int[] fatSecs = new int[nFat]; int got = 0;
         for (int k = 0; k < 109 && got < nFat; k++) fatSecs[got++] = b.getInt(0x4C + 4 * k);
+        byte[] sec = new byte[ss]; ByteBuffer sb = ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN);
         for (int d = b.getInt(0x44), guard = 0; d >= 0 && got < nFat && guard++ <= nFat; ) { // the rest of the sector list
-            int off = sector(d, ss, f);
-            for (int k = 0; k < per - 1 && got < nFat; k++) fatSecs[got++] = b.getInt(off + 4 * k);
-            d = b.getInt(off + ss - 4);
+            f.get(sector(d, ss, f.n), sec, 0, ss);
+            for (int k = 0; k < per - 1 && got < nFat; k++) fatSecs[got++] = sb.getInt(4 * k);
+            d = sb.getInt(ss - 4);
         }
         int[] fat = new int[got * per];
-        for (int k = 0; k < got; k++) { int off = sector(fatSecs[k], ss, f); for (int j = 0; j < per; j++) fat[k * per + j] = b.getInt(off + 4 * j); }
+        for (int k = 0; k < got; k++) { f.get(sector(fatSecs[k], ss, f.n), sec, 0, ss); for (int j = 0; j < per; j++) fat[k * per + j] = sb.getInt(4 * j); }
         byte[] dir = chain(f, fat, b.getInt(0x30), ss, ss, -1);
         if (dir.length < 128) throw bad;
         ByteBuffer d = ByteBuffer.wrap(dir).order(ByteOrder.LITTLE_ENDIAN);
-        byte[] mini = chain(f, fat, d.getInt(0x74), ss, ss, size(d, 0, ss));
+        PdfLite.Buf mini = new PdfLite.Buf(ByteBuffer.wrap(chain(f, fat, d.getInt(0x74), ss, ss, size(d, 0, ss))));
         byte[] mf = chain(f, fat, b.getInt(0x3C), ss, ss, -1);
         int[] mfat = new int[mf.length / 4];
         ByteBuffer.wrap(mf).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(mfat);
-        HashMap<String, byte[]> out = new HashMap<>();
+        Streams out = new Streams(w -> {
+            if (w[1] > CAP) throw new IOException("the file is too large to open here");
+            return w[1] < cutoff ? chain(mini, mfat, (int) w[0], 64, 0, w[1]) : chain(f, fat, (int) w[0], ss, ss, w[1]);
+        });
         ArrayDeque<Object[]> todo = new ArrayDeque<>(); // {entry, path}: each storage's children are a tree of siblings
         todo.push(new Object[]{d.getInt(0x4C), ""});
         long total = 0;
@@ -855,26 +940,48 @@ final class Docs {
             if (dir[e + 0x42] == 1) { if (path.length() < 400) todo.push(new Object[]{d.getInt(e + 0x4C), name + "/"}); continue; } // a storage
             if (dir[e + 0x42] != 2) continue;
             long size = size(d, e, ss);
-            if (size > CAP || (total += size) > 2L * f.length + (1 << 20)) throw new IOException(size > CAP ? "the file is too large to open here" : "the file is damaged");
-            int start = d.getInt(e + 0x74);
-            out.put(name, size < cutoff ? chain(mini, mfat, start, 64, 0, size) : chain(f, fat, start, ss, ss, size));
+            if (size < 0 || (total += size) > 2L * f.n + (1 << 20)) throw bad;
+            out.where.put(name, new long[]{d.getInt(e + 0x74), size});
         }
         return out;
     }
-    static int sector(int s, int ss, byte[] f) throws IOException {
+    interface Load { byte[] get(long[] w) throws IOException; }
+    /** Streams by path, each read when first asked for. */
+    static final class Streams extends java.util.AbstractMap<String, byte[]> {
+        final LinkedHashMap<String, long[]> where = new LinkedHashMap<>(); final HashMap<String, byte[]> got = new HashMap<>(); final Load load;
+        Streams(Load load) { this.load = load; }
+        @Override public boolean containsKey(Object k) { return where.containsKey(k); }
+        @Override public java.util.Set<String> keySet() { return where.keySet(); }
+        @Override public int size() { return where.size(); }
+        @Override public byte[] get(Object k) {
+            long[] w = where.get(k);
+            if (w == null) return null;
+            byte[] v = got.get(k);
+            if (v == null) { try { v = load.get(w); } catch (IOException e) { throw new java.io.UncheckedIOException(e); } got.put((String) k, v); }
+            return v;
+        }
+        @Override public java.util.Set<Entry<String, byte[]>> entrySet() {
+            java.util.LinkedHashSet<Entry<String, byte[]>> s = new java.util.LinkedHashSet<>();
+            for (String k : where.keySet()) s.add(new java.util.AbstractMap.SimpleImmutableEntry<String, byte[]>(k, null) { @Override public byte[] getValue() { return Streams.this.get(k); } });
+            return s;
+        }
+    }
+    static long sector(int s, int ss, long n) throws IOException {
         long off = (long) (s + 1) * ss;
-        if (s < 0 || off + ss > f.length) throw new IOException("the file is damaged");
-        return (int) off;
+        if (s < 0 || off + ss > n) throw new IOException("the file is damaged");
+        return off;
     }
     static long size(ByteBuffer d, int e, int ss) { return ss == 512 ? d.getInt(e + 0x78) & 0xffffffffL : d.getLong(e + 0x78); }
     /** The bytes of a sector chain: next holds each sector's successor; size < 0 reads to the chain's end. */
-    static byte[] chain(byte[] src, int[] next, int start, int unit, int base, long size) throws IOException {
-        ByteArrayOutputStream o = new ByteArrayOutputStream();
+    static byte[] chain(PdfLite.Buf src, int[] next, int start, int unit, long base, long size) throws IOException {
+        ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] sec = new byte[unit];
         for (int s = start, k = 0; s >= 0 && s < next.length && (size < 0 || o.size() < size); s = next[s]) {
             if (++k > next.length) throw new IOException("the file is damaged");
             long off = base + (long) s * unit;
-            if (off >= src.length) break;
-            o.write(src, (int) off, (int) Math.min(unit, src.length - off));
+            if (off >= src.n) break;
+            int len = (int) Math.min(unit, src.n - off);
+            src.get(off, sec, 0, len); o.write(sec, 0, len);
+            if (o.size() > CAP + unit) throw new IOException("the file is too large to open here");
         }
         byte[] r = o.toByteArray();
         return size >= 0 && r.length > size ? Arrays.copyOf(r, (int) size) : r;
@@ -1421,30 +1528,36 @@ final class Docs {
         return h.append(body.substring(last)).toString();
     }
     /** A Kindle or Palm e-book without DRM: MOBI books as HTML, Palm DOC books as text. */
-    static void mobi(byte[] f, Out o) throws IOException {
-        ByteBuffer b = ByteBuffer.wrap(f); // big-endian
-        boolean palm = at(f, f.length, 60, "TEXtREAd");
-        if (f.length < 86 || !palm && !at(f, f.length, 60, "BOOKMOBI")) throw new IOException("not a Kindle or Palm e-book");
-        int n = b.getShort(76) & 0xffff;
-        if (n == 0 || 78L + 8L * n > f.length) throw new IOException("the file is damaged");
-        int[] off = new int[n + 1];
-        for (int i = 0; i < n; i++) off[i] = b.getInt(78 + 8 * i);
-        off[n] = f.length;
-        int r0 = off[0];
-        if (r0 < 0 || r0 > f.length - 16) throw new IOException("the file is damaged");
-        int comp = b.getShort(r0) & 0xffff, textLen = b.getInt(r0 + 4), count = b.getShort(r0 + 8) & 0xffff, crypt = b.getShort(r0 + 12) & 0xffff;
-        boolean mobi = at(f, f.length, r0 + 16, "MOBI");
-        int hlen = mobi && r0 + 24 <= f.length ? b.getInt(r0 + 20) : 0, enc = mobi && r0 + 32 <= f.length ? b.getInt(r0 + 28) : 1252;
+    static void mobi(byte[] f, Out o) throws IOException { mobi(new PdfLite.Buf(ByteBuffer.wrap(f)), o); }
+    /** A Kindle or Palm book read where it is: its header, record table and text records only (pictures are never read). */
+    static void mobi(PdfLite.Buf f, Out o) throws IOException {
+        long fl = f.n;
+        byte[] h = new byte[(int) Math.min(fl, 78)]; f.get(0, h, 0, h.length);
+        boolean palm = at(h, h.length, 60, "TEXtREAd");
+        if (fl < 86 || !palm && !at(h, h.length, 60, "BOOKMOBI")) throw new IOException("not a Kindle or Palm e-book");
+        int n = ByteBuffer.wrap(h).getShort(76) & 0xffff;
+        if (n == 0 || 78L + 8L * n > fl) throw new IOException("the file is damaged");
+        byte[] tab = new byte[8 * n]; f.get(78, tab, 0, tab.length); ByteBuffer tb = ByteBuffer.wrap(tab); // big-endian
+        long[] off = new long[n + 1];
+        for (int i = 0; i < n; i++) off[i] = tb.getInt(8 * i) & 0xffffffffL;
+        off[n] = fl;
+        long r0 = off[0];
+        if (r0 > fl - 16) throw new IOException("the file is damaged");
+        byte[] h0 = new byte[(int) Math.min(fl - r0, 0x100)]; f.get(r0, h0, 0, h0.length); ByteBuffer b = ByteBuffer.wrap(h0);
+        int comp = b.getShort(0) & 0xffff, textLen = b.getInt(4), count = b.getShort(8) & 0xffff, crypt = b.getShort(12) & 0xffff;
+        boolean mobi = at(h0, h0.length, 16, "MOBI");
+        int hlen = mobi && 24 <= h0.length ? b.getInt(20) : 0, enc = mobi && 32 <= h0.length ? b.getInt(28) : 1252;
         if (crypt != 0) throw new IOException("this e-book is DRM-protected (locked to another app), so it can't be opened here");
         if (comp == 17480) throw new IOException("this Kindle book uses a compression this app can't read; convert it to EPUB first");
         if (comp != 1 && comp != 2) throw new IOException("the file is damaged");
-        int extra = mobi && hlen >= 0xE4 && r0 + 0xF4 <= f.length ? b.getShort(r0 + 0xF2) & 0xffff : 0; // which records carry trailing entries
+        int extra = mobi && hlen >= 0xE4 && 0xF4 <= h0.length ? b.getShort(0xF2) & 0xffff : 0; // which records carry trailing entries
         ByteArrayOutputStream t = new ByteArrayOutputStream();
         for (int i = 1; i <= count && i < n; i++) {
-            int s = off[i], e = off[i + 1];
-            if (s < 0 || e > f.length || s > e) throw new IOException("the file is damaged");
-            int len = Math.max(0, e - s - trailing(f, s, e - s, extra));
-            if (comp == 2) palmdoc(f, s, len, t); else t.write(f, s, len);
+            long s = off[i], e = off[i + 1];
+            if (s > e || e > fl || e - s > 1 << 20) throw new IOException("the file is damaged"); // a text record holds about 4 KB
+            byte[] r = new byte[(int) (e - s)]; f.get(s, r, 0, r.length);
+            int len = Math.max(0, r.length - trailing(r, 0, r.length, extra));
+            if (comp == 2) palmdoc(r, 0, len, t); else t.write(r, 0, len);
             if (t.size() > CAP) throw new IOException("the file is too large to open here");
         }
         byte[] x = t.toByteArray();
@@ -1601,26 +1714,38 @@ final class Docs {
         return null;
     }
     /** The cover picture of a Kindle book: the image record its EXTH 201 entry points to, counted from the first image record; null if none. */
-    static byte[] mobiCover(byte[] f) {
+    static byte[] mobiCover(byte[] f) { return mobiCover(new PdfLite.Buf(ByteBuffer.wrap(f))); }
+    static byte[] mobiCover(PdfLite.Buf f) {
         try {
-            ByteBuffer b = ByteBuffer.wrap(f); // big-endian
-            if (f.length < 86 || !at(f, f.length, 60, "BOOKMOBI")) return null;
-            int n = b.getShort(76) & 0xffff, r0 = b.getInt(78);
-            if (n == 0 || 78L + 8L * n > f.length || r0 < 0 || r0 > f.length - 0x84 || !at(f, f.length, r0 + 16, "MOBI")) return null;
-            int hl = b.getInt(r0 + 20), first = b.getInt(r0 + 0x6C);
-            if ((b.getInt(r0 + 0x80) & 0x40) == 0 || hl < 0 || first <= 0) return null; // no EXTH header
-            int e = r0 + 16 + hl;
-            if (e < 0 || e > f.length - 12 || !at(f, f.length, e, "EXTH")) return null;
-            int count = b.getInt(e + 8), p = e + 12, cover = -1;
-            for (int i = 0; i < count && p >= 0 && p <= f.length - 8; i++) {
-                int type = b.getInt(p), len = b.getInt(p + 4);
+            if (f.n < 86) return null;
+            byte[] h = new byte[78]; f.get(0, h, 0, 78);
+            if (!at(h, 78, 60, "BOOKMOBI")) return null;
+            int n = ByteBuffer.wrap(h).getShort(76) & 0xffff;
+            if (n == 0 || 78L + 8L * n > f.n) return null;
+            byte[] tab = new byte[8 * n]; f.get(78, tab, 0, tab.length); ByteBuffer tb = ByteBuffer.wrap(tab); // big-endian
+            long r0 = tb.getInt(0) & 0xffffffffL;
+            if (r0 > f.n - 0x84) return null;
+            byte[] h0 = new byte[(int) Math.min(f.n - r0, 4096)]; f.get(r0, h0, 0, h0.length); ByteBuffer b = ByteBuffer.wrap(h0);
+            if (!at(h0, h0.length, 16, "MOBI")) return null;
+            int hl = b.getInt(20), first = b.getInt(0x6C);
+            if ((b.getInt(0x80) & 0x40) == 0 || hl < 0 || first <= 0) return null; // no EXTH header
+            long e = r0 + 16 + hl;
+            if (e > f.n - 12) return null;
+            byte[] x = new byte[(int) Math.min(f.n - e, 1 << 16)]; f.get(e, x, 0, x.length); ByteBuffer xb = ByteBuffer.wrap(x);
+            if (!at(x, x.length, 0, "EXTH")) return null;
+            int count = xb.getInt(8), p = 12, cover = -1;
+            for (int i = 0; i < count && p >= 0 && p <= x.length - 8; i++) {
+                int type = xb.getInt(p), len = xb.getInt(p + 4);
                 if (len < 8) break;
-                if (type == 201 && len >= 12 && p <= f.length - 12) cover = b.getInt(p + 8);
+                if (type == 201 && len >= 12 && p <= x.length - 12) cover = xb.getInt(p + 8);
                 p += len;
             }
             if (cover < 0 || cover >= n - first) return null;
-            int rec = first + cover, s0 = b.getInt(78 + 8 * rec), s1 = rec + 1 < n ? b.getInt(78 + 8 * (rec + 1)) : f.length;
-            return s0 >= 0 && s0 < s1 && s1 <= f.length ? Arrays.copyOfRange(f, s0, s1) : null;
+            int rec = first + cover;
+            long s0 = tb.getInt(8 * rec) & 0xffffffffL, s1 = rec + 1 < n ? tb.getInt(8 * (rec + 1)) & 0xffffffffL : f.n;
+            if (s0 >= s1 || s1 > f.n || s1 - s0 > 64 << 20) return null;
+            byte[] img = new byte[(int) (s1 - s0)]; f.get(s0, img, 0, img.length);
+            return img;
         } catch (RuntimeException x) { return null; }
     }
 }

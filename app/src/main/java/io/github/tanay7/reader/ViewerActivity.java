@@ -220,7 +220,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     // a text file over MAXB bytes, read where it is whatever its size: the file, the current match {chunk, offset}, bookmarks
     // (byte offsets of chunk starts), the saved state it came with, the place to go once read that far, what it is doing
     BigFile huge; int[] hHit; final TreeSet<Long> hbm = new TreeSet<>(); JSONObject hugeState; long hugeWant = -1; String hugeRead, hugeBusy;
-    long[] hugeOld; boolean hugeMoved, hugeShown; long hugeT0; // places earlier versions saved as char offsets {place, bookmarks...}, to convert; the reader has scrolled
+    long[] hugeOld; boolean hugeMoved, hugeShown; long hugeT0;
+    // a file another app could only stream to us, copied into the cache to be read at any place; a huge workbook's sheets as text
+    volatile File streamCopy, sheetText; // places earlier versions saved as char offsets {place, bookmarks...}, to convert; the reader has scrolled
     volatile int hugeJob; // a newer search, count or close stops the running one
     final java.util.concurrent.ExecutorService hugeTasks = java.util.concurrent.Executors.newSingleThreadExecutor();
     final TreeSet<Integer> tbm = new TreeSet<>();
@@ -300,7 +302,21 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             Ui.content(this, frame);
         }
         ParcelFileDescriptor fd;
-        try { fd = getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { fail(e); return; }
+        try { fd = streamCopy != null ? ParcelFileDescriptor.open(streamCopy, ParcelFileDescriptor.MODE_READ_ONLY) : getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { fail(e); return; }
+        if (fd != null && streamCopy == null && fd.getStatSize() < 0) { // an app that only streams it: Android's renderer needs a file it can read at any place
+            try { fd.close(); } catch (IOException ignored) { }
+            new Thread(() -> {
+                File f = null;
+                try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) f = copyStream(null, in); } catch (Exception ignored) { }
+                File ff = f;
+                runOnUiThread(() -> {
+                    if (Ui.gone(this)) { if (ff != null) ff.delete(); return; }
+                    if (ff == null) { fail(new IOException("this file could not be read")); return; }
+                    streamCopy = ff; pv.src = Uri.fromFile(ff); openPdf(pass);
+                });
+            }, "copy").start();
+            return;
+        }
         pv.open(fd, pass, e -> {
             if (Ui.gone(this)) return;
             if (e == null) { invalidateOptionsMenu(); return; }
@@ -494,18 +510,28 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 } catch (Exception ignored) { }
             if (kind != null && !kind.matches("text|ole|rtf|mobi|document")) { String k = kind; runOnUiThread(() -> reroute(k, cs0, o)); return; }
             BigFile hf = null;
+            boolean sheets = false;
             if (uri != null && (converts(ext) || kind != null && !kind.equals("text"))) {
-                try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in, files); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
-                if (doc == null && String.valueOf(err).contains("too large") && textLike() && (hf = openHuge(cs0)) != null) err = null; // too large to convert: its text, read in place
+                try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in, files, this::mapped); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+                if (doc == null && String.valueOf(err).contains("too large")) {
+                    if ((hf = hugeSheets(ext)) != null) { err = null; sheets = true; } // a workbook too large to convert in memory: its sheets as text, a piece at a time
+                    else if (textLike() && (hf = openHuge(cs0)) != null) err = null; // a web page, e-mail... too large to convert: its text, read in place
+                }
             }
             else if (uri != null && (hf = openHuge(cs0)) != null) { } // over MAXB: read where it is, whatever its size
-            else if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) { boolean[] cut = {false}; b = readUpTo(in, cut); truncated = cut[0]; } catch (Exception ignored) { }
+            else if (uri != null) try (InputStream in = getContentResolver().openInputStream(uri)) {
+                boolean[] cut = {false}; b = readUpTo(in, cut); truncated = cut[0];
+                if (truncated) { // over MAXB from an app that only streams it: keep a copy, then read that in place
+                    File f = copyStream(b, in);
+                    if (f != null) { streamCopy = f; if ((hf = openHugeFile(f, cs0)) != null) { b = null; truncated = false; } }
+                }
+            } catch (Exception ignored) { }
             String[] cs = {cs0}; boolean[] bm = {false};
             String s = doc != null || err != null ? null : b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
-            CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null; BigFile hf0 = hf;
+            CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null; BigFile hf0 = hf; boolean sh = sheets;
             runOnUiThread(() -> {
                 if (isDestroyed()) { if (hf0 != null) hf0.close(); return; }
-                if (hf0 != null) { converted = false; truncated = false; attach.clear(); charset = hf0.cs.name(); bom = false; tbm.clear(); loaded = true; showHuge(hf0, o); return; }
+                if (hf0 != null) { converted = sh; truncated = false; attach.clear(); charset = hf0.cs.name(); bom = false; tbm.clear(); loaded = true; showHuge(hf0, o); return; }
                 if (text == null) { fail(new IOException(e0 != null ? e0 : "unreadable file")); return; }
                 converted = conv;
                 attach.clear(); attach.addAll(files);
@@ -575,6 +601,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     /** The file as a BigFile when it is over MAXB bytes and can be read at any place (not a pipe); else null: read it whole as before. */
     BigFile openHuge(String cs0) {
+        if (streamCopy != null && streamCopy.isFile()) return openHugeFile(streamCopy, cs0); // copied before (an encoding change)
         ParcelFileDescriptor p = null;
         try {
             p = getContentResolver().openFileDescriptor(uri, "r");
@@ -587,6 +614,65 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (p != null) try { p.close(); } catch (IOException ignored) { }
             return null;
         }
+    }
+    /** A file in the cache (a streamed copy, sheets as text) read in place as a BigFile; null if it can't be. */
+    BigFile openHugeFile(File f, String cs0) {
+        FileInputStream in = null;
+        try { in = new FileInputStream(f); return BigFile.open(in.getChannel(), in, cs0); }
+        catch (Exception | OutOfMemoryError e) { if (in != null) try { in.close(); } catch (IOException ignored) { } return null; }
+    }
+    /**
+     * Copies the rest of a stream (after head, already read from it) into the cache, telling how far it has got;
+     * null if that fails (no space left...).
+     */
+    File copyStream(byte[] head, InputStream in) {
+        File dir = new File(getCacheDir(), "streamed"), f = new File(dir, Integer.toHexString(uri.toString().hashCode()) + "-" + Archives.safeName(name));
+        long n = 0, last = 0;
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            try (OutputStream o = new FileOutputStream(f)) {
+                if (head != null) { o.write(head); n = head.length; }
+                byte[] buf = new byte[1 << 20];
+                for (int r; (r = in.read(buf)) > 0; ) {
+                    o.write(buf, 0, r); n += r;
+                    long now = SystemClock.uptimeMillis();
+                    if (now - last > 250) { last = now; String m = "Copying… " + android.text.format.Formatter.formatShortFileSize(this, n); runOnUiThread(() -> { hugeRead = m; hugeSubtitle(); }); }
+                }
+            }
+            return f;
+        } catch (Exception | OutOfMemoryError e) { f.delete(); return null; }
+        finally { runOnUiThread(() -> { if (huge == null) { hugeRead = null; hugeSubtitle(); } }); }
+    }
+    /** The file read where it is (memory-mapped), for readers that need only parts of it; an app that only streams it: a copy in the cache. Null if neither works. */
+    PdfLite.Buf mapped() {
+        try {
+            if (streamCopy == null) try (ParcelFileDescriptor p = getContentResolver().openFileDescriptor(uri, "r")) {
+                if (p != null && p.getStatSize() >= 0) return PdfLite.Buf.map(new FileInputStream(p.getFileDescriptor()).getChannel());
+            }
+            if (streamCopy == null) try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) streamCopy = copyStream(null, in); }
+            return streamCopy == null ? null : PdfView.read(streamCopy);
+        } catch (Exception | OutOfMemoryError e) { return null; }
+    }
+    /** A workbook (.xlsx) too large to convert in memory: its sheets written as text into the cache, a piece at a time, then read in place. */
+    BigFile hugeSheets(String ext) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) { if (!Docs.kind(new java.io.BufferedInputStream(in, 1 << 16), ext).equals("xlsx")) return null; }
+        catch (Exception e) { return null; }
+        android.os.ParcelFileDescriptor[] keep = {null};
+        File src = "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath()) : streamCopy != null ? streamCopy : Ui.inPlace(this, uri, keep);
+        if (src == null) try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) src = streamCopy = copyStream(null, in); } catch (Exception ignored) { }
+        if (src == null) return null;
+        File out = new File(new File(getCacheDir(), "streamed"), Integer.toHexString(uri.toString().hashCode()) + "-sheets.txt");
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(src);
+             java.io.Writer w = new java.io.BufferedWriter(new java.io.OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8), 1 << 16)) {
+            long[] last = {0};
+            Docs.xlsx(z, w, n -> {
+                long now = SystemClock.uptimeMillis();
+                if (now - last[0] > 250) { last[0] = now; String m = "Converting… " + android.text.format.Formatter.formatShortFileSize(this, n); runOnUiThread(() -> { hugeRead = m; hugeSubtitle(); }); }
+            });
+        } catch (Exception | OutOfMemoryError e) { out.delete(); return null; }
+        finally { if (keep[0] != null) try { keep[0].close(); } catch (IOException ignored) { } }
+        sheetText = out;
+        return openHugeFile(out, "UTF-8");
     }
     /** A list of the file's chunks, each read from the file as it comes into view, while the index grows in the background. */
     void showHuge(BigFile f, JSONObject o) {
@@ -1298,11 +1384,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pdf) {
             if (!pv.back.isEmpty()) item(m, BACK, "Back to page " + ((int) (float) pv.back.peek() + 1), false);
             item(m, PAGES, "Pages (thumbnails, rotate, delete, merge…)", false); item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false);
-        } else if (converted) { // e-books, office files, e-mail: Save as copies the file itself
+        } else if (huge != null) { item(m, GOTO, "Go to line…", false); item(m, SAVEAS, "Save as…", false); }
+        else if (converted) { // e-books, office files, e-mail: Save as copies the file itself
             item(m, SAVEAS, "Save as…", false);
             if (!attach.isEmpty()) item(m, ATTACH, "Attachments (" + attach.size() + ")…", false);
         }
-        else if (huge != null) { item(m, GOTO, "Go to line…", false); item(m, SAVEAS, "Save as…", false); }
         else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); item(m, REPLACE, "Find and replace…", false); }
         else if (!truncated) item(m, SAVEAS, "Save as…", false);
         if (!pdf) item(m, COUNT, "Word count", false);
@@ -1534,9 +1620,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Whether a file type is converted; web pages unless View ▸ "Web page formatted" is off. */
     boolean converts(String ext) { return CONVERT.contains(ext) || WEB.contains(ext) && pref("web", true); }
     /** A document as the reader shows it: its text, then its HTML pages (headings, bold, lists...); its attached files go to files. */
-    static CharSequence convert(String ext, InputStream in, List<Object[]> files) throws IOException {
+    static CharSequence convert(String ext, InputStream in, List<Object[]> files) throws IOException { return convert(ext, in, files, null); }
+    /** whole: the file read in place when it can be (old Office files and Kindle books then read only what they need). */
+    static CharSequence convert(String ext, InputStream in, List<Object[]> files, java.util.function.Supplier<PdfLite.Buf> whole) throws IOException {
         java.io.BufferedInputStream bin = new java.io.BufferedInputStream(in, 1 << 16);
-        Docs.Out r = Docs.read(Docs.kind(bin, ext), bin);
+        Docs.Out r = Docs.read(Docs.kind(bin, ext), bin, whole);
         files.addAll(r.files);
         SpannableStringBuilder b = new SpannableStringBuilder(r.text);
         for (String x : r.html) {
@@ -1632,5 +1720,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (tts != null) tts.shutdown();
         if (pv != null) pv.close();
         closeHuge(); hugeTasks.shutdown();
+        if (isFinishing()) for (File f : new File[]{streamCopy, sheetText}) if (f != null) f.delete(); // copies made for this file
     }
 }

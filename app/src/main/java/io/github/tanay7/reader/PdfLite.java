@@ -32,16 +32,56 @@ import java.util.zip.Inflater;
 final class PdfLite {
     static final class Ref { final int n, g; Ref(int n, int g) { this.n = n; this.g = g; } }
     static final class Stream {
-        final Map<String, Object> d; final ByteBuffer a; final int off, len;
-        Stream(Map<String, Object> d, ByteBuffer a, int off, int len) { this.d = d; this.a = a; this.off = off; this.len = Math.max(0, Math.min(len, a.limit() - off)); }
-        byte[] raw() { byte[] r = new byte[len]; ByteBuffer c = a.duplicate(); c.position(off); c.get(r); return r; }
+        final Map<String, Object> d; final Buf a; final long off; final int len;
+        Stream(Map<String, Object> d, Buf a, long off, long len) { this.d = d; this.a = a; this.off = off; this.len = (int) Math.max(0, Math.min(Math.min(len, a.n - off), Integer.MAX_VALUE - 8)); }
+        Stream(Map<String, Object> d, ByteBuffer a, int off, int len) { this(d, new Buf(a), off, len); }
+        byte[] raw() { byte[] r = new byte[len]; a.get(off, r, 0, len); return r; }
+    }
+    /**
+     * The bytes of a file, with positions as longs: one buffer, or past 2 GB several memory-mapped windows (1 GB each;
+     * tests use small ones). Reading never copies the file onto the heap.
+     */
+    static final class Buf {
+        final ByteBuffer[] w; final long n; final int shift; final long mask;
+        Buf(ByteBuffer b) { this(new ByteBuffer[]{b}, b.limit(), 31); }
+        Buf(ByteBuffer[] w, long n, int shift) { this.w = w; this.n = n; this.shift = shift; mask = (1L << shift) - 1; }
+        /** A file read where it is: one mapping, or 1 GB windows when it is over 2 GB. */
+        static Buf map(java.nio.channels.FileChannel ch) throws IOException {
+            long n = ch.size();
+            if (n < Integer.MAX_VALUE) return new Buf(ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, n));
+            ByteBuffer[] w = new ByteBuffer[(int) ((n + (1L << 30) - 1) >>> 30)];
+            for (int i = 0; i < w.length; i++) { long at = (long) i << 30; w[i] = ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, at, Math.min(1L << 30, n - at)); }
+            return new Buf(w, n, 30);
+        }
+        /** The same bytes in windows of 1 << shift bytes (for tests of the windowed path). */
+        static Buf split(byte[] a, int shift) {
+            ByteBuffer[] w = new ByteBuffer[Math.max(1, (int) ((a.length + (1L << shift) - 1) >>> shift))];
+            for (int i = 0; i < w.length; i++) { int at = i << shift; w[i] = ByteBuffer.wrap(Arrays.copyOfRange(a, at, Math.min(a.length, at + (1 << shift)))); }
+            return new Buf(w, a.length, shift);
+        }
+        int get(long i) { return (w.length == 1 ? w[0].get((int) i) : w[(int) (i >>> shift)].get((int) (i & mask))) & 255; }
+        /** Copies len bytes starting at at into d at off. */
+        void get(long at, byte[] d, int off, int len) {
+            while (len > 0) {
+                ByteBuffer x = w.length == 1 ? w[0] : w[(int) (at >>> shift)];
+                int p = (int) (w.length == 1 ? at : at & mask), k = Math.min(len, x.limit() - p);
+                ByteBuffer c = x.duplicate(); c.position(p); c.get(d, off, k);
+                at += k; off += k; len -= k;
+            }
+        }
+        /** All the bytes, a block at a time. */
+        void writeTo(OutputStream os) throws IOException {
+            byte[] buf = new byte[1 << 16];
+            for (long at = 0; at < n; ) { int k = (int) Math.min(buf.length, n - at); get(at, buf, 0, k); os.write(buf, 0, k); at += k; }
+        }
     }
     static final Charset L1 = StandardCharsets.ISO_8859_1;
     static final byte[] OBJ = "obj".getBytes(L1), TRAILER = "trailer".getBytes(L1), STARTXREF = "startxref".getBytes(L1);
 
-    final ByteBuffer b; final int size;
+    final Buf b; final long size;
     final HashMap<Integer, Object> obj = new HashMap<>();
-    final HashMap<Integer, Integer> gen = new HashMap<>(), at = new HashMap<>(), pageIndex = new HashMap<>();
+    final HashMap<Integer, Integer> gen = new HashMap<>(), pageIndex = new HashMap<>();
+    final HashMap<Integer, Long> at = new HashMap<>(); // where each object was found
     final HashMap<String, Object> trailer = new HashMap<>();
     final ArrayList<Integer> pages = new ArrayList<>();
     final TreeMap<Integer, Object[]> added = new TreeMap<>(); // obj number -> {gen, body}
@@ -49,17 +89,18 @@ final class PdfLite {
     final TreeMap<Integer, ArrayList<Integer>> xobjs = new TreeMap<>();  // page -> drawings that become page content
     /** true: drawings become part of the page, so every renderer and printer shows them; false: editable annotations. */
     boolean flat;
-    int next, startxref = -1;
+    int next; long startxref = -1;
 
     PdfLite(byte[] a) { this(ByteBuffer.wrap(a)); }
+    PdfLite(ByteBuffer buf) { this(new Buf(buf)); }
     @SuppressWarnings("unchecked")
-    PdfLite(ByteBuffer buf) {
-        b = buf; size = buf.limit();
+    PdfLite(Buf buf) {
+        b = buf; size = buf.n;
         Win w = new Win(b, size);
-        TreeMap<Integer, Map<String, Object>> trailers = new TreeMap<>();
-        int from = 0;
-        for (int k = w.find(OBJ, 0); k >= 0; k = w.find(OBJ, from)) { // every "num gen obj", skipping over parsed bodies
-            int[] h = head(k, from);
+        TreeMap<Long, Map<String, Object>> trailers = new TreeMap<>();
+        long from = 0;
+        for (long k = w.find(OBJ, 0); k >= 0; k = w.find(OBJ, from)) { // every "num gen obj", skipping over parsed bodies
+            long[] h = head(k, from);
             if (h == null) { from = k + 3; continue; }
             P p = new P(b, k + 3);
             Object o = p.obj();
@@ -69,9 +110,9 @@ final class PdfLite {
                 if ("/ObjStm".equals(t)) objStm((Stream) o, h[0]);
                 else if ("/XRef".equals(t)) trailers.put(h[0], ((Stream) o).d);
             }
-            put(h[1], h[2], o, h[0]);
+            put((int) h[1], (int) h[2], o, h[0]);
         }
-        for (int k = w.find(TRAILER, 0); k >= 0; k = w.find(TRAILER, k + 7)) {
+        for (long k = w.find(TRAILER, 0); k >= 0; k = w.find(TRAILER, k + 7)) {
             P p = new P(b, k + 7);
             while (p.i < size && rx(p.c(p.i))) p.i++;
             if (!p.at("<<")) continue;
@@ -79,8 +120,8 @@ final class PdfLite {
             if (d instanceof Map) trailers.put(k, (Map<String, Object>) d);
         }
         for (Map<String, Object> d : trailers.values()) trailer.putAll(d);
-        int k = w.last(STARTXREF);
-        if (k >= 0) { Object v = new P(b, k + 9).val(); if (v instanceof Double) startxref = ((Double) v).intValue(); }
+        long k = w.last(STARTXREF);
+        if (k >= 0) { Object v = new P(b, k + 9).val(); if (v instanceof Double) startxref = (long) (double) (Double) v; }
         for (int x : obj.keySet()) next = Math.max(next, x + 1);
         next = Math.max(next, (int) num(trailer.get("/Size")));
         Map<String, Object> cat = dict(trailer.get("/Root"));
@@ -91,36 +132,36 @@ final class PdfLite {
     static boolean rx(int c) { return c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13; }
     static boolean dig(int c) { return c >= '0' && c <= '9'; }
     /** For the "obj" at k: {start, number, generation} if it ends a "number generation obj" header starting at or after from, else null. */
-    int[] head(int k, int from) {
-        if (k + 3 < size) { int c = b.get(k + 3) & 255; if (dig(c) || c == '_' || (c | 32) >= 'a' && (c | 32) <= 'z') return null; } // "obj" must end a word
-        int i = k - 1;
-        if (i < 0 || !rx(b.get(i) & 255)) return null;
-        while (i >= 0 && rx(b.get(i) & 255)) i--;
-        int e = i;
-        while (i >= 0 && e - i < 6 && dig(b.get(i) & 255)) i--;
-        if (e - i < 1 || e - i > 5 || i < 0 || !rx(b.get(i) & 255)) return null; // generation: 1-5 digits after white space
+    long[] head(long k, long from) {
+        if (k + 3 < size) { int c = b.get(k + 3); if (dig(c) || c == '_' || (c | 32) >= 'a' && (c | 32) <= 'z') return null; } // "obj" must end a word
+        long i = k - 1;
+        if (i < 0 || !rx(b.get(i))) return null;
+        while (i >= 0 && rx(b.get(i))) i--;
+        long e = i;
+        while (i >= 0 && e - i < 6 && dig(b.get(i))) i--;
+        if (e - i < 1 || e - i > 5 || i < 0 || !rx(b.get(i))) return null; // generation: 1-5 digits after white space
         int g = Integer.parseInt(new P(b, 0).str(i + 1, e + 1));
-        while (i >= 0 && rx(b.get(i) & 255)) i--;
-        int e2 = i;
-        while (i >= 0 && e2 - i < 9 && dig(b.get(i) & 255)) i--;
+        while (i >= 0 && rx(b.get(i))) i--;
+        long e2 = i;
+        while (i >= 0 && e2 - i < 9 && dig(b.get(i))) i--;
         if (e2 - i < 1 || i + 1 < from) return null;
-        return new int[]{i + 1, Integer.parseInt(new P(b, 0).str(i + 1, e2 + 1)), g};
+        return new long[]{i + 1, Integer.parseInt(new P(b, 0).str(i + 1, e2 + 1)), g};
     }
     /** Byte search through a 1 MB window, so a mapped file is copied block by block, never byte by byte or whole. */
     static final class Win {
-        final ByteBuffer b; final int n; final byte[] w = new byte[1 << 20]; int ws = -1, wl;
-        Win(ByteBuffer b, int n) { this.b = b; this.n = n; }
-        void load(int at) { ws = at; wl = Math.min(w.length, n - at); ByteBuffer d = b.duplicate(); d.position(at); d.get(w, 0, wl); }
+        final Buf b; final long n; final byte[] w = new byte[1 << 20]; long ws = -1; int wl;
+        Win(Buf b, long n) { this.b = b; this.n = n; }
+        void load(long at) { ws = at; wl = (int) Math.min(w.length, n - at); b.get(at, w, 0, wl); }
         boolean match(int o, byte[] k) { for (int j = 0; j < k.length; j++) if (w[o + j] != k[j]) return false; return true; }
-        int find(byte[] k, int from) {
-            for (int i = Math.max(0, from); i + k.length <= n; ) {
+        long find(byte[] k, long from) {
+            for (long i = Math.max(0, from); i + k.length <= n; ) {
                 if (ws < 0 || i < ws || i + k.length > ws + wl) load(i);
-                for (int end = ws + wl - k.length; i <= end; i++) if (w[i - ws] == k[0] && match(i - ws, k)) return i;
+                for (long end = ws + wl - k.length; i <= end; i++) if (w[(int) (i - ws)] == k[0] && match((int) (i - ws), k)) return i;
             }
             return -1;
         }
-        int last(byte[] k) {
-            for (int s = Math.max(0, n - w.length); ; s = Math.max(0, s - w.length + k.length - 1)) {
+        long last(byte[] k) {
+            for (long s = Math.max(0, n - w.length); ; s = Math.max(0, s - w.length + k.length - 1)) {
                 load(s);
                 for (int i = wl - k.length; i >= 0; i--) if (match(i, k)) return s + i;
                 if (s == 0) return -1;
@@ -128,7 +169,7 @@ final class PdfLite {
         }
     }
 
-    void put(int n, int g, Object o, int pos) { Integer old = at.get(n); if (old == null || pos >= old) { obj.put(n, o); gen.put(n, g); at.put(n, pos); } }
+    void put(int n, int g, Object o, long pos) { Long old = at.get(n); if (old == null || pos >= old) { obj.put(n, o); gen.put(n, g); at.put(n, pos); } }
     Object resolve(Object o) { for (int i = 0; o instanceof Ref && i < 32; i++) o = obj.get(((Ref) o).n); return o; }
     @SuppressWarnings("unchecked")
     Map<String, Object> dict(Object o) { o = resolve(o); if (o instanceof Stream) return ((Stream) o).d; return o instanceof Map ? (Map<String, Object>) o : null; }
@@ -145,7 +186,7 @@ final class PdfLite {
         else if (!"/Pages".equals(d.get("/Type"))) pages.add(((Ref) node).n);
     }
 
-    void objStm(Stream st, int pos) {
+    void objStm(Stream st, long pos) {
         byte[] d = decode(st);
         int n = (int) num(st.d.get("/N")), first = (int) num(st.d.get("/First"));
         if (d == null || n <= 0 || n > 200000) return;
@@ -413,8 +454,7 @@ final class PdfLite {
 
     /** Original bytes + incremental update (new annotations, updated page /Annots, xref, trailer). */
     void write(OutputStream os) throws IOException {
-        ByteBuffer d0 = b.duplicate(); d0.position(0); byte[] buf = new byte[1 << 16];
-        while (d0.hasRemaining()) { int k = Math.min(buf.length, d0.remaining()); d0.get(buf, 0, k); os.write(buf, 0, k); }
+        b.writeTo(os);
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         if (size > 0 && b.get(size - 1) != '\n' && b.get(size - 1) != '\r') o.write('\n');
         TreeSet<Integer> touched = new TreeSet<>(annots.keySet()); touched.addAll(xobjs.keySet());
@@ -457,6 +497,7 @@ final class PdfLite {
         x.append("trailer\n<< /Size ").append(next);
         for (String k : new String[]{"/Root", "/Info", "/ID"}) if (trailer.get(k) != null) { x.append(' ').append(k).append(' '); ser(trailer.get(k), x); }
         if (startxref >= 0) x.append(" /Prev ").append(startxref);
+        if (xr >= 10_000_000_000L) throw new IOException("annotations can't be added to a PDF this large (10 GB or more)"); // xref offsets have 10 digits
         x.append(" >>\nstartxref\n").append(xr).append("\n%%EOF\n");
         o.write(x.toString().getBytes(L1));
         o.writeTo(os);
@@ -481,15 +522,16 @@ final class PdfLite {
         void w(byte[] x, int off, int len) throws IOException { os.write(x, off, len); pos += len; }
         void begin(int n) throws IOException { offs.set(n - 1, pos); w(n + " 0 obj\n"); }
         void obj(int n, Object v) throws IOException { begin(n); StringBuilder s = new StringBuilder(); ser(v, s); w(s.append("\nendobj\n").toString()); }
-        void stream(int n, Map<String, Object> d, ByteBuffer a, int off, int len) throws IOException {
+        void stream(int n, Map<String, Object> d, Buf a, long off, int len) throws IOException {
             d.put("/Length", (double) len);
             begin(n); StringBuilder s = new StringBuilder(); ser(d, s); w(s.append("\nstream\n").toString());
-            ByteBuffer c = a.duplicate(); c.position(off); byte[] buf = new byte[1 << 16];
-            for (int left = len; left > 0; left -= buf.length) { int k = Math.min(buf.length, left); c.get(buf, 0, k); w(buf, 0, k); }
+            byte[] buf = new byte[1 << 16];
+            for (int done = 0; done < len; ) { int k = Math.min(buf.length, len - done); a.get(off + done, buf, 0, k); w(buf, 0, k); done += k; }
             w("\nendstream\nendobj\n");
         }
         void finish(int root, Object info) throws IOException {
             long xr = pos;
+            if (xr >= 10_000_000_000L) throw new IOException("the new PDF would be too large (10 GB or more)"); // xref offsets have 10 digits
             StringBuilder x = new StringBuilder("xref\n0 ").append(offs.size() + 1).append("\n0000000000 65535 f\r\n");
             for (long v : offs) x.append(v < 0 ? "0000000000 65535 f\r\n" : String.format(Locale.ROOT, "%010d 00000 n\r\n", v));
             x.append("trailer\n<< /Size ").append(offs.size() + 1).append(" /Root ").append(root).append(" 0 R");
@@ -632,14 +674,15 @@ final class PdfLite {
 
     /** Minimal PDF syntax parser: names are "/Name" strings, strings are byte[], numbers Double. */
     static final class P {
-        final ByteBuffer a; final int n; int i, depth; // depth: arrays and dictionaries open, so deep nesting can't exhaust the stack
-        P(ByteBuffer a, int i) { this.a = a; n = a.limit(); this.i = i; }
+        final Buf a; final long n; long i; int depth; // depth: arrays and dictionaries open, so deep nesting can't exhaust the stack
+        P(Buf a, long i) { this.a = a; n = a.n; this.i = i; }
+        P(ByteBuffer a, int i) { this(new Buf(a), i); }
         P(byte[] a, int i) { this(ByteBuffer.wrap(a), i); }
-        int c(int k) { return a.get(k) & 255; }
-        String str(int s, int e) { byte[] t = new byte[e - s]; for (int j = 0; j < t.length; j++) t[j] = a.get(s + j); return new String(t, L1); }
-        int find(String k, int from) {
+        int c(long k) { return a.get(k); }
+        String str(long s, long e) { byte[] t = new byte[(int) (e - s)]; a.get(s, t, 0, t.length); return new String(t, L1); }
+        long find(String k, long from) {
             outer:
-            for (int x = Math.max(0, from); x <= n - k.length(); x++) {
+            for (long x = Math.max(0, from); x <= n - k.length(); x++) {
                 for (int j = 0; j < k.length(); j++) if (c(x + j) != k.charAt(j)) continue outer;
                 return x;
             }
@@ -657,13 +700,13 @@ final class PdfLite {
             if (i < n && c(i) == 13) i++;
             if (i < n && c(i) == 10) i++;
             Map<String, Object> d = (Map<String, Object>) v;
-            int len = -1;
+            long len = -1;
             if (d.get("/Length") instanceof Double) {
-                len = ((Double) d.get("/Length")).intValue();
+                len = (long) (double) (Double) d.get("/Length");
                 P q = new P(a, Math.min(n, Math.max(i, i + len))); q.skip();
                 if (len < 0 || i + len > n || !q.at("endstream")) len = -1;
             }
-            if (len < 0) { int e = find("endstream", i); len = (e < 0 ? n : e) - i; }
+            if (len < 0) { long e = find("endstream", i); len = (e < 0 ? n : e) - i; }
             Stream s = new Stream(d, a, i, len); i += len;
             return s;
         }
@@ -680,7 +723,7 @@ final class PdfLite {
                         skip();
                         if (i >= n) return d;
                         if (c(i) == '>') { i = Math.min(n, i + 2); return d; }
-                        int s0 = i; Object k = val();
+                        long s0 = i; Object k = val();
                         if (i == s0) i++;
                         if (k instanceof String && ((String) k).startsWith("/")) d.put((String) k, val());
                     }
@@ -695,7 +738,7 @@ final class PdfLite {
                         skip();
                         if (i >= n) return l;
                         if (c(i) == ']') { i++; return l; }
-                        int s0 = i; Object v = val();
+                        long s0 = i; Object v = val();
                         if (i == s0) i++; else l.add(v);
                     }
                 } finally { depth--; }
@@ -726,9 +769,9 @@ final class PdfLite {
                 i++;
                 return o.toByteArray();
             }
-            if (c == '/') { int s0 = i++; while (i < n && !delim(c(i))) i++; return str(s0, i); }
+            if (c == '/') { long s0 = i++; while (i < n && !delim(c(i))) i++; return str(s0, i); }
             if (delim(c)) { i++; return null; }
-            int s0 = i;
+            long s0 = i;
             while (i < n && !delim(c(i))) i++;
             String t = str(s0, i);
             char f = t.charAt(0);
@@ -736,7 +779,7 @@ final class PdfLite {
                 double d;
                 try { d = Double.parseDouble(t); } catch (NumberFormatException e) { return 0d; }
                 if (f >= '0' && f <= '9' && t.indexOf('.') < 0) { // maybe "num gen R"
-                    int save = i; skip(); int g0 = i;
+                    long save = i; skip(); long g0 = i;
                     while (i < n && c(i) >= '0' && c(i) <= '9') i++;
                     if (i > g0 && i - g0 < 7) {
                         int g = Integer.parseInt(str(g0, i)); skip();

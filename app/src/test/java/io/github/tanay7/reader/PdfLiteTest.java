@@ -205,6 +205,84 @@ public class PdfLiteTest {
     }
 
     /** Random truncation and byte corruption must never throw or hang. */
+    static byte[] testdata(String n) throws java.io.IOException {
+        java.io.File f = new java.io.File("../testdata/" + n); if (!f.exists()) f = new java.io.File("testdata/" + n);
+        return java.nio.file.Files.readAllBytes(f.toPath());
+    }
+    static String outlineText(PdfLite L) { StringBuilder s = new StringBuilder(); for (Object[] e : L.outline()) s.append(Arrays.toString(e)).append('\n'); return s.toString(); }
+
+    @Test(timeout = 120000) public void windowedBuffersReadAndWriteLikeOne() throws java.io.IOException {
+        List<byte[]> docs = new ArrayList<>(List.of(classic(fixture()), objectStream()));
+        for (String n : new String[]{"sample.pdf", "annotated-page.pdf", "annotated-editable.pdf", "locked.pdf"}) docs.add(testdata(n));
+        for (byte[] d : docs) for (int shift : new int[]{4, 7, 10, 13}) { // windows of 16 bytes to 8 KB: objects, numbers and keywords cut everywhere
+            PdfLite one = new PdfLite(d), win = new PdfLite(PdfLite.Buf.split(d, shift));
+            String what = d.length + " bytes in windows of " + (1 << shift);
+            assertEquals(what, one.pages, win.pages);
+            assertEquals(what, one.trailer.keySet(), win.trailer.keySet());
+            assertEquals(what, one.startxref, win.startxref);
+            assertEquals(what, one.at, win.at);
+            assertEquals(what, outlineText(one), outlineText(win));
+            for (int p = 0; p < one.pages.size(); p++) assertArrayEquals(what, one.geom(p), win.geom(p), 0f);
+            if (one.pages.isEmpty() || one.encrypted()) continue;
+            one.freeText(0, 40, 40, 12, 0xFFCC0000, "same"); win.freeText(0, 40, 40, 12, 0xFFCC0000, "same");
+            ByteArrayOutputStream x = new ByteArrayOutputStream(), y = new ByteArrayOutputStream();
+            one.write(x); win.write(y);
+            assertArrayEquals(what, x.toByteArray(), y.toByteArray());
+            x.reset(); y.reset(); // and pages rewritten into a new file
+            PdfLite.assemble(List.<Object[]>of(new Object[]{one, 0, 90}), x); PdfLite.assemble(List.<Object[]>of(new Object[]{win, 0, 90}), y);
+            assertArrayEquals(what, x.toByteArray(), y.toByteArray());
+        }
+    }
+
+    @Test(timeout = 300000) public void pdfPastTwoGigabytes() throws java.io.IOException {
+        java.io.File f = java.io.File.createTempFile("big", ".pdf"); f.deleteOnExit();
+        long gap = 2_200_000_000L, x; long[] off = new long[5];
+        try (java.io.RandomAccessFile w = new java.io.RandomAccessFile(f, "rw")) { // a 2.2 GB stream first: a hole in the file, so no disk space
+            StringBuilder h = new StringBuilder("%PDF-1.7\n");
+            off[1] = h.length(); h.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            off[4] = h.length(); h.append("4 0 obj\n<< /Length ").append(gap).append(" >>\nstream\n");
+            w.write(latin1(h.toString()));
+            long pos = h.length() + gap;
+            StringBuilder t = new StringBuilder("\nendstream\nendobj\n");
+            off[2] = pos + t.length(); t.append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+            off[3] = pos + t.length(); t.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R >>\nendobj\n");
+            x = pos + t.length();
+            t.append("xref\n0 5\n0000000000 65535 f\r\n");
+            for (int i = 1; i <= 4; i++) t.append(String.format(java.util.Locale.ROOT, "%010d 00000 n\r\n", off[i]));
+            t.append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").append(x).append("\n%%EOF\n");
+            w.seek(pos); w.write(latin1(t.toString()));
+        }
+        PdfLite L;
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(f.toPath())) { L = new PdfLite(PdfLite.Buf.map(ch)); }
+        assertEquals(List.of(3), L.pages);
+        assertEquals(x, L.startxref);
+        assertEquals(off[3], (long) L.at.get(3));
+        assertArrayEquals(new float[]{0, 0, 600, 800}, Arrays.copyOf(L.geom(0), 4), 0f);
+        L.freeText(0, 50, 50, 12, 0xFFCC0000, "past 2 GB");
+        long size = L.size;
+        ByteArrayOutputStream tail = new ByteArrayOutputStream();
+        long[] count = {0};
+        L.write(new java.io.OutputStream() { // the original bytes are only counted; the update is kept
+            @Override public void write(int c) { if (count[0]++ >= size) tail.write(c); }
+            @Override public void write(byte[] b, int o, int n) { for (int i = 0; i < n; i++) write(b[o + i]); }
+        });
+        assertEquals(size + tail.size(), count[0]);
+        String u = new String(tail.toByteArray(), StandardCharsets.ISO_8859_1);
+        Matcher m = Pattern.compile("(\\d+) 1\\n(\\d{10}) (\\d{5}) n\r\n").matcher(u);
+        int entries = 0;
+        while (m.find()) { // every new object is where the xref says, past 2 GB
+            long at = Long.parseLong(m.group(2));
+            assertTrue(at > Integer.MAX_VALUE);
+            assertTrue(u.startsWith(m.group(1) + " " + Integer.parseInt(m.group(3)) + " obj", (int) (at - size)));
+            entries++;
+        }
+        assertTrue(entries >= 2); // the annotation and the page that lists it
+        Matcher sx = Pattern.compile("startxref\\n(\\d+)\\n%%EOF\\n$").matcher(u);
+        assertTrue(sx.find());
+        assertTrue(u.startsWith("xref", (int) (Long.parseLong(sx.group(1)) - size)));
+        assertTrue(u.contains("/Prev " + x));
+    }
+
     @Test(timeout = 60000) public void deepNestingAndFlateBombsStayBounded() {
         // nesting far deeper than any real file is read flat instead of exhausting the stack
         assertTrue(new PdfLite.P(latin1("[".repeat(200_000) + "]".repeat(200_000)), 0).val() instanceof List);
