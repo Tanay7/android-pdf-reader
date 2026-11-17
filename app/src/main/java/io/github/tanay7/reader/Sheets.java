@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
@@ -40,11 +41,61 @@ final class Sheets {
     private Sheets() { }
     static final int MAX_COLS = 16384, MAX_ROWS = 1 << 24; // Excel's own limits are 16,384 columns and 1,048,576 rows
 
-    /** A sheet: its name, and the file of its cells (a cell file; or a CSV/TSV file read as it is, cells split at sep). */
+    /**
+     * A sheet: its name, and the file of its cells (a cell file; or a CSV/TSV file read as it is, cells split at sep);
+     * part: where it is in its workbook (an .xlsx sheet's part name; an OpenDocument table's place, from 0), to save it.
+     */
     static final class Sheet {
-        final String name; final File file; final boolean csv; final char sep;
-        Sheet(String name, File file, boolean csv, char sep) { this.name = name; this.file = file; this.csv = csv; this.sep = sep; }
+        final String name, part; final File file; final boolean csv; final char sep;
+        Sheet(String name, File file, boolean csv, char sep) { this(name, file, csv, sep, null); }
+        Sheet(String name, File file, boolean csv, char sep, String part) { this.name = name; this.file = file; this.csv = csv; this.sep = sep; this.part = part; }
     }
+    /**
+     * What a sheet's cell file doesn't hold, in files beside it: its formulas ("sheetN.f": row, column, formula, by row)
+     * and the cells that can't be changed here ("sheetN.locks": first row and column, last row and column, why).
+     */
+    static final class Extras implements Closeable {
+        final java.io.Writer f; final File locks; final StringBuilder lk = new StringBuilder();
+        Extras(File cells) throws IOException { f = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(side(cells, ".f")), StandardCharsets.UTF_8), 1 << 16); locks = side(cells, ".locks"); }
+        void formula(int r, int c, String text) throws IOException { f.write(r + "\t" + c + "\t" + esc(text) + "\n"); }
+        void lock(int r1, int c1, int r2, int c2, String why) { lk.append(r1).append('\t').append(c1).append('\t').append(r2).append('\t').append(c2).append('\t').append(why).append('\n'); }
+        void lock(String ref, String why) { int[] q = range(ref); if (q != null) lock(q[0], q[1], q[2], q[3], why); }
+        @Override public void close() throws IOException { f.close(); java.nio.file.Files.write(locks.toPath(), lk.toString().getBytes(StandardCharsets.UTF_8)); }
+    }
+    static File side(File cells, String ext) { return new File(cells.getPath().replaceAll("\\.cells$", "") + ext); }
+    /** "A1:C3" or "B2" as {first row, first column, last row, last column} (from 0); null if it isn't a range of cells. */
+    static int[] range(String ref) {
+        if (ref == null) return null;
+        String[] p = ref.split(":", -1);
+        int[] a = address(p[0]), b = p.length == 2 ? address(p[1]) : a;
+        if (p.length > 2 || a == null || b == null || a[0] < 0 || a[1] < 0 || b[0] < 0 || b[1] < 0) return null;
+        return new int[]{Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])};
+    }
+    /** Locks file lines as {r1, c1, r2, c2} and their reasons. */
+    static List<int[]> locks(File cells, List<String> why) {
+        ArrayList<int[]> out = new ArrayList<>();
+        try {
+            for (String line : java.nio.file.Files.readAllLines(side(cells, ".locks").toPath(), StandardCharsets.UTF_8)) {
+                String[] p = line.split("\t", 5);
+                if (p.length == 5) { out.add(new int[]{Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3])}); why.add(p[4]); }
+            }
+        } catch (IOException | NumberFormatException e) { /* none */ }
+        return out;
+    }
+    /** A cell's formula as kept by Extras ("" for a formula shared from another cell); null if it has none. */
+    static String formula(File cells, int r, int c) {
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new InputStreamReader(new FileInputStream(side(cells, ".f")), StandardCharsets.UTF_8), 1 << 16)) {
+            for (String line; (line = in.readLine()) != null; ) {
+                int a = line.indexOf('\t'), b = line.indexOf('\t', a + 1);
+                if (a < 0 || b < 0) continue;
+                int lr = Integer.parseInt(line.substring(0, a));
+                if (lr > r) break;
+                if (lr == r && Integer.parseInt(line.substring(a + 1, b)) == c) return unesc(line.substring(b + 1));
+            }
+        } catch (IOException | NumberFormatException e) { /* none */ }
+        return null;
+    }
+    static final int ALL = Integer.MAX_VALUE; // a lock's last row or column: to the end
 
     // ---------- cell files ----------
     static String esc(String v) {
@@ -109,29 +160,34 @@ final class Sheets {
             ZipEntry e = path == null ? null : z.getEntry(path);
             if (e == null || state != null && !state.equals("visible")) continue;
             File f = new File(dir, "sheet" + out.size() + ".cells");
-            try (CellWriter w = new CellWriter(f); Reader r = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) {
+            try (CellWriter w = new CellWriter(f); Extras x = new Extras(f); Reader r = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) {
                 char[] buf = new char[chunk]; StringBuilder pend = new StringBuilder(); int[] prev = {-1};
                 for (int k; (k = r.read(buf)) > 0; ) {
                     pend.append(buf, 0, k); seen += k;
                     int cut = Docs.rowsEnd(pend);
-                    if (cut > 0) { xlsxRows(pend.substring(0, cut), w, prev, ss, st, d1904); pend.delete(0, cut); }
+                    if (cut > 0) { xlsxRows(pend.substring(0, cut), w, prev, ss, st, d1904, x); pend.delete(0, cut); }
                     else if (pend.length() > Docs.CAP) throw new IOException("the file is too large to open here"); // a single row this long
                     if (progress != null) progress.accept(seen);
                 }
-                xlsxRows(pend.toString(), w, prev, ss, st, d1904);
+                xlsxRows(pend.toString(), w, prev, ss, st, d1904, x);
+                xlsxTail(z, path, pend.toString(), x);
             }
             String name = Docs.attr(a, "name");
-            out.add(new Sheet(name == null ? "Sheet " + (out.size() + 1) : name, f, false, '\t'));
+            out.add(new Sheet(name == null ? "Sheet " + (out.size() + 1) : name, f, false, '\t', path));
         }
         if (out.isEmpty()) throw new IOException("there are no sheets in this file");
         return out;
     }
-    /** The cells of whole rows of sheet XML, where they are; prev[0]: the last row seen (rows may leave out their number). */
-    static void xlsxRows(String x, CellWriter w, int[] prev, List<String> ss, Docs.Styles st, boolean d1904) throws IOException {
-        Matcher r = Docs.ROW.matcher(x);
+    /**
+     * The cells of whole rows of sheet XML, where they are; prev[0]: the last row seen (rows may leave out their number).
+     * x (if any) gets the formulas, and the cells a change would break: the first cell of a formula filled into others
+     * (they share its text), array formulas and data tables; rows or cells out of order lock the whole sheet.
+     */
+    static void xlsxRows(String s, CellWriter w, int[] prev, List<String> ss, Docs.Styles st, boolean d1904, Extras x) throws IOException {
+        Matcher r = Docs.ROW.matcher(s);
         while (r.find()) {
             int row = Docs.toInt(Docs.attr(r.group(1), "r"), prev[0] + 2) - 1;
-            if (row <= prev[0] || row >= MAX_ROWS) row = Math.min(prev[0] + 1, MAX_ROWS - 1);
+            if (row <= prev[0] || row >= MAX_ROWS) { row = Math.min(prev[0] + 1, MAX_ROWS - 1); if (x != null) x.lock(0, 0, ALL, ALL, "order"); }
             prev[0] = row;
             if (r.group(2) == null) continue;
             Matcher c = Docs.CELL.matcher(r.group(2));
@@ -140,10 +196,53 @@ final class Sheets {
                 String ref = Docs.attr(c.group(1), "r");
                 int col = ref != null ? Docs.column(ref) - 1 : last + 1;
                 if (col < 0) col = last + 1;
+                if (col <= last || col >= MAX_COLS) { if (x != null) x.lock(0, 0, ALL, ALL, "order"); col = Math.max(col, last + 1); }
                 last = col;
                 w.add(col, Docs.value(c.group(1), c.group(2), ss, st, d1904));
+                if (x != null && c.group(2) != null && c.group(2).contains("f")) {
+                    Matcher f = Docs.F.matcher(c.group(2));
+                    if (!f.find()) continue;
+                    String t = Docs.attr(f.group(1), "t"), fref = Docs.attr(f.group(1), "ref"), text = f.group(2) == null ? "" : Docs.xdec(Docs.unescape(f.group(2)));
+                    x.formula(row, col, text.isEmpty() ? "" : "=" + text);
+                    if ("shared".equals(t) && fref != null) x.lock(row, col, row, col, "shared");
+                    else if (("array".equals(t) || "dataTable".equals(t)) && fref != null) { int[] q = range(fref); if (q != null && (q[0] != q[2] || q[1] != q[3])) x.lock(q[0], q[1], q[2], q[3], "array"); }
+                }
             }
             w.row(row);
+        }
+    }
+    /**
+     * What follows a sheet's rows: protection (the whole sheet is locked), merged cells (all but the first), and from
+     * the parts it points to, its tables' header and totals rows (their names belong to the table) and pivot tables.
+     */
+    static void xlsxTail(ZipFile z, String path, String tail, Extras x) throws IOException {
+        int at = tail.lastIndexOf("sheetData>");
+        String t = at < 0 ? tail : tail.substring(at);
+        Matcher p = Pattern.compile("<(?:\\w+:)?sheetProtection\\b([^>]*)>").matcher(t);
+        if (p.find() && String.valueOf(Docs.attr(p.group(1), "sheet")).matches("1|true")) x.lock(0, 0, ALL, ALL, "protected");
+        Matcher m = Pattern.compile("<(?:\\w+:)?mergeCell\\b([^>]*)>").matcher(t);
+        while (m.find()) {
+            int[] q = range(Docs.attr(m.group(1), "ref"));
+            if (q == null) continue;
+            if (q[3] > q[1]) x.lock(q[0], q[1] + 1, q[0], q[3], "merged");
+            if (q[2] > q[0]) x.lock(q[0] + 1, q[1], q[2], q[3], "merged");
+        }
+        int slash = path.lastIndexOf('/');
+        String dir = path.substring(0, slash + 1);
+        Map<String, String> rels = Docs.rels(Docs.utf8(Docs.entry(z, dir + "_rels/" + path.substring(slash + 1) + ".rels")), dir);
+        for (String part : rels.values()) {
+            if (part.contains("/tables/")) {
+                Matcher a = Pattern.compile("<(?:\\w+:)?table\\b([^>]*)>").matcher(Docs.utf8(Docs.entry(z, part)));
+                if (!a.find()) continue;
+                int[] q = range(Docs.attr(a.group(1), "ref"));
+                if (q == null) continue;
+                int head = Docs.toInt(Docs.attr(a.group(1), "headerRowCount"), 1), tot = Docs.toInt(Docs.attr(a.group(1), "totalsRowCount"), 0);
+                if (head > 0) x.lock(q[0], q[1], Math.min(q[2], q[0] + head - 1), q[3], "table");
+                if (tot > 0) x.lock(Math.max(q[0], q[2] - tot + 1), q[1], q[2], q[3], "table");
+            } else if (part.contains("/pivotTables/")) {
+                Matcher a = Pattern.compile("<(?:\\w+:)?location\\b([^>]*)>").matcher(Docs.utf8(Docs.entry(z, part)));
+                if (a.find()) x.lock(Docs.attr(a.group(1), "ref"), "pivot");
+            }
         }
     }
     /** An old Excel workbook (.xls): each visible worksheet into a cell file in dir. */
@@ -190,14 +289,14 @@ final class Sheets {
                 if (progress != null) progress.accept(seen);
             }
             s.feed(pend, pend.length());
-        } finally { if (s.w != null) s.w.close(); }
+        } finally { s.close(); }
         if (s.out.isEmpty()) throw new IOException("there are no sheets in this file");
         return s.out;
     }
     /** The OpenDocument reader's state between pieces of the XML. */
     static final class Ods {
         final File dir; final ArrayList<Sheet> out = new ArrayList<>();
-        CellWriter w; String name; boolean sheets, inCell; int tables, note, row, col, rowRep = 1, colRep = 1; StringBuilder text = new StringBuilder(); String value;
+        CellWriter w; Extras ex; String name, value, formula; boolean sheets, inCell, covered; int tables, note, row, col, rowRep = 1, colRep = 1, mCols, mRows; StringBuilder text = new StringBuilder();
         Ods(File dir) { this.dir = dir; }
         void feed(CharSequence x, int end) throws IOException {
             Matcher m = Docs.TAG.matcher(x).region(0, end);
@@ -208,7 +307,10 @@ final class Sheets {
                     case "office:spreadsheet": sheets = !close; break;
                     case "table:table":
                         if (!sheets) break;
-                        if (!close) { if (tables == 0) start(Docs.attr(a, "table:name")); if (!empty) tables++; else if (tables == 0) finish(); }
+                        if (!close) {
+                            if (tables == 0) { start(Docs.attr(a, "table:name")); if ("true".equals(Docs.attr(a, "table:protected"))) ex.lock(0, 0, ALL, ALL, "protected"); }
+                            if (!empty) tables++; else if (tables == 0) finish();
+                        }
                         else if (--tables == 0) finish();
                         break;
                     case "table:table-row":
@@ -222,6 +324,8 @@ final class Sheets {
                             colRep = Math.max(1, Math.min(Docs.toInt(Docs.attr(a, "table:number-columns-repeated"), 1), MAX_COLS));
                             text.setLength(0); inCell = !empty;
                             value = first(Docs.attr(a, "office:string-value"), Docs.attr(a, "office:date-value"), Docs.attr(a, "office:time-value"), Docs.attr(a, "office:boolean-value"), Docs.attr(a, "office:value"));
+                            formula = Docs.attr(a, "table:formula"); covered = tag.equals("table:covered-table-cell");
+                            mCols = Docs.toInt(Docs.attr(a, "table:number-matrix-columns-spanned"), 1); mRows = Docs.toInt(Docs.attr(a, "table:number-matrix-rows-spanned"), 1);
                         }
                         if (close || empty) { endCell(); inCell = false; }
                         break;
@@ -238,12 +342,22 @@ final class Sheets {
         void start(String n) throws IOException {
             if (w != null) finish();
             name = n == null ? "Sheet " + (out.size() + 1) : n; row = 0;
-            w = new CellWriter(new File(dir, "sheet" + out.size() + ".cells"));
+            File f = new File(dir, "sheet" + out.size() + ".cells");
+            w = new CellWriter(f); ex = new Extras(f);
         }
-        void finish() throws IOException { if (w == null) return; w.close(); out.add(new Sheet(name, new File(dir, "sheet" + out.size() + ".cells"), false, '\t')); w = null; }
-        void endCell() {
-            String v = text.length() > 0 ? text.toString() : value == null ? "" : value;
+        void finish() throws IOException {
+            if (w == null) return;
+            w.close(); ex.close(); w = null; ex = null;
+            out.add(new Sheet(name, new File(dir, "sheet" + out.size() + ".cells"), false, '\t', String.valueOf(out.size()))); // part: its place among the tables
+        }
+        void close() throws IOException { if (w != null) w.close(); if (ex != null) ex.close(); }
+        void endCell() throws IOException {
+            String v = text.length() > 0 ? text.toString() : value != null ? value : formula != null ? excel(formula) : ""; // a formula not yet calculated: itself
             if (!v.isEmpty()) for (int k = 0; k < Math.min(colRep, 1024) && col + k < MAX_COLS; k++) w.add(col + k, v); // a value repeated across cells
+            int c2 = (int) Math.min((long) col + colRep - 1, MAX_COLS - 1), r2 = (int) Math.min((long) row + rowRep - 1, MAX_ROWS - 1);
+            if (covered) ex.lock(row, col, r2, c2, "merged"); // hidden under a merged cell
+            if ((long) mCols * mRows > 1) ex.lock(row, col, row + mRows - 1, col + mCols - 1, "array");
+            if (formula != null && rowRep == 1) for (int k = 0; k < Math.min(colRep, 1024) && col + k < MAX_COLS; k++) ex.formula(row, col + k, excel(formula));
             col = (int) Math.min((long) col + colRep, MAX_COLS);
         }
         void endRow() throws IOException {
@@ -255,6 +369,42 @@ final class Sheets {
                 w.row(row);
             }
         }
+    }
+
+    /** An OpenDocument formula as Excel writes it: "of:=SUM([.A1:.B2];[$Sheet2.C3])" becomes "=SUM(A1:B2,Sheet2!C3)". */
+    static String excel(String f) {
+        int c = f.indexOf(':');
+        if (c > 0 && c < 8 && f.length() > c + 1 && f.charAt(c + 1) == '=') { boolean xl = f.startsWith("msoxl:"); f = f.substring(c + 1); if (xl) return f; } // of:, ooow:, msoxl:
+        StringBuilder o = new StringBuilder(f.length());
+        for (int i = 0; i < f.length(); i++) {
+            char ch = f.charAt(i);
+            if (ch == '"') { // text, as it is ("" is a quote)
+                int e = i + 1;
+                while (e < f.length()) { if (f.charAt(e) == '"') { if (e + 1 < f.length() && f.charAt(e + 1) == '"') { e += 2; continue; } break; } e++; }
+                o.append(f, i, Math.min(e + 1, f.length())); i = e;
+            } else if (ch == '[') { // a reference: [.A1], [.A1:.B2], [$Sheet2.A1], ['My sheet'.A1]
+                int e = i + 1; boolean q = false;
+                while (e < f.length() && (q || f.charAt(e) != ']')) { if (f.charAt(e) == '\'') q = !q; e++; }
+                if (e >= f.length()) { o.append(f, i, f.length()); break; }
+                StringBuilder r = new StringBuilder(); String sheet = null; int from = i + 1; boolean firstPart = true;
+                for (int j = i + 1; j <= e; j++) {
+                    if (j < e && f.charAt(j) == '\'') { q = !q; continue; }
+                    if (j < e && (q || f.charAt(j) != ':')) continue;
+                    String part = f.substring(from, j); from = j + 1;
+                    if (part.startsWith("$")) part = part.substring(1);
+                    int dot = -1; boolean qq = false;
+                    for (int k = 0; k < part.length(); k++) { if (part.charAt(k) == '\'') qq = !qq; else if (part.charAt(k) == '.' && !qq) dot = k; }
+                    String sh = dot < 0 ? null : part.substring(0, dot), cell = part.substring(dot + 1);
+                    if (sh != null && sh.startsWith("$")) sh = sh.substring(1);
+                    if (!firstPart) r.append(':');
+                    if (sh != null && !sh.isEmpty() && (firstPart || !sh.equals(sheet))) r.append(sh).append('!');
+                    if (firstPart) sheet = sh;
+                    r.append(cell); firstPart = false;
+                }
+                o.append(r); i = e;
+            } else o.append(ch == ';' ? ',' : ch);
+        }
+        return o.toString();
     }
 
     // ---------- CSV and TSV ----------
@@ -435,26 +585,26 @@ final class Sheets {
      * once and ending at (r, c) itself; null if there is none, or stop says to give up. Rows still being counted are
      * waited for. Reads the file a block at a time, past the table's cache; at hears the row reached now and then.
      */
-    static int[] find(Table t, String q, int r, int c, int d, BooleanSupplier stop, IntConsumer at) {
-        Cursor cu = new Cursor(t);
+    static int[] find(Table t, NavigableMap<Long, String> ed, String q, int r, int c, int d, BooleanSupplier stop, IntConsumer at) {
+        Cursor cu = new Cursor(t, ed);
         int x = cellIn(cu.row(r), q, d > 0 ? c + 1 : c - 1, d > 0 ? Integer.MAX_VALUE : 0, d);
         if (x >= 0) return new int[]{r, x};
         if (d > 0) {
-            for (int i = r + 1; waitFor(t, i, stop); i++) if ((x = cellIn(cu.row(i), q, 0, Integer.MAX_VALUE, 1)) >= 0) return new int[]{i, x}; else if (at != null && (i & 4095) == 0) at.accept(i);
+            for (int i = r + 1; waitFor(t, cu.extra, i, stop); i++) if ((x = cellIn(cu.row(i), q, 0, Integer.MAX_VALUE, 1)) >= 0) return new int[]{i, x}; else if (at != null && (i & 4095) == 0) at.accept(i);
             for (int i = 0; i < r && !stop.getAsBoolean(); i++) if ((x = cellIn(cu.row(i), q, 0, Integer.MAX_VALUE, 1)) >= 0) return new int[]{i, x}; else if (at != null && (i & 4095) == 0) at.accept(i);
         } else {
             for (int i = r - 1; i >= 0 && !stop.getAsBoolean(); i--) if ((x = cellIn(cu.row(i), q, Integer.MAX_VALUE, 0, -1)) >= 0) return new int[]{i, x}; else if (at != null && (i & 4095) == 0) at.accept(i);
-            if (!waitFor(t, Integer.MAX_VALUE, stop) && !t.done) return null; // the last rows: once all are counted
-            for (int i = t.rows() - 1; i > r && !stop.getAsBoolean(); i--) if ((x = cellIn(cu.row(i), q, Integer.MAX_VALUE, 0, -1)) >= 0) return new int[]{i, x}; else if (at != null && (i & 4095) == 0) at.accept(i);
+            if (!waitFor(t, 0, Integer.MAX_VALUE, stop) && !t.done) return null; // the last rows: once all are counted
+            for (int i = Math.max(t.rows(), cu.extra) - 1; i > r && !stop.getAsBoolean(); i--) if ((x = cellIn(cu.row(i), q, Integer.MAX_VALUE, 0, -1)) >= 0) return new int[]{i, x}; else if (at != null && (i & 4095) == 0) at.accept(i);
         }
         if (stop.getAsBoolean()) return null;
         x = cellIn(cu.row(r), q, d > 0 ? 0 : Integer.MAX_VALUE, c, d); // round to where it started
         return x >= 0 ? new int[]{r, x} : null;
     }
     /** The first max cells, row by row, whose values hold q, ignoring case (their values go to values); fewer when stop says to give up. */
-    static List<int[]> findAll(Table t, String q, int max, List<String> values, BooleanSupplier stop, IntConsumer at) {
-        ArrayList<int[]> out = new ArrayList<>(); Cursor cu = new Cursor(t);
-        for (int i = 0; out.size() < max && waitFor(t, i, stop); i++) {
+    static List<int[]> findAll(Table t, NavigableMap<Long, String> ed, String q, int max, List<String> values, BooleanSupplier stop, IntConsumer at) {
+        ArrayList<int[]> out = new ArrayList<>(); Cursor cu = new Cursor(t, ed);
+        for (int i = 0; out.size() < max && waitFor(t, cu.extra, i, stop); i++) {
             String[] row = cu.row(i);
             for (int j = 0; j < row.length && out.size() < max; j++) if (!row[j].isEmpty() && Core.scan(row[j], q, 0, 1) >= 0) { out.add(new int[]{i, j}); values.add(row[j]); }
             if (at != null && (i & 4095) == 0) at.accept(i);
@@ -467,24 +617,37 @@ final class Sheets {
         for (int j = from; j >= 0 && (d > 0 ? j <= to : j >= to); j += d) if (!row[j].isEmpty() && Core.scan(row[j], q, 0, 1) >= 0) return j;
         return -1;
     }
-    /** Whether row i is in the table, waiting while rows are still being counted; false also when stop says to give up. */
-    static boolean waitFor(Table t, int i, BooleanSupplier stop) {
+    /** Whether row i is in the table (or in rows changed past it, up to extra), waiting while rows are still being counted; false also when stop says to give up. */
+    static boolean waitFor(Table t, int extra, int i, BooleanSupplier stop) {
         while (i >= t.rows()) {
-            if (t.done) return i < t.rows();
+            if (t.done) return i < Math.max(t.rows(), extra) && !stop.getAsBoolean();
             if (stop.getAsBoolean()) return false;
             try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
         }
         return !stop.getAsBoolean();
     }
-    /** Rows read in order, a block at a time. */
+    /** Rows read in order, a block at a time, with the changes not yet saved (ed, may be null); extra: the rows those reach. */
     private static final class Cursor {
-        final Table t; String[][] b; int k = -1;
-        Cursor(Table t) { this.t = t; }
+        final Table t; final NavigableMap<Long, String> ed; final int extra; String[][] b; int k = -1;
+        Cursor(Table t, NavigableMap<Long, String> ed) { this.t = t; this.ed = ed; extra = ed == null || ed.isEmpty() ? 0 : SheetSave.row(ed.lastKey()) + 1; }
         String[] row(int i) {
-            if (i < 0 || i >= t.rows()) return new String[0];
-            if (i / Table.BLOCK != k) { k = i / Table.BLOCK; b = t.block(k); }
-            return i % Table.BLOCK < b.length ? b[i % Table.BLOCK] : new String[0];
+            String[] base = new String[0];
+            if (i >= 0 && i < t.rows()) {
+                if (i / Table.BLOCK != k) { k = i / Table.BLOCK; b = t.block(k); }
+                if (i % Table.BLOCK < b.length) base = b[i % Table.BLOCK];
+            }
+            return i < 0 ? base : overlay(base, ed, i);
         }
+    }
+    /** A row's cells with the changes in ed (null: none) for row i. */
+    static String[] overlay(String[] base, NavigableMap<Long, String> ed, int i) {
+        if (ed == null || ed.isEmpty()) return base;
+        NavigableMap<Long, String> m = SheetSave.inRow(ed, i);
+        if (m.isEmpty()) return base;
+        String[] o = Arrays.copyOf(base, Math.max(base.length, SheetSave.col(m.lastKey()) + 1));
+        for (int j = base.length; j < o.length; j++) o[j] = "";
+        for (Map.Entry<Long, String> e : m.entrySet()) o[SheetSave.col(e.getKey())] = e.getValue();
+        return o;
     }
 
     static String[][] cellRows(String text) {
@@ -520,6 +683,7 @@ final class Sheets {
                 out.add(f.size() == 1 && f.get(0).isEmpty() ? new String[0] : f.toArray(new String[0])); f.clear();
             } else { c.append(x); if (x != '\r') start = false; }
         }
+        if (!q && c.length() > 0 && c.charAt(c.length() - 1) == '\r') c.setLength(c.length() - 1); // a last line ending in a lone CR: a line break
         if (out.size() < max && (c.length() > 0 || !f.isEmpty())) { f.add(c.toString()); out.add(f.toArray(new String[0])); }
         return out.toArray(new String[0][]);
     }

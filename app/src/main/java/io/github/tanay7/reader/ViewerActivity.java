@@ -257,7 +257,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (in.getBooleanExtra("temp", false)) inRecents = false; // unpacked from an archive or an e-mail: not worth keeping in Recent
             if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : MainActivity.kind(name), null);
             if (!pdf && !in.getBooleanExtra("astext", false) && SheetActivity.TYPES.contains(ext())) { // a spreadsheet: the grid (its "View as text" comes back here)
-                startActivity(new Intent(this, SheetActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("temp", in.getBooleanExtra("temp", false)));
+                startActivity(new Intent(this, SheetActivity.class).setData(uri).putExtra("temp", in.getBooleanExtra("temp", false))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | (writable && "content".equals(uri.getScheme()) ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0))); // it can save changes where this could
                 finish();
                 return;
             }

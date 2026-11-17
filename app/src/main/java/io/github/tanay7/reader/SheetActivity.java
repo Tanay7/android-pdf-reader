@@ -5,11 +5,14 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.provider.OpenableColumns;
+import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.format.Formatter;
@@ -23,12 +26,15 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.textclassifier.TextClassifier;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedDispatcher;
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
@@ -40,37 +46,56 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
 import java.util.zip.ZipFile;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Spreadsheets as a grid: Excel (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlt), OpenDocument (.ods, .ots, .fods, .sxc) and
  * CSV/TSV files. A workbook's sheets are written into cell files in the cache, in pieces; a CSV file is read where it
  * is. Rows are counted in the background and read a block at a time as they come into view, so a sheet of any length
- * opens at once. Tabs at the bottom switch sheets; the bar at the top shows the chosen cell's value (tap the cell or
- * the bar again for all of it, long-press to copy it); find, go to a cell and the text view are in the menu.
+ * opens at once. Tabs at the bottom switch sheets; the bar at the top shows the chosen cell's value. Tap the chosen
+ * cell (or the bar) to change it, in all but old .xls and .sxc files: changes show at once, marked, until Save writes
+ * them into the file (SheetSave). What is written is read back and checked before it replaces the file.
  */
 public class SheetActivity extends Activity implements SheetView.Host {
     /** The file types this screen shows (ViewerActivity sends them here, except with "astext": "View as text"). */
     static final Set<String> TYPES = Set.of("xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "ods", "ots", "fods", "sxc", "csv", "tsv");
     static final int FIND = 1, NEXT = 2, PREV = 3, RESULTS = 4, STOP = 5, GOTO = 6, SHEETS = 7, BIGGER = 8, SMALLER = 9, FREEZE = 10, TEXT = 11, SAVEAS = 12,
-            THEME = 13, ABOUT = 14, RQ_SAVEAS = 1, MAXHITS = 500;
+            THEME = 13, ABOUT = 14, EDIT = 15, SAVE = 16, UNDO = 17, REDO = 18, DISCARD = 19, RQ_SAVEAS = 1, MAXHITS = 500;
+    /** Why a cell can't be changed here, by the reason Sheets keeps for it. */
+    static final Map<String, String> WHY = Map.of(
+            "shared", "This cell's formula was filled into other cells, which share it. Change it in Excel or LibreOffice.",
+            "array", "This cell is part of an array formula. Change it in Excel or LibreOffice.",
+            "table", "This is a table's header or totals row: the table's column names come from it. Change it in Excel or LibreOffice.",
+            "pivot", "This cell is part of a pivot table, which Excel or LibreOffice fills in.",
+            "merged", "This cell is hidden under a merged cell. Change the merged cell itself (its first cell).",
+            "protected", "This sheet is protected.",
+            "order", "This sheet's rows or cells are stored out of order, so it can't be changed here.");
 
-    Uri uri; String name, ext, query, busy, count; int[] th, want; boolean inRecents, restored;
-    File work, src, side; final ParcelFileDescriptor[] held = {null}; // work: the sheets' cell files; src and held: the file read in place
+    Uri uri; String name, ext, kind = "", query, busy, count, utf16; int[] th, want; boolean inRecents, restored, writable, saving, leaving;
+    File work, src, side; int gen; final ParcelFileDescriptor[] held = {null}; // work: the sheets' cell files ("v" + gen); src and held: the file read in place
     final List<Sheets.Sheet> sheets = new ArrayList<>(); int cur = -1;
     Sheets.Table table; SheetView grid; TextView bar, msg; LinearLayout tabs; HorizontalScrollView tabBar;
+    final HashMap<Integer, TreeMap<Long, String>> edits = new HashMap<>(); // changes not yet saved, by sheet, by SheetSave.key
+    final HashMap<Integer, ArrayDeque<Object[]>> undo = new HashMap<>(), redo = new HashMap<>(); // by sheet: {key, before (null: unchanged), after}
+    final List<int[]> locks = new ArrayList<>(); final List<String> why = new ArrayList<>(); // the shown sheet's cells that can't be changed
     volatile int job; volatile boolean closed; // a newer search, another sheet, or leaving stops a running search
-    /** One file read into sheets at a time: a screen restarted (a theme change) waits for the old one to stop writing. */
+    /** One file read or written at a time: a screen restarted (a theme change) waits for the old one to stop. */
     static final Object WRITING = new Object();
 
     @Override protected void onCreate(Bundle b) {
@@ -83,24 +108,26 @@ public class SheetActivity extends Activity implements SheetView.Host {
         name = Ui.name(this, uri); ext = ViewerActivity.ext(this, uri, name);
         setTitle(name);
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
         th = Ui.colors(this);
-        if ("file".equals(uri.getScheme())) inRecents = true; // from the built-in browser
-        else try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); inRecents = true; } catch (Exception ignored) { }
+        writable = (in.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
+        if ("file".equals(uri.getScheme())) { inRecents = true; writable = new File(uri.getPath()).canWrite(); } // from the built-in browser
+        else for (int f : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION})
+            try { getContentResolver().takePersistableUriPermission(uri, f); inRecents = true; writable |= f != Intent.FLAG_GRANT_READ_URI_PERMISSION; break; } catch (Exception ignored) { }
         if (!inRecents && "content".equals(uri.getScheme())) // kept by the document viewer, or in a folder picked in the file browser
             for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions())
-                if (p.isReadPermission() && (uri.equals(p.getUri()) || uri.toString().startsWith(p.getUri().toString() + "/document/"))) inRecents = true;
-        if (in.getBooleanExtra("temp", false)) inRecents = false; // unpacked from an archive or an e-mail: not worth keeping in Recent
+                if (p.isReadPermission() && (uri.equals(p.getUri()) || uri.toString().startsWith(p.getUri().toString() + "/document/"))) { inRecents = true; writable |= p.isWritePermission(); }
+        if (in.getBooleanExtra("temp", false)) { inRecents = false; writable = false; } // unpacked from an archive or an e-mail: Save as only
         if (inRecents) Ui.addRecent(this, uri, name, MainActivity.kind(name), null);
         if (Ui.prefs(this).getBoolean("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        String key = Integer.toHexString(uri.toString().hashCode());
-        work = new File(new File(getCacheDir(), "sheets"), key);
-        side = new File(getFilesDir(), Integer.toHexString((uri + "#grid").hashCode()) + ".json"); // the sheet, cell, zoom... last shown
+        work = new File(new File(getCacheDir(), "sheets"), Integer.toHexString(uri.toString().hashCode()));
+        side = new File(getFilesDir(), Integer.toHexString((uri + "#grid").hashCode()) + ".json"); // the sheet, cell, zoom... last shown; changes not saved
 
         int p = Ui.dp(this, 12), MP = ViewGroup.LayoutParams.MATCH_PARENT, WC = ViewGroup.LayoutParams.WRAP_CONTENT;
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         bar = new TextView(this); bar.setTextColor(th[2]); bar.setTextSize(15); bar.setMaxLines(3); bar.setEllipsize(TextUtils.TruncateAt.END);
         bar.setPadding(p, p / 2, p, p / 2); bar.setMinHeight(Ui.dp(this, 40)); bar.setGravity(Gravity.CENTER_VERTICAL); bar.setBackgroundColor(th[0]);
-        bar.setOnClickListener(v -> showValue()); bar.setOnLongClickListener(v -> { copyCell(); return true; });
+        bar.setOnClickListener(v -> edit()); bar.setOnLongClickListener(v -> { copyCell(); return true; });
         root.addView(bar, new LinearLayout.LayoutParams(MP, WC));
         FrameLayout box = new FrameLayout(this);
         grid = new SheetView(this); grid.host = this;
@@ -123,34 +150,21 @@ public class SheetActivity extends Activity implements SheetView.Host {
         List<Sheets.Sheet> l = null; String err = null; boolean text = false;
         synchronized (WRITING) { try {
             if (closed) return;
-            if (restored) l = reuse();
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("unreadable file");
+                kind = Docs.kind(new BufferedInputStream(in, 1 << 16), ext);
+            }
+            if (restored && !csvKind()) l = reuse();
             if (l == null) {
                 ArchiveActivity.delete(work);
                 if (!work.mkdirs() && !work.isDirectory()) throw new IOException("there is no room for it in the cache");
-                String kind;
-                try (InputStream in = getContentResolver().openInputStream(uri)) {
-                    if (in == null) throw new IOException("unreadable file");
-                    kind = Docs.kind(new BufferedInputStream(in, 1 << 16), ext);
-                }
-                long[] last = {0};
-                LongConsumer prog = n -> {
-                    if (closed) throw new java.util.concurrent.CancellationException(); // left: stop writing
-                    long now = SystemClock.uptimeMillis();
-                    if (now - last[0] > 250) { last[0] = now; say("Reading… " + Formatter.formatShortFileSize(this, n)); }
-                };
-                switch (kind) {
-                    case "xlsx": try (ZipFile z = new ZipFile(local())) { l = Sheets.xlsx(z, work, prog); } break;
-                    case "ods": try (ZipFile z = new ZipFile(local())) { l = Sheets.ods(z, work, prog); } break;
-                    case "fodf": try (Reader r = new InputStreamReader(new FileInputStream(local()), StandardCharsets.UTF_8)) { l = Sheets.ods(r, work, prog); } break;
-                    case "ole": {
-                        Map<String, byte[]> st = Docs.cfb(PdfView.read(local()));
-                        if (st.containsKey("Workbook") || st.containsKey("Book") || st.containsKey("EncryptedPackage")) l = Sheets.xls(st, work);
-                        else text = true; // a Word or PowerPoint file under a workbook's name
-                        break;
-                    }
-                    case "csv": case "tsv": case "txt": l = List.of(csv(kind)); break; // "txt": an old Excel name on text (web sites export tab-separated text so)
-                    default: text = true; // an HTML table, a Word file... under a spreadsheet's name: the document viewer reads those
-                }
+                gen = 0;
+                if (kind.equals("ole")) {
+                    Map<String, byte[]> st = Docs.cfb(PdfView.read(local()));
+                    if (st.containsKey("Workbook") || st.containsKey("Book") || st.containsKey("EncryptedPackage")) l = Sheets.xls(st, dir(gen));
+                    else text = true; // a Word or PowerPoint file under a workbook's name
+                } else if (csvKind()) l = List.of(csv(0));
+                else if ((l = read(local(), dir(gen), reading())) == null) text = true; // an HTML table, a Word file... under a spreadsheet's name: the document viewer reads those
                 if (l != null && !l.get(0).csv) keepList(l);
             }
         } catch (java.io.UncheckedIOException e) { err = e.getCause().getMessage(); } // a damaged part of an old Office file
@@ -167,16 +181,40 @@ public class SheetActivity extends Activity implements SheetView.Host {
             int s = o == null ? 0 : Math.max(0, Math.min(sheets.size() - 1, o.optInt("sheet")));
             if (o != null) { grid.zoom = (float) Math.max(.3, Math.min(4, o.optDouble("zoom", 1))); grid.freezeTop = o.optBoolean("freeze", sheets.get(0).csv); }
             else grid.freezeTop = sheets.get(0).csv; // a CSV file's first row is almost always its column names
+            if (o != null) restoreEdits(o);
             showSheet(s, o == null ? 0 : o.optInt("row"), o == null ? 0 : o.optInt("col"));
         });
     }
+    boolean csvKind() { return kind.equals("csv") || kind.equals("tsv") || kind.equals("txt"); } // "txt": an old Excel name on text (web sites export tab-separated text so)
+    /** Whether this kind of file can be changed here: not old Excel (.xls) nor old OpenOffice (.sxc) files. */
+    boolean canEdit() { return kind.equals("xlsx") || kind.equals("ods") && !ext.equals("sxc") || kind.equals("fodf") || csvKind(); }
+    File dir(int g) throws IOException { File d = new File(work, "v" + g); if (!d.mkdirs() && !d.isDirectory()) throw new IOException("there is no room for it in the cache"); return d; }
+    /** A workbook (of this file's kind) read into sheets in dir; null if it isn't one read so. */
+    List<Sheets.Sheet> read(File f, File dir, LongConsumer progress) throws IOException {
+        switch (kind) {
+            case "xlsx": try (ZipFile z = new ZipFile(f)) { return Sheets.xlsx(z, dir, progress); }
+            case "ods": try (ZipFile z = new ZipFile(f)) { return Sheets.ods(z, dir, progress); }
+            case "fodf": try (Reader r = new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8)) { return Sheets.ods(r, dir, progress); }
+            default: return null;
+        }
+    }
+    /** Progress while the file is read, in the middle of the screen; leaving stops it. */
+    LongConsumer reading() {
+        long[] last = {0};
+        return n -> {
+            if (closed) throw new java.util.concurrent.CancellationException(); // left: stop writing
+            long now = SystemClock.uptimeMillis();
+            if (now - last[0] > 250) { last[0] = now; say("Reading… " + Formatter.formatShortFileSize(this, n)); }
+        };
+    }
     /** The file to read: its own path, an open descriptor's (read in place), or a copy in the cache when another app only streams it. */
-    File local() throws IOException {
+    File local() throws IOException { return local(gen); }
+    File local(int g) throws IOException {
         if (src != null) return src;
         if ("file".equals(uri.getScheme()) && uri.getPath() != null) return src = new File(uri.getPath());
         File f = Ui.inPlace(this, uri, held);
         if (f != null) return src = f;
-        File out = new File(work, "source"); long n = 0, last = 0;
+        File out = new File(work, "source-" + g); long n = 0, last = 0; // a new name after each save: the grid may still read the last one
         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(out)) {
             if (in == null) throw new IOException("unreadable file");
             byte[] buf = new byte[1 << 20];
@@ -190,11 +228,13 @@ public class SheetActivity extends Activity implements SheetView.Host {
         return src = out;
     }
     /** A CSV or TSV file, read where it is (UTF-16 text: a UTF-8 copy first); its separator from its first lines (.tsv: tabs). */
-    Sheets.Sheet csv(String kind) throws IOException {
-        File f = local();
+    Sheets.Sheet csv(int g) throws IOException {
+        File f = local(g);
         byte[] h = head(f);
+        utf16 = null;
         if (h.length >= 2 && ((h[0] & 255) == 0xFF && (h[1] & 255) == 0xFE || (h[0] & 255) == 0xFE && (h[1] & 255) == 0xFF)) {
-            File out = new File(work, "utf8.csv"); long n = 0, last = 0;
+            utf16 = (h[0] & 255) == 0xFF ? "UTF-16LE" : "UTF-16BE"; // saved back so
+            File out = new File(work, "utf8-" + g + ".csv"); long n = 0, last = 0;
             try (Reader r = new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_16); // reads the byte order mark, and drops it
                  Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8), 1 << 16)) {
                 char[] buf = new char[1 << 16];
@@ -213,7 +253,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
     /** Remembers the sheets written, so a restart of this screen (a theme change) shows them again without reading the file. */
     void keepList(List<Sheets.Sheet> l) throws IOException {
         StringBuilder s = new StringBuilder();
-        for (Sheets.Sheet x : l) s.append(Sheets.esc(x.name)).append('\t').append(x.file.getName()).append('\n');
+        for (Sheets.Sheet x : l) s.append(Sheets.esc(x.name)).append('\t').append(work.toPath().relativize(x.file.toPath())).append('\t').append(x.part == null ? "" : Sheets.esc(x.part)).append('\n');
         Files.write(new File(work, "list").toPath(), s.toString().getBytes(StandardCharsets.UTF_8));
     }
     List<Sheets.Sheet> reuse() {
@@ -221,15 +261,17 @@ public class SheetActivity extends Activity implements SheetView.Host {
             List<Sheets.Sheet> l = new ArrayList<>();
             for (String line : Files.readAllLines(new File(work, "list").toPath(), StandardCharsets.UTF_8)) {
                 String[] p = line.split("\t", -1);
-                File f = new File(work, p[p.length - 1]);
-                if (p.length != 2 || !f.isFile()) return null;
-                l.add(new Sheets.Sheet(Sheets.unesc(p[0]), f, false, '\t'));
+                if (p.length != 3) return null;
+                File f = new File(work, p[1]);
+                if (!f.isFile()) return null;
+                gen = Math.max(gen, Integer.parseInt(p[1].replaceAll("^v(\\d+)/.*", "$1")));
+                l.add(new Sheets.Sheet(Sheets.unesc(p[0]), f, false, '\t', p[2].isEmpty() ? null : Sheets.unesc(p[2])));
             }
             return l.isEmpty() ? null : l;
-        } catch (IOException e) { return null; }
+        } catch (IOException | RuntimeException e) { return null; }
     }
     /** Progress while the file is read, in the middle of the screen. */
-    void say(String m) { runOnUiThread(() -> { if (table == null) status(m); }); }
+    void say(String m) { runOnUiThread(() -> { if (table == null) status(m); else if (saving) busy(m.replace("Reading", "Checking")); }); }
     /** What the middle of the screen says while there is nothing to show. */
     void status(String m) { msg.setText(m); }
 
@@ -267,6 +309,10 @@ public class SheetActivity extends Activity implements SheetView.Host {
         job++; busy = null;
         if (table != null) table.close(); // stops counting its rows
         table = t; cur = i; want = r > 0 || c > 0 ? new int[]{r, c} : null;
+        locks.clear(); why.clear();
+        if (!s.csv) locks.addAll(Sheets.locks(s.file, why));
+        grid.ed = edits.computeIfAbsent(i, x -> new TreeMap<>()); grid.edCols = edCols(grid.ed);
+        grid.editable = canEdit() && !sheetLocked();
         grid.set(t);
         status("Reading…"); msg.setVisibility(View.VISIBLE);
         count = "Counting rows…"; subtitle();
@@ -278,7 +324,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
         if (t != table || Ui.gone(this)) return;
         grid.refresh();
         int rows = t.rows();
-        if (rows > 0) msg.setVisibility(View.GONE);
+        if (rows > 0 || !grid.ed.isEmpty() || t.done && grid.editable) msg.setVisibility(View.GONE); // an empty sheet that can be changed: its grid
         else if (t.done) status("This sheet is empty.");
         if (want != null && rows > 0 && (want[0] < rows || t.done)) { grid.choose(want[0], want[1], true); want = null; }
         else showBar();
@@ -286,16 +332,20 @@ public class SheetActivity extends Activity implements SheetView.Host {
                 : String.format(Locale.getDefault(), "Counting rows… %,d", rows);
         subtitle();
     }
-    void subtitle() { if (getActionBar() != null) getActionBar().setSubtitle(busy != null ? busy : count); }
-    /** A background search started (s), progressed, or ended (null). */
+    void subtitle() {
+        if (getActionBar() == null) return;
+        int n = changes();
+        getActionBar().setSubtitle(busy != null ? busy : n == 0 ? count : count + String.format(Locale.getDefault(), " · %,d %s not saved", n, n == 1 ? "change" : "changes"));
+    }
+    /** A background search or save started (s), progressed, or ended (null). */
     void busy(String s) { boolean was = busy != null; busy = s; subtitle(); if (was != (s != null)) invalidateOptionsMenu(); }
 
     // ---------- cells ----------
     @Override public void chosen(int r, int c) { showBar(); }
-    @Override public void open(int r, int c) { showValue(); }
+    @Override public void open(int r, int c) { edit(); }
     @Override public void copy(int r, int c) { copyCell(); }
     String address() { return Sheets.colName(grid.selC) + (grid.selR + 1); }
-    String value() { return table == null ? "" : table.cell(grid.selR, grid.selC); }
+    String value() { return table == null ? "" : grid.cell(grid.selR, grid.selC); }
     /** The chosen cell in the bar at the top: its address, then its value. */
     void showBar() {
         if (table == null) return;
@@ -305,8 +355,8 @@ public class SheetActivity extends Activity implements SheetView.Host {
         s.append("   ").append(cut(v, 2000)); // three lines show; tap for the rest
         bar.setText(s);
     }
-    /** All of the chosen cell's value, to read or select. */
-    void showValue() {
+    /** All of the chosen cell's value, to read or select; note: why it can't be changed here. */
+    void showValue(String note) {
         if (table == null) return;
         String v = value();
         TextView t = new TextView(this);
@@ -317,6 +367,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
         int p = Ui.dp(this, 22); t.setPadding(p, Ui.dp(this, 8), p, Ui.dp(this, 8));
         ScrollView sv = new ScrollView(this); sv.addView(t);
         AlertDialog.Builder d = new AlertDialog.Builder(this).setTitle(address()).setView(sv).setNegativeButton("Close", null);
+        if (note != null) d.setMessage(note);
         if (!v.isEmpty()) d.setPositiveButton("Copy", (x, w) -> clip(v));
         d.show();
     }
@@ -326,6 +377,220 @@ public class SheetActivity extends Activity implements SheetView.Host {
     void clip(String v) { // the system shows that it was copied
         try { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(name, v)); }
         catch (RuntimeException e) { Ui.toast(this, "Too long to copy"); } // over what the clipboard can pass between apps
+    }
+
+    // ---------- changing cells ----------
+    /** Whether the whole sheet can't be changed (protected, or stored out of order). */
+    boolean sheetLocked() { for (int[] q : locks) if (q[0] == 0 && q[1] == 0 && q[2] == Sheets.ALL && q[3] == Sheets.ALL) return true; return false; }
+    /** Why the cell at r, c can't be changed here; null if it can. */
+    String lockAt(int r, int c) {
+        for (int i = 0; i < locks.size(); i++) { int[] q = locks.get(i); if (r >= q[0] && r <= q[2] && c >= q[1] && c <= q[3]) return why.get(i); }
+        return null;
+    }
+    /** The chosen cell's value to change: with its formula, if it has one (read in the background: a sheet's formulas can be many). */
+    void edit() {
+        if (table == null) return;
+        int r = grid.selR, c = grid.selC;
+        String lock = sheetLocked() ? lockAt(0, 0) : lockAt(r, c);
+        if (sheetLocked()) for (int i = 0; i < locks.size(); i++) { int[] q = locks.get(i); if (q[2] == Sheets.ALL && q[3] == Sheets.ALL) lock = why.get(i); }
+        if (!canEdit() || lock != null || saving) {
+            showValue(saving ? "Saving…" : lock != null ? WHY.getOrDefault(lock, "This cell can't be changed here.")
+                    : kind.equals("ole") ? "Old Excel files (.xls) can't be changed here: open it in Excel or LibreOffice and save it as .xlsx." : "This file can't be changed here.");
+            return;
+        }
+        Sheets.Sheet s = sheets.get(cur); int sheet = cur; long k = SheetSave.key(r, c);
+        if (grid.ed.containsKey(k) || s.csv) { editor(sheet, r, c, null); return; }
+        new Thread(() -> { String f = Sheets.formula(s.file, r, c); runOnUiThread(() -> { if (cur == sheet && !Ui.gone(this)) editor(sheet, r, c, f); }); }, "formula").start();
+    }
+    /** The editor for cell r, c: its value (or formula f) to change. */
+    void editor(int sheet, int r, int c, String f) {
+        String now = grid.cell(r, c), init = f != null && !f.isEmpty() ? f : now;
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        int p = Ui.dp(this, 22); box.setPadding(p, Ui.dp(this, 8), p, 0);
+        if (f != null) {
+            TextView note = new TextView(this);
+            note.setText(f.isEmpty() ? "This cell's formula was filled in from another cell. What you type replaces it here."
+                    : "This cell holds a formula, shown here. The app doesn't calculate formulas: Excel and LibreOffice do when they open the file.");
+            note.setTextSize(13); note.setTextColor(th[2] & 0xFFFFFF | 0xB0000000); note.setPadding(0, 0, 0, Ui.dp(this, 8));
+            box.addView(note);
+        }
+        EditText e = new EditText(this);
+        e.setTextClassifier(TextClassifier.NO_OP);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setMaxLines(8); e.setText(init); e.setSelection(init.length());
+        box.addView(e);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(Sheets.colName(c) + (r + 1)).setView(box)
+                .setPositiveButton(android.R.string.ok, (x, w) -> change(sheet, r, c, e.getText().toString(), init))
+                .setNeutralButton("Clear", (x, w) -> change(sheet, r, c, "", init))
+                .setNegativeButton(android.R.string.cancel, null).create();
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        d.show(); e.requestFocus();
+    }
+    /** Cell r, c of the sheet now holds v (init: what the editor showed; unchanged: nothing to do). */
+    void change(int sheet, int r, int c, String v, String init) {
+        v = v.replace("\r\n", "\n").replace('\r', '\n');
+        if (v.equals(init) || sheet != cur || saving) return;
+        if (kind.equals("xlsx") && v.length() > 32767) { Ui.toast(this, "An Excel cell holds at most 32,767 characters"); return; }
+        long k = SheetSave.key(r, c);
+        String before = edits.computeIfAbsent(sheet, x -> new TreeMap<>()).get(k);
+        put(sheet, k, v);
+        undo.computeIfAbsent(sheet, x -> new ArrayDeque<>()).push(new Object[]{k, before, v});
+        ArrayDeque<Object[]> rd = redo.get(sheet); if (rd != null) rd.clear();
+        changed();
+    }
+    void put(int sheet, long k, String v) { TreeMap<Long, String> m = edits.computeIfAbsent(sheet, x -> new TreeMap<>()); if (v == null) m.remove(k); else m.put(k, v); }
+    /** Undoes (u) or redoes the shown sheet's last change, and shows its cell. */
+    void step(boolean u) {
+        ArrayDeque<Object[]> from = (u ? undo : redo).get(cur);
+        if (from == null || from.isEmpty() || saving) return;
+        Object[] x = from.pop(); long k = (Long) x[0];
+        put(cur, k, (String) (u ? x[1] : x[2]));
+        (u ? redo : undo).computeIfAbsent(cur, y -> new ArrayDeque<>()).push(x);
+        changed();
+        grid.choose(SheetSave.row(k), SheetSave.col(k), true);
+    }
+    void changed() { grid.edCols = edCols(grid.ed); grid.refresh(); if (table != null && table.rows() == 0) msg.setVisibility(View.GONE); showBar(); subtitle(); invalidateOptionsMenu(); }
+    static int edCols(NavigableMap<Long, String> m) { int n = 0; for (long k : m.keySet()) n = Math.max(n, SheetSave.col(k) + 1); return n; }
+    int changes() { int n = 0; for (TreeMap<Long, String> m : edits.values()) n += m.size(); return n; }
+    boolean canUndo(boolean u) { ArrayDeque<Object[]> q = (u ? undo : redo).get(cur); return q != null && !q.isEmpty(); }
+    void discard() { edits.clear(); undo.clear(); redo.clear(); grid.ed = edits.computeIfAbsent(cur, x -> new TreeMap<>()); changed(); }
+    /** Leaving: changes not saved are saved, or not, as the person says. */
+    void leave() {
+        if (saving) { Ui.toast(this, "Saving… a moment"); return; }
+        int n = changes();
+        if (n == 0) { finish(); return; }
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("Save your changes?")
+                .setMessage(String.format(Locale.getDefault(), "%,d %s in %s %s not saved.", n, n == 1 ? "change" : "changes", name, n == 1 ? "is" : "are"))
+                .setNegativeButton("Don't save", (d, w) -> { edits.clear(); finish(); })
+                .setNeutralButton(android.R.string.cancel, null);
+        if (writable) b.setPositiveButton("Save", (d, w) -> { leaving = true; save(null); });
+        else b.setPositiveButton("Save as…", (d, w) -> { leaving = true; act(SAVEAS); });
+        b.show();
+    }
+
+    // ---------- saving ----------
+    /** Writes the file with its changes into the cache, reads that back and checks every change, then puts it in place: over the file itself, or at out (Save as). */
+    void save(Uri out) {
+        if (saving || table == null) return;
+        if (changes() == 0 && out == null) return;
+        saving = true; busy("Saving…");
+        HashMap<Integer, TreeMap<Long, String>> snap = new HashMap<>();
+        for (Map.Entry<Integer, TreeMap<Long, String>> e : edits.entrySet()) if (!e.getValue().isEmpty()) snap.put(e.getKey(), new TreeMap<>(e.getValue()));
+        List<Sheets.Sheet> sh = new ArrayList<>(sheets); Sheets.Table t = table; int g = gen + 1;
+        new Thread(() -> {
+            String err = null; boolean placing = false; List<Sheets.Sheet> fresh = null;
+            File tmp = new File(work, "saved-" + g), utf = new File(work, "utf8-" + g + ".csv");
+            synchronized (WRITING) { try {
+                LongConsumer prog = n -> {
+                    if (closed) throw new java.util.concurrent.CancellationException();
+                    say("Saving… " + Formatter.formatShortFileSize(this, n));
+                };
+                if (csvKind()) {
+                    Sheets.Sheet s = sh.get(0);
+                    try (OutputStream o = new BufferedOutputStream(new FileOutputStream(utf16 != null ? utf : tmp), 1 << 16)) {
+                        SheetSave.csv(s.file, t.base, t.cs, s.sep, snap.getOrDefault(0, new TreeMap<>()), o, prog);
+                    }
+                    Sheets.Table back = Sheets.Table.open(new Sheets.Sheet(name, utf16 != null ? utf : tmp, true, s.sep));
+                    try { back.index(null); check(back, snap.getOrDefault(0, new TreeMap<>()), true); } finally { back.close(); }
+                    if (utf16 != null) transcode(utf, tmp, Charset.forName(utf16));
+                } else {
+                    try (OutputStream o = new BufferedOutputStream(new FileOutputStream(tmp), 1 << 16)) {
+                        if (kind.equals("fodf")) {
+                            Writer w = new OutputStreamWriter(o, StandardCharsets.UTF_8);
+                            try (Reader in = new InputStreamReader(new FileInputStream(local()), StandardCharsets.UTF_8)) { SheetSave.ods(in, w, byTable(sh, snap), prog); }
+                            w.flush();
+                        } else try (ZipFile z = new ZipFile(local())) {
+                            if (kind.equals("xlsx")) { HashMap<String, NavigableMap<Long, String>> m = new HashMap<>(); for (Map.Entry<Integer, TreeMap<Long, String>> e : snap.entrySet()) m.put(sh.get(e.getKey()).part, e.getValue()); SheetSave.xlsx(z, o, m, prog); }
+                            else SheetSave.ods(z, o, byTable(sh, snap), prog);
+                        }
+                    }
+                    fresh = read(tmp, dir(g), prog); // read back as it will open, and every change checked
+                    if (fresh == null || fresh.size() != sh.size()) throw new IOException("the saved file doesn't read back as it should");
+                    for (Map.Entry<Integer, TreeMap<Long, String>> e : snap.entrySet()) {
+                        Sheets.Table back = Sheets.Table.open(fresh.get(e.getKey()));
+                        try { back.index(null); check(back, e.getValue(), false); } finally { back.close(); }
+                    }
+                }
+                placing = true;
+                if (out != null) copy(tmp, out);
+                else {
+                    replace(tmp);
+                    placing = false;
+                    // saved. The file is read anew from now on: an app may have put the new file in the old one's place
+                    if (held[0] != null) try { held[0].close(); } catch (IOException ignored) { }
+                    held[0] = null; src = null;
+                    try { if (csvKind()) fresh = List.of(csv(g)); else keepList(fresh); } // read where it is again (or copied again)
+                    catch (Exception | OutOfMemoryError e) { if (csvKind()) fresh = null; } // saved all the same: saved() says so
+                }
+            } catch (java.util.concurrent.CancellationException e) { err = "stopped"; }
+            catch (java.io.UncheckedIOException e) { err = e.getCause().getMessage(); }
+            catch (Exception | OutOfMemoryError e) { err = e.getMessage() != null ? e.getMessage() : e.toString(); } }
+            if (!tmp.delete() && tmp.exists()) tmp.deleteOnExit();
+            if (out != null || err != null) { if (!csvKind()) ArchiveActivity.delete(new File(work, "v" + g)); utf.delete(); }
+            String e0 = err; boolean p0 = placing; List<Sheets.Sheet> f0 = fresh;
+            runOnUiThread(() -> saved(out, e0, p0, f0, g));
+        }, "save").start();
+    }
+    static Map<Integer, NavigableMap<Long, String>> byTable(List<Sheets.Sheet> sh, Map<Integer, TreeMap<Long, String>> snap) {
+        HashMap<Integer, NavigableMap<Long, String>> m = new HashMap<>();
+        for (Map.Entry<Integer, TreeMap<Long, String>> e : snap.entrySet()) m.put(Integer.parseInt(sh.get(e.getKey()).part), e.getValue());
+        return m;
+    }
+    /** Every change read back where it was made: text, formulas and cleared cells exactly; numbers, dates and the like as some value (their format shows them). */
+    static void check(Sheets.Table back, NavigableMap<Long, String> ed, boolean exact) throws IOException {
+        for (Map.Entry<Long, String> e : ed.entrySet()) {
+            String v = e.getValue(), got = back.cell(SheetSave.row(e.getKey()), SheetSave.col(e.getKey()));
+            char k = SheetSave.kind(v);
+            boolean ok = exact || k == 's' || k == 'f' || k == 'e' ? got.equals(v) : !got.isEmpty();
+            if (!ok) throw new IOException("the saved file doesn't hold " + Sheets.colName(SheetSave.col(e.getKey())) + (SheetSave.row(e.getKey()) + 1) + " as typed");
+        }
+    }
+    static void transcode(File utf8, File out, Charset cs) throws IOException {
+        try (Reader r = new InputStreamReader(new FileInputStream(utf8), StandardCharsets.UTF_8); Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(out), cs), 1 << 16)) {
+            w.write('\uFEFF'); // the byte order mark it had
+            char[] buf = new char[1 << 16];
+            for (int k; (k = r.read(buf)) > 0; ) w.write(buf, 0, k);
+        }
+    }
+    void copy(File f, Uri out) throws IOException {
+        try (InputStream in = new FileInputStream(f); OutputStream o = getContentResolver().openOutputStream(out, "wt")) {
+            if (o == null) throw new IOException("the file could not be written");
+            in.transferTo(o);
+        }
+    }
+    /** The saved file over the original: on storage, written beside it and renamed over it; elsewhere, written into it. */
+    void replace(File f) throws IOException {
+        if ("file".equals(uri.getScheme())) {
+            File dst = new File(uri.getPath()), next = new File(dst.getParentFile(), "." + dst.getName() + ".saving");
+            try (InputStream in = new FileInputStream(f); OutputStream o = new FileOutputStream(next)) { in.transferTo(o); }
+            if (!next.renameTo(dst)) { next.delete(); throw new IOException("the file could not be replaced"); }
+        } else copy(f, uri);
+    }
+    /** After saving: the error (placing: it happened while the file was being written); else the file read back, shown. */
+    void saved(Uri out, String err, boolean placing, List<Sheets.Sheet> fresh, int g) {
+        saving = false; busy(null);
+        if (Ui.gone(this)) return;
+        if (err != null) {
+            leaving = false;
+            Ui.toast(this, "Save failed: " + err + (placing ? (out != null ? "" : ". The file may be incomplete: your changes are still here, use Save as.") : ". The file was not changed."));
+            return;
+        }
+        if (out != null) { // Save as: the copy opens in its place
+            edits.clear();
+            startActivity(new Intent(this, SheetActivity.class).setData(out).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+            finish();
+            return;
+        }
+        if (fresh == null) { Ui.toast(this, "Saved, but it could not be read again: close and open it"); edits.clear(); finish(); return; }
+        Ui.toast(this, "Saved");
+        int old = gen; gen = g;
+        edits.clear(); undo.clear(); redo.clear();
+        if (leaving) { finish(); return; }
+        int r = grid.selR, c = grid.selC, s = cur;
+        if (table != null) { table.close(); table = null; }
+        sheets.clear(); sheets.addAll(fresh);
+        new Thread(() -> { ArchiveActivity.delete(new File(work, "v" + old)); new File(work, "utf8-" + old + ".csv").delete(); new File(work, "source-" + old).delete(); }).start(); // what showed before
+        showSheet(Math.min(s, sheets.size() - 1), r, c);
     }
 
     // ---------- find, go to ----------
@@ -343,8 +608,9 @@ public class SheetActivity extends Activity implements SheetView.Host {
         if (query == null || query.isEmpty()) { askFind(); return; }
         Sheets.Table t = table; String q = query; int r = grid.selR, c = grid.selC, my = ++job;
         busy("Searching…");
+        NavigableMap<Long, String> ed = new TreeMap<>(grid.ed); // as it is now: changes made while it searches don't count
         new Thread(() -> {
-            int[] h = Sheets.find(t, q, r, c, d, () -> job != my || closed, progress(my));
+            int[] h = Sheets.find(t, ed, q, r, c, d, () -> job != my || closed, progress(my));
             runOnUiThread(() -> {
                 if (job != my || closed) return;
                 busy(null);
@@ -358,9 +624,10 @@ public class SheetActivity extends Activity implements SheetView.Host {
         if (query == null || query.isEmpty()) { askFind(); return; }
         Sheets.Table t = table; String q = query; int my = ++job;
         busy("Searching…");
+        NavigableMap<Long, String> ed = new TreeMap<>(grid.ed);
         new Thread(() -> {
             List<String> vals = new ArrayList<>();
-            List<int[]> l = Sheets.findAll(t, q, MAXHITS, vals, () -> job != my || closed, progress(my));
+            List<int[]> l = Sheets.findAll(t, ed, q, MAXHITS, vals, () -> job != my || closed, progress(my));
             runOnUiThread(() -> {
                 if (job != my || closed) return;
                 busy(null);
@@ -393,7 +660,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
             if (a == null) { Ui.toast(this, "Type a cell such as B12, a row such as 12, or a column such as C"); return; }
             int r = a[0] < 0 ? grid.selR : a[0], c = a[1] < 0 ? grid.selC : a[1];
             if (r >= table.rows() && !table.done) { want = new int[]{r, c}; Ui.toast(this, "Going there once row " + (r + 1) + " is read…"); return; }
-            if (r >= table.rows()) Ui.toast(this, String.format(Locale.getDefault(), "This sheet has %,d rows", table.rows()));
+            if (r >= grid.rows()) Ui.toast(this, String.format(Locale.getDefault(), "This sheet has %,d rows", table.rows()));
             grid.choose(r, c, true);
         });
     }
@@ -401,26 +668,33 @@ public class SheetActivity extends Activity implements SheetView.Host {
     // ---------- menu ----------
     @Override public boolean onCreateOptionsMenu(Menu m) {
         if (table != null) {
+            if (canUndo(true)) ViewerActivity.bar(m, UNDO, "Undo", "↶");
+            if (canUndo(false)) ViewerActivity.bar(m, REDO, "Redo", "↷");
             ViewerActivity.bar(m, SMALLER, "Smaller", "A−"); ViewerActivity.bar(m, BIGGER, "Larger", "A+"); ViewerActivity.bar(m, FIND, "Find", "🔍");
-            if (busy != null) ViewerActivity.item(m, STOP, "Stop search", false);
+            if (busy != null && !saving) ViewerActivity.item(m, STOP, "Stop search", false);
+            if (changes() > 0 && writable && !saving) ViewerActivity.item(m, SAVE, "Save", false);
+            if (grid.editable) ViewerActivity.item(m, EDIT, "Change cell…", false);
+            if (changes() > 0 && !saving) ViewerActivity.item(m, DISCARD, "Discard changes", false);
             ViewerActivity.item(m, NEXT, "Next match", false); ViewerActivity.item(m, PREV, "Previous match", false); ViewerActivity.item(m, RESULTS, "Search results…", false);
             ViewerActivity.item(m, GOTO, "Go to cell…", false);
             if (sheets.size() > 1) ViewerActivity.item(m, SHEETS, "Sheets (" + sheets.size() + ")…", false);
             ViewerActivity.check(m, FREEZE, "Keep first row on screen", grid.freezeTop);
         }
-        ViewerActivity.item(m, TEXT, "View as text", false); ViewerActivity.item(m, SAVEAS, "Save as…", false);
+        ViewerActivity.item(m, TEXT, "View as text", false); if (!saving) ViewerActivity.item(m, SAVEAS, "Save as…", false);
         ViewerActivity.item(m, THEME, "Theme…", false); ViewerActivity.item(m, ABOUT, "About", false);
         return true;
     }
     @Override public boolean onOptionsItemSelected(MenuItem it) {
         int id = it.getItemId();
-        if (id == android.R.id.home) { finish(); return true; }
+        if (id == android.R.id.home) { leave(); return true; }
         return act(id) || super.onOptionsItemSelected(it);
     }
-    /** Ctrl+F, Ctrl+G, Shift+Ctrl+G, Ctrl+Shift+S, Ctrl+= and Ctrl+−, as in the document viewer (the grid itself takes arrows, Page Up/Down, Home, End). */
+    /** Ctrl+F, Ctrl+G, Shift+Ctrl+G, Ctrl+S, Ctrl+Shift+S, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+−, as in the document viewer, and F2 to change the cell (the grid itself takes arrows, Page Up/Down, Home, End). */
     @Override public boolean onKeyDown(int k, KeyEvent e) {
+        if (k == KeyEvent.KEYCODE_F2 && table != null) { edit(); return true; }
         if (e.isCtrlPressed()) {
-            int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_S && e.isShiftPressed() ? SAVEAS
+            int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_S ? (e.isShiftPressed() || !writable ? SAVEAS : SAVE)
+                    : k == KeyEvent.KEYCODE_Z ? (e.isShiftPressed() ? REDO : UNDO) : k == KeyEvent.KEYCODE_Y ? REDO
                     : k == KeyEvent.KEYCODE_EQUALS || k == KeyEvent.KEYCODE_PLUS ? BIGGER : k == KeyEvent.KEYCODE_MINUS ? SMALLER : 0;
             if (a != 0 && (table != null || a == SAVEAS)) return act(a);
         }
@@ -432,7 +706,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
             case NEXT: search(1); break;
             case PREV: search(-1); break;
             case RESULTS: results(); break;
-            case STOP: job++; busy(null); break;
+            case STOP: if (!saving) { job++; busy(null); } break;
             case GOTO: goTo(); break;
             case SHEETS: {
                 CharSequence[] l = new CharSequence[sheets.size()];
@@ -443,8 +717,20 @@ public class SheetActivity extends Activity implements SheetView.Host {
             case BIGGER: grid.zoomAt(1.25f, grid.getWidth() / 2f, grid.getHeight() / 2f); break;
             case SMALLER: grid.zoomAt(.8f, grid.getWidth() / 2f, grid.getHeight() / 2f); break;
             case FREEZE: grid.freezeTop = !grid.freezeTop; grid.clamp(); grid.invalidate(); invalidateOptionsMenu(); break;
-            case TEXT: asText(); break;
-            case SAVEAS: startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(ViewerActivity.mime(name)).putExtra(Intent.EXTRA_TITLE, name), RQ_SAVEAS); break;
+            case TEXT:
+                if (changes() > 0) new AlertDialog.Builder(this).setMessage("Your changes are not saved. Leave them and view the file as text?")
+                        .setPositiveButton("View as text", (d, w) -> { edits.clear(); asText(); }).setNegativeButton(android.R.string.cancel, null).show();
+                else asText();
+                break;
+            case SAVEAS: if (!saving) startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(ViewerActivity.mime(name)).putExtra(Intent.EXTRA_TITLE, name), RQ_SAVEAS); break;
+            case SAVE: if (writable) save(null); else act(SAVEAS); break;
+            case EDIT: edit(); break;
+            case UNDO: step(true); break;
+            case REDO: step(false); break;
+            case DISCARD:
+                new AlertDialog.Builder(this).setMessage("Discard your changes to " + name + "?")
+                        .setPositiveButton("Discard", (d, w) -> discard()).setNegativeButton(android.R.string.cancel, null).show();
+                break;
             case THEME: Ui.pickTheme(this); break;
             case ABOUT: Ui.about(this); break;
             default: return false;
@@ -453,14 +739,16 @@ public class SheetActivity extends Activity implements SheetView.Host {
     }
     /** This file in the document viewer, as text (spreadsheets were shown so before; it also reads web-page tables, and edits CSV files). */
     void asText() {
-        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | (writable && !"file".equals(uri.getScheme()) ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0))
                 .putExtra("astext", true).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
         finish();
     }
-    /** Save as: a copy of the file itself. */
+    /** Save as: the file with its changes, or (none) a copy of the file itself. */
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
-        if (rq != RQ_SAVEAS || rs != RESULT_OK || d == null || d.getData() == null) return;
-        Uri out = d.getData(), from = uri;
+        if (rq != RQ_SAVEAS || rs != RESULT_OK || d == null || d.getData() == null) { if (rq == RQ_SAVEAS) leaving = false; return; }
+        Uri out = d.getData();
+        if (changes() > 0) { save(out); return; }
+        Uri from = uri;
         new Thread(() -> {
             String err = null;
             try (InputStream in = getContentResolver().openInputStream(from); OutputStream os = getContentResolver().openOutputStream(out, "w")) {
@@ -469,19 +757,45 @@ public class SheetActivity extends Activity implements SheetView.Host {
                 for (int k; (k = in.read(buf)) > 0; ) os.write(buf, 0, k);
             } catch (Exception e) { err = e.getMessage(); }
             String m = err == null ? "Saved" : "Save failed: " + err;
-            runOnUiThread(() -> Ui.toast(this, m));
+            runOnUiThread(() -> { Ui.toast(this, m); if (leaving && !Ui.gone(this)) finish(); });
         }).start();
     }
 
-    // ---------- the place, kept ----------
+    // ---------- the place and the changes not saved, kept ----------
     JSONObject readSide() {
         try { return new JSONObject(new String(Files.readAllBytes(side.toPath()), StandardCharsets.UTF_8)); } catch (Exception e) { return null; }
+    }
+    /** The file's size as its app tells it (-1 if unknown): changes kept from last time apply only to the same file. */
+    long size() {
+        if ("file".equals(uri.getScheme())) return new File(uri.getPath()).length();
+        try (Cursor q = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (q != null && q.moveToFirst() && !q.isNull(0)) return q.getLong(0);
+        } catch (Exception ignored) { }
+        return -1;
+    }
+    /** Changes not saved when this screen last closed (it was stopped, or the app with it): back, if the file is as it was. */
+    void restoreEdits(JSONObject o) {
+        JSONArray a = o.optJSONArray("edits");
+        if (a == null || a.length() == 0 || !canEdit() || o.optLong("len", -2) != size()) return;
+        for (int i = 0; i < a.length(); i++) {
+            JSONArray e = a.optJSONArray(i);
+            if (e == null || e.length() != 4) continue;
+            int s = e.optInt(0, -1), r = e.optInt(1, -1), c = e.optInt(2, -1);
+            if (s >= 0 && s < sheets.size() && r >= 0 && r < Sheets.MAX_ROWS && c >= 0 && c < Sheets.MAX_COLS) put(s, SheetSave.key(r, c), e.optString(3));
+        }
+        if (changes() > 0) Ui.toast(this, "Your changes not saved last time are back");
     }
     @Override protected void onPause() {
         super.onPause();
         if (table == null || cur < 0) return;
         try {
             JSONObject o = Ui.jo("sheet", cur, "row", grid.selR, "col", grid.selC, "zoom", (double) grid.zoom, "freeze", grid.freezeTop);
+            if (changes() > 0) {
+                JSONArray a = new JSONArray();
+                for (Map.Entry<Integer, TreeMap<Long, String>> e : edits.entrySet())
+                    for (Map.Entry<Long, String> x : e.getValue().entrySet()) a.put(new JSONArray().put(e.getKey()).put(SheetSave.row(x.getKey())).put(SheetSave.col(x.getKey())).put(x.getValue()));
+                o.put("edits", a).put("len", size());
+            }
             Files.write(side.toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) { }
         if (inRecents) { Ui.addRecent(this, uri, name, MainActivity.kind(name), (sheets.size() > 1 ? sheets.get(cur).name + " · " : "") + address()); Ui.shortcut(this, uri, name); }
@@ -491,6 +805,6 @@ public class SheetActivity extends Activity implements SheetView.Host {
         closed = true; job++;
         if (table != null) table.close();
         if (held[0] != null) try { held[0].close(); } catch (IOException ignored) { }
-        if (isFinishing()) new Thread(() -> ArchiveActivity.delete(work)).start(); // the sheets written for this file
+        if (isFinishing() && !saving) new Thread(() -> ArchiveActivity.delete(work)).start(); // the sheets written for this file
     }
 }

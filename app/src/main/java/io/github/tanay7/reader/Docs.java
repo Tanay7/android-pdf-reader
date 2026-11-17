@@ -412,6 +412,7 @@ final class Docs {
     static final Pattern ROW = Pattern.compile("(?s)<(?:\\w+:)?row\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?row>)"),
             CELL = Pattern.compile("(?s)<(?:\\w+:)?c\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?c>)"),
             V = Pattern.compile("(?s)<(?:\\w+:)?v(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?v>"),
+            F = Pattern.compile("(?s)<(?:\\w+:)?f\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?f>)"),
             T = Pattern.compile("(?s)<(?:\\w+:)?t(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?t>"),
             RPH = Pattern.compile("(?s)<(?:\\w+:)?rPh\\b.*?</(?:\\w+:)?rPh>"), XESC = Pattern.compile("_x([0-9A-Fa-f]{4})_"),
             WS = Pattern.compile("\\s*[\\r\\n\\t]+\\s*"),
@@ -522,7 +523,7 @@ final class Docs {
         String t = attr(a, "t");
         if ("inlineStr".equals(t)) return runs(body);
         Matcher m = V.matcher(body);
-        if (!m.find()) return "";
+        if (!m.find()) { Matcher f = F.matcher(body); return f.find() && f.group(2) != null ? "=" + xdec(unescape(f.group(2))) : ""; } // a formula not yet calculated: itself
         String v = unescape(m.group(1));
         if ("s".equals(t)) { int i = toInt(v, -1); return i >= 0 && i < ss.size() ? ss.get(i) : ""; }
         if ("b".equals(t)) return v.trim().equals("1") ? "TRUE" : "FALSE";
@@ -558,7 +559,11 @@ final class Docs {
         StringBuilder b = new StringBuilder();
         Matcher t = T.matcher(x.contains("rPh") ? RPH.matcher(x).replaceAll("") : x);
         while (t.find()) b.append(unescape(t.group(1)));
-        if (b.indexOf("_x") < 0) return b.toString();
+        return xdec(b);
+    }
+    /** Office Open XML text with its _xHHHH_ escapes (characters XML can't hold) read. */
+    static String xdec(CharSequence b) {
+        if (b.toString().indexOf("_x") < 0) return b.toString();
         Matcher e = XESC.matcher(b);
         StringBuilder o = new StringBuilder(); int last = 0;
         while (e.find()) { o.append(b, last, e.start()).append((char) Integer.parseInt(e.group(1), 16)); last = e.end(); }

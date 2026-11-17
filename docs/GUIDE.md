@@ -238,9 +238,9 @@ They open **read-only, as text**, quickly and offline. The file itself is never 
 ---
 
 ## Spreadsheets
-Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and old `.xls` / `.xlt`), OpenDocument (`.ods`, `.ots`, flat `.fods`, old `.sxc`), CSV and TSV files open in a **grid**, read-only. The file itself is never changed.
+Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and old `.xls` / `.xlt`), OpenDocument (`.ods`, `.ots`, flat `.fods`, old `.sxc`), CSV and TSV files open in a **grid**. You can [change cells](#changing-cells) and save them in all of these but old `.xls` / `.xlt` and `.sxc` files, which are read-only; the file changes only when you save.
 - Column letters along the top and row numbers down the side stay in place while you scroll. Each visible sheet has a **tab** at the bottom; hidden sheets stay hidden.
-- **Tap a cell** to choose it: the bar above the grid shows its address and value. Tap the cell again, or tap the bar, to see all of its value, select part of it, or **Copy** it. **Long-press** a cell to copy its value at once.
+- **Tap a cell** to choose it: the bar above the grid shows its address and value. Tap the cell again, or tap the bar, to [change it](#changing-cells) (in a file that can't be changed, to see all of its value, select part of it, or **Copy** it). **Long-press** a cell to copy its value at once.
 - Excel values show as the spreadsheet formats them: thousands separators, decimals, percentages, currencies, scientific notation, and the formats for negative numbers and zero (`1,234.50 €`, `12.5%`, `(5)`). Dates and times show as `2024-03-15`, `18:30` or `2024-03-15 18:30`, and formula cells their last saved result. OpenDocument files show each cell as LibreOffice saved it for display; CSV and TSV files show the text as it is in the file.
 - Numbers, dates and times sit on the right of their cells, text on the left. Each column is as wide as the longest value in the first 200 rows, up to a limit; longer text ends in `…`, and a number too wide for its column shows `###` (tap it to see it). A cell with several lines shows its first line and ` …`.
 - **Pinch** to zoom (or **A−** / **A+** in the bar), drag to scroll, fling, or drag the **bar on the right edge** to move through a long sheet.
@@ -250,11 +250,28 @@ Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and old `.xls` / `.xlt`), OpenDocumen
   - **Sheets…:** the list of sheets, handy when a workbook has many.
   - **Keep first row on screen:** the first row (usually the column names) stays at the top while the rest scrolls. It starts on for CSV and TSV files.
   - **View as text:** the [text view](#office-documents--e-books) the app used for spreadsheets before; for a CSV file, the [text editor](#text-files).
-  - **Save as…** (an exact copy of the file), **Theme…**, **About**.
-- With a keyboard: the arrow keys move the chosen cell, Page Up / Page Down a screen, Home / End to the start or end of the row (with Ctrl, of the sheet), Enter down and Tab right; Ctrl+F, Ctrl+G and Shift+Ctrl+G find, Ctrl+= / Ctrl+− zoom, Ctrl+Shift+S saves a copy.
+  - **Change cell…**, **Save**, **Discard changes**, and ↶ / ↷ in the bar: see [Changing cells](#changing-cells).
+  - **Save as…** (the file with your changes, or an exact copy when there are none), **Theme…**, **About**.
+- With a keyboard: the arrow keys move the chosen cell, Page Up / Page Down a screen, Home / End to the start or end of the row (with Ctrl, of the sheet), Enter down and Tab right; F2 changes the chosen cell; Ctrl+F, Ctrl+G and Shift+Ctrl+G find, Ctrl+= / Ctrl+− zoom, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+S saves, Ctrl+Shift+S saves a copy.
 - **Any size:** a workbook's sheets are written into the app's cache in pieces as the file is read ("Reading…"); a CSV or TSV file is read where it is. Rows are then read from there as they come into view, so even a sheet of millions of rows opens at once. Its rows are counted in the background ("Counting rows…" under the title, then the number of rows and columns), and you can scroll, search and go to the rows already counted meanwhile. The grid comes back to the sheet and cell you left.
 - **CSV and TSV:** the separator (comma, semicolon, tab or `|`) is found from the first lines; a .tsv file always uses tabs. Quoted cells may hold separators, quotes (`""`) and line breaks. UTF-8 (with or without a byte-order mark) and Windows-1252 text are read as they are; UTF-16 text with a byte-order mark is first copied into the cache as UTF-8.
 - "Excel" files that are really web pages (some web sites export those), and documents of another kind under a spreadsheet's name, open in the text view instead; "Excel" files that are really tab-separated text open in the grid. A password-protected workbook can't be opened; the app says so.
+
+### Changing cells
+- **Tap the chosen cell again** (or the bar above the grid, ⋮ **Change cell…**, or F2), type its new value and tap **OK**. **Clear** empties the cell. A cell with a formula shows its formula to change (a formula that was filled in from another cell shows the cell's value, with a note).
+- A changed cell gets a small mark in its corner, and the number of changes not saved shows under the title. **↶** and **↷** in the bar undo and redo the sheet's changes, one at a time.
+- To add rows or columns, type into the empty row below the last one and the empty column after the last one.
+- **What you type is stored as what it looks like:**
+  - `=` and a formula (`=SUM(A1:A9)`) is a formula. The app doesn't calculate formulas: a cell you give a formula shows it as typed until the file has been opened and saved in Excel or LibreOffice, which calculate it.
+  - A number (`1234.5`, `1,234.5`, `-7`, `1e3`) is a number, and `TRUE` or `FALSE` a logical value; the cell's own format shows them (`1,234.50 €`).
+  - A percentage (`12.5%`), a date (`2024-03-15`, `2024-03-15 18:30`) or a time (`18:30`): in an Excel file, stored as such in a cell formatted for one, else as text; in an OpenDocument file, always stored as such.
+  - Anything else is text. In an Excel cell formatted as text, everything but a formula stays text (`007` keeps its zeros). In CSV and TSV files every value is stored exactly as typed.
+- **Save** (⋮ menu, Ctrl+S) writes your changes into the file when the app may write to it: files from the built-in browser, and files from other apps that allow it. Otherwise ⋮ **Save as…** saves the file with your changes wherever you choose, and the copy then opens in its place.
+- **Everything else stays as it was:** only the changed cells are written anew, keeping their format; a new cell takes its row's or column's format, as in Excel. Other sheets, formatting, charts, pictures, notes and macros are kept. Before the file is replaced, the app reads back what it wrote and checks every change; if anything is wrong it says so and leaves the file as it was.
+- **Formulas that use a changed cell** keep their old result until they are calculated: Excel calculates the whole workbook when it opens a file saved here; LibreOffice may keep the old results until you choose Data ▸ Calculate ▸ Recalculate Hard (Ctrl+Shift+F9).
+- **Leaving** with changes not saved asks whether to save them. If the app is closed before you decide, your changes come back the next time you open the file, unless the file's size has changed meanwhile. ⋮ **Discard changes** drops them.
+- **Cells that can't be changed here** (the app says why when you tap one): the first cell of a formula that was filled into other cells (they share its formula), array formulas, a table's header and totals rows, pivot tables, cells hidden under a merged cell, protected sheets, and sheets whose rows or cells are stored out of order (rare; Excel and LibreOffice never write them so).
+- **CSV and TSV files:** only the rows you change are written anew (with quotes where a value needs them); every other row stays byte for byte. The file keeps its encoding (UTF-8, Windows-1252 or UTF-16) and its line breaks; a character Windows-1252 can't hold makes the file UTF-8.
 
 ---
 
@@ -324,6 +341,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 | ↑ ↓ · ← → | Scroll · turn pages (page-by-page mode) |
 | Mouse wheel | Scroll |
 | ↑ ↓ ← → · PgUp / PgDn · Home / End · Enter · Tab | Spreadsheet grid: move the chosen cell · a screen up / down · start / end of the row (with Ctrl, of the sheet) · down · right |
+| F2 · Ctrl+Z / Ctrl+Y · Ctrl+S | Spreadsheet grid: change the chosen cell · undo / redo a change · save |
 
 ---
 
@@ -334,7 +352,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - Annotations belong to a file's location. Renaming a file in the app's browser keeps them, and deleting it there removes them. If you move or rename a file in another app, or open it through a different route (picker vs browser), it starts without them. Embed them with *Save copy with annotations* to keep them with the file.
 - **Signature, pictures:** your saved signature (strokes only) and inserted pictures are kept privately inside the app, like annotations.
 - **Thumbnails** of your files are kept in the app's private cache folder (40 MB at most; Android may clear it when space runs low), and made again when a file changes.
-- **Spreadsheets** are written into the app's private cache while they are open (their sheets as plain cell files), and that copy is deleted when you close the spreadsheet. The sheet, cell and zoom you left are kept with the document's other data.
+- **Spreadsheets** are written into the app's private cache while they are open (their sheets as plain cell files), and that copy is deleted when you close the spreadsheet. The sheet, cell and zoom you left are kept with the document's other data, and so are changes not yet saved, until you save or discard them.
 - Uninstalling removes all of the app's private data.
 
 ---
@@ -352,6 +370,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 - **Office documents, e-books and e-mail** are converted in memory, up to 64 MB of the parts the app reads. Old Word, Excel and PowerPoint files and Kindle books are read where they are, so their pictures, videos and the rest of the file don't count, whatever the file's size; for .docx, .pptx, OpenDocument and EPUB only their text parts count. In **View as text**, **Excel workbooks (.xlsx) too large for that** are converted a sheet at a time into the app's cache ("Converting…" under the title) and then shown like a very large text file, with search and Go to line; their shared strings must fit in 64 MB. A web page, e-mail, RTF or FictionBook file too large to convert opens as plain text instead, read straight from the file.
 - **Office documents and e-books** show their text, not their layout: fonts, pictures, charts, page headers and footers are not shown. PowerPoint bullets (which come from the slide master) and the list numbers of old `.doc` files are not shown either.
 - **The spreadsheet grid** shows values, not the look of a sheet: fonts, colours, borders, merged cells, the column widths saved in the file, pictures and charts are not shown, hidden rows and columns are shown, and formulas show the result saved in the file (nothing is recalculated). Number formats with fractions (`# ?/?`) or conditions show the number as General would. For an .xlsx file the text shared by its sheets must fit in 64 MB, and for an old .xls file its workbook part; at most 16,384 columns are shown. Rows are read 64 at a time, and if 64 rows hold more than 16 MB of text, only the first 16 MB of them is shown.
+- **Changing spreadsheets** changes values only: rows and columns can't be inserted or deleted (new ones go after the last), formatting can't be changed, and formulas aren't calculated. Old Excel (`.xls`, `.xlt`) and old OpenOffice (`.sxc`) files can't be changed: Excel or LibreOffice can save them as `.xlsx` or `.ods`. An Excel cell holds at most 32,767 characters. Saving rewrites the whole file, so it needs free space for a copy of it, and a large file takes a while ("Saving…" under the title).
 - **Not supported:** `.7z` and `.rar` archives and `.cbr` comics, TIFF pictures, Word 95 and older, password-protected office files and archives, DRM-protected (store-locked) e-books, and Kindle books that use the old "HUFF/CDIC" compression (converting them to EPUB with calibre helps). The app says so when you open one. SVG pictures open as their XML text.
 - **E-mail:** pictures inside a message aren't shown, and messages attached inside Outlook `.msg` files (as opposed to `.eml`) aren't listed.
 - **Audio and video** play with whatever the phone's Android supports; there is no playlist, and playback stops when you leave the player.

@@ -118,6 +118,10 @@ view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 for f in sample.docx slides.pptx sample.epub; do view $f 5; shot "$f" 0; done               # office files and e-books open as text
 for f in sheet.xlsx prices.csv; do view $f 5; shot "$f" 0; done                             # spreadsheets open in the grid (the viewer passes them on)
+adb shell cp "$DL/prices.csv" "$DL/edit.csv" >/dev/null 2>&1                                  # change a cell of a copy and save it (evidence: the first row printed)
+view edit.csv 5; tap_text "More options"; tap_menu "Change cell…"; adb shell input text "Edited"; shot sheet-edit 1; tap_text OK
+tap_text "More options"; tap_menu "Save"; shot sheet-saved 3
+echo "sheet edit: first row now: $(adb shell head -1 "$DL/edit.csv" 2>/dev/null | tr -d '\r')"; adb shell input keyevent KEYCODE_BACK; sleep 2
 pic picture.png image/png 5; shot picture 0; pic animated.gif image/gif 5; shot animated-gif 0
 for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done                # e-mail, old Excel (grid), Kindle, a file without an extension
 pic comic.cbz application/vnd.comicbook+zip 5; shot comic 0

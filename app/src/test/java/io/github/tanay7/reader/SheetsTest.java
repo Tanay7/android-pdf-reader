@@ -163,25 +163,25 @@ public class SheetsTest {
         Sheets.Table t = Sheets.Table.open(new Sheets.Sheet("f", file("f.csv", b.toString().getBytes(StandardCharsets.UTF_8)), true, ','));
         Thread counting = new Thread(() -> t.index(null)); counting.start(); // found while the rows are still being counted
         BooleanSupplier go = () -> false;
-        assertArrayEquals(new int[]{3, 0}, Sheets.find(t, "apple", 0, 0, 1, go, null));
-        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, "apple", 3, 0, 1, go, null));
-        assertArrayEquals(new int[]{450, 2}, Sheets.find(t, "APPLE", 200, 1, 1, go, null));
-        assertArrayEquals(new int[]{3, 0}, Sheets.find(t, "apple", 450, 2, 1, go, null));   // round to the top
-        assertArrayEquals(new int[]{3, 0}, Sheets.find(t, "apple", 450, 5, 1, go, null));   // after the row's last cell: not back in that row
-        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, "apple", 450, 2, -1, go, null));
-        assertArrayEquals(new int[]{450, 2}, Sheets.find(t, "apple", 3, 0, -1, go, null));  // round to the end
-        assertArrayEquals(new int[]{450, 2}, Sheets.find(t, "apple", 450, 9, -1, go, null)); // before a place past the row's end: its last cell
-        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, "pine", 200, 1, 1, go, null));  // the only match is where it starts
-        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, "pine", 200, 1, -1, go, null));
-        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, "pie", 200, 0, 1, go, null));   // later in the same row
-        assertNull(Sheets.find(t, "banana", 10, 1, 1, go, null));
-        assertNull(Sheets.find(t, "banana", 10, 1, -1, go, null));
-        assertNull(Sheets.find(t, "apple", 0, 0, 1, () -> true, null)); // told to stop
+        assertArrayEquals(new int[]{3, 0}, Sheets.find(t, null, "apple", 0, 0, 1, go, null));
+        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, null, "apple", 3, 0, 1, go, null));
+        assertArrayEquals(new int[]{450, 2}, Sheets.find(t, null, "APPLE", 200, 1, 1, go, null));
+        assertArrayEquals(new int[]{3, 0}, Sheets.find(t, null, "apple", 450, 2, 1, go, null));   // round to the top
+        assertArrayEquals(new int[]{3, 0}, Sheets.find(t, null, "apple", 450, 5, 1, go, null));   // after the row's last cell: not back in that row
+        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, null, "apple", 450, 2, -1, go, null));
+        assertArrayEquals(new int[]{450, 2}, Sheets.find(t, null, "apple", 3, 0, -1, go, null));  // round to the end
+        assertArrayEquals(new int[]{450, 2}, Sheets.find(t, null, "apple", 450, 9, -1, go, null)); // before a place past the row's end: its last cell
+        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, null, "pine", 200, 1, 1, go, null));  // the only match is where it starts
+        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, null, "pine", 200, 1, -1, go, null));
+        assertArrayEquals(new int[]{200, 1}, Sheets.find(t, null, "pie", 200, 0, 1, go, null));   // later in the same row
+        assertNull(Sheets.find(t, null, "banana", 10, 1, 1, go, null));
+        assertNull(Sheets.find(t, null, "banana", 10, 1, -1, go, null));
+        assertNull(Sheets.find(t, null, "apple", 0, 0, 1, () -> true, null)); // told to stop
         counting.join();
         List<String> v = new ArrayList<>();
-        List<int[]> all = Sheets.findAll(t, "apple", 500, v, go, null);
+        List<int[]> all = Sheets.findAll(t, null, "apple", 500, v, go, null);
         assertEquals(3, all.size()); assertArrayEquals(new int[]{200, 1}, all.get(1)); assertEquals("pineAPPLE pie", v.get(1));
-        assertEquals(2, Sheets.findAll(t, "apple", 2, new ArrayList<>(), go, null).size());
+        assertEquals(2, Sheets.findAll(t, null, "apple", 2, new ArrayList<>(), go, null).size());
         assertEquals(-1, Sheets.cellIn(new String[]{"apple", "b"}, "apple", 2, Integer.MAX_VALUE, 1));
         assertEquals(0, Sheets.cellIn(new String[]{"apple", "b"}, "apple", Integer.MAX_VALUE, 0, -1));
         t.close();

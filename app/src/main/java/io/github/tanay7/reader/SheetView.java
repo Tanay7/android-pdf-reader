@@ -11,6 +11,8 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.widget.OverScroller;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 
 /**
  * The spreadsheet grid. Column letters along the top and row numbers down the side stay in place (and, if asked, the
@@ -22,6 +24,7 @@ import android.widget.OverScroller;
 final class SheetView extends View {
     interface Host { void chosen(int r, int c); void open(int r, int c); void copy(int r, int c); }
     Sheets.Table t; Host host; final int[] th;
+    NavigableMap<Long, String> ed = new TreeMap<>(); int edCols; boolean editable; // changes not yet saved (by SheetSave.key), the columns they reach; a row and a column to type into
     float[] w = new float[0]; double[] cx = {0}; int measured = -1; // column widths and left edges at zoom 1
     float zoom = 1; double sx, sy; int selR, selC; String query; boolean freezeTop, dragging;
     final float rh0, pad, minW, maxW, defW, thumbW;
@@ -72,7 +75,7 @@ final class SheetView extends View {
     /** The table has grown (it is still being read): columns for new cells, widths from the first rows. */
     void refresh() {
         if (t == null) return;
-        int cols = Math.max(1, t.cols()), sample = Math.min(t.rows(), 200);
+        int cols = cols(), sample = Math.min(t.rows(), 200);
         if (cols > w.length || sample > measured) widths(cols, sample);
         clamp(); invalidate();
     }
@@ -100,20 +103,31 @@ final class SheetView extends View {
 
     float rh() { return rh0 * zoom; }
     float hh() { return rh(); } // the letters' row
-    float hw() { return (head.measureText(String.valueOf(Math.max(1, t == null ? 1 : t.rows()))) + 2 * pad) * zoom + 4; } // the row numbers' column
-    int first() { return freezeTop && t != null && t.rows() > 1 ? 1 : 0; } // rows from here scroll
+    /** Rows shown: the sheet's, those changes reach, and when it can be changed (and is all counted), one more. */
+    int rows() {
+        if (t == null) return 0;
+        int n = ed.isEmpty() ? t.rows() : Math.max(t.rows(), SheetSave.row(ed.lastKey()) + 1);
+        return editable && t.done && n < Sheets.MAX_ROWS ? n + 1 : n;
+    }
+    /** Columns shown: the same way. */
+    int cols() { int n = Math.max(t == null ? 0 : t.cols(), edCols); return Math.max(1, editable && n < Sheets.MAX_COLS ? n + 1 : n); }
+    /** Row r's cells, with its changes. */
+    String[] row(int r) { return Sheets.overlay(t.row(r), ed, r); }
+    String cell(int r, int c) { String[] x = row(r); return c >= 0 && c < x.length ? x[c] : ""; }
+    float hw() { return (head.measureText(String.valueOf(Math.max(1, rows()))) + 2 * pad) * zoom + 4; } // the row numbers' column
+    int first() { return freezeTop && t != null && rows() > 1 ? 1 : 0; } // rows from here scroll
     float top() { return hh() + (first() == 1 ? rh() : 0); }
     double maxX() { return Math.max(0, cx[cx.length - 1] * zoom - (getWidth() - hw())); }
-    double maxY() { return t == null ? 0 : Math.max(0, (double) (t.rows() - first()) * rh() - (getHeight() - top())); }
+    double maxY() { return t == null ? 0 : Math.max(0, (double) (rows() - first()) * rh() - (getHeight() - top())); }
     void clamp() { sx = Math.max(0, Math.min(sx, maxX())); sy = Math.max(0, Math.min(sy, maxY())); }
     /** The cell at a point of the view, or null in the headers. */
     int[] hit(float x, float y) {
-        if (t == null || t.rows() == 0 || x < hw() || y < hh()) return null;
+        if (t == null || rows() == 0 || x < hw() || y < hh()) return null;
         int r = y < top() ? 0 : first() + (int) ((y - top() + sy) / rh()), c = colAt(cx, (x - hw() + sx) / zoom);
-        return r < t.rows() ? new int[]{r, Math.min(c, cx.length - 2)} : null;
+        return r < rows() ? new int[]{r, Math.min(c, cx.length - 2)} : null;
     }
     void choose(int r, int c, boolean show) {
-        selR = Math.max(0, Math.min(r, Math.max(0, t.rows() - 1))); selC = Math.max(0, Math.min(c, cx.length - 2));
+        selR = Math.max(0, Math.min(r, Math.max(0, rows() - 1))); selC = Math.max(0, Math.min(c, cx.length - 2));
         if (show) show(selR, selC);
         if (host != null) host.chosen(selR, selC);
         invalidate();
@@ -176,7 +190,7 @@ final class SheetView extends View {
             case KeyEvent.KEYCODE_PAGE_UP: r -= page; break;
             case KeyEvent.KEYCODE_PAGE_DOWN: r += page; break;
             case KeyEvent.KEYCODE_MOVE_HOME: if (e.isCtrlPressed()) r = 0; c = 0; break;
-            case KeyEvent.KEYCODE_MOVE_END: if (e.isCtrlPressed()) r = t.rows() - 1; c = cx.length - 2; break;
+            case KeyEvent.KEYCODE_MOVE_END: if (e.isCtrlPressed()) r = rows() - 1; c = cx.length - 2; break;
             default: return super.onKeyDown(k, e);
         }
         choose(r, c, true);
@@ -186,7 +200,7 @@ final class SheetView extends View {
     @Override protected void onDraw(Canvas cv) {
         cv.drawColor(th[1]);
         if (t == null) return;
-        int rows = t.rows(), cols = cx.length - 1, W = getWidth(), H = getHeight();
+        int rows = rows(), cols = cx.length - 1, W = getWidth(), H = getHeight();
         float z = zoom, rh = rh(), hh = hh(), hw = hw(), top = top();
         tp.setTextSize(text.getTextSize() * z); hp.setTextSize(head.getTextSize() * z);
         int ink = th[2], faint = ink & 0xFFFFFF | 0x26000000, tint = ink & 0xFFFFFF | 0x12000000, strong = ink & 0xFFFFFF | 0x66000000, accent = th[3];
@@ -248,8 +262,9 @@ final class SheetView extends View {
         cv.drawLine(0, y + rh, hw, y + rh, line);
     }
     private void drawRow(Canvas cv, int r, float y, int c0, int c1, float hw, float rh, float base, String q, int accent) {
-        String[] row = t.row(r);
+        String[] row = row(r);
         float z = zoom;
+        boolean changed = !ed.isEmpty() && !SheetSave.inRow(ed, r).isEmpty();
         tp.setColor(th[2]);
         for (int c = c0; c <= c1 && c < cx.length - 1; c++) {
             float x = (float) (hw + cx[c] * z - sx), x2 = (float) (hw + cx[c + 1] * z - sx);
@@ -265,6 +280,7 @@ final class SheetView extends View {
                 cv.drawText(s, num ? x2 - pad * z - tp.measureText(s) : x + pad * z, y + base, tp);
             }
             cv.drawLine(x2, y, x2, y + rh, line);
+            if (changed && ed.containsKey(SheetSave.key(r, c))) { float m = Math.min(rh, x2 - x) / 4; fill.setColor(accent); cv.drawRect(x2 - m, y + 1, x2 - 1, y + m, fill); } // changed, not yet saved
         }
         cv.drawLine(hw, y + rh, getWidth(), y + rh, line);
         if (r == selR && selC >= c0 && selC <= c1 && selC < cx.length - 1)
