@@ -46,6 +46,7 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -93,7 +94,7 @@ public class MainActivity extends Activity {
     GridView grid; LinearLayout chips; TextView path, empty; Button grant; int[] t;
     File dir;                                        // a folder on storage (all-files access), or
     Uri tree; final ArrayList<String[]> crumbs = new ArrayList<>(); // a picked folder: {document id, name} from its top to here; neither = recent files
-    boolean asked, backOn;
+    boolean asked, backOn; int listing; // listing: the latest folder listing asked for (an older one's result is dropped)
     ArrayList<Uri> imgs = new ArrayList<>();         // pictures waiting for "Pictures to PDF"'s destination
     final ArrayList<Object> rows = new ArrayList<>();
     final ArrayList<String> roots = new ArrayList<>(); // storage volume roots: "Up" stops there
@@ -206,10 +207,14 @@ public class MainActivity extends Activity {
         try { startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); }
         catch (Exception e) { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
     }
-    File parent() {
-        if (dir == null || roots.contains(dir.getPath())) return null;
-        File p = dir.getParentFile();
-        return p != null && p.listFiles() != null ? p : null;
+    File parent() { return parentOf(dir, roots); }
+    /** The folder above d, if it can be browsed (opened, not listed: a big folder takes a while to list); null at a storage root (one of roots). */
+    static File parentOf(File d, List<String> roots) {
+        if (d == null || roots.contains(d.getPath())) return null;
+        File p = d.getParentFile();
+        if (p == null) return null;
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> s = java.nio.file.Files.newDirectoryStream(p.toPath())) { return p; }
+        catch (Exception e) { return null; }
     }
     static String label(File d) {
         return d.getPath().replace(Environment.getExternalStorageDirectory().getPath(), "Internal storage").replaceAll("^/+", "").replace("/", "  ›  ");
@@ -290,46 +295,71 @@ public class MainActivity extends Activity {
         grant.setVisibility(ok ? View.GONE : View.VISIBLE);
         grant.setBackground(Ui.round(t[3], Ui.dp(this, 16))); grant.setTextColor(Ui.dark(t[3]) ? 0xFFFFFFFF : 0xFF000000);
         path.setTextColor(t[2]); empty.setTextColor(t[2]);
-        rows.clear();
-        int sort = sort();
-        if (tree != null) {
+        int sort = sort(), my = ++listing;
+        if (tree != null) { // a picked folder: asked of its app, in the background (a big folder takes a while)
             StringBuilder ps = new StringBuilder();
             for (String[] c : crumbs) ps.append(ps.length() == 0 ? "" : "  ›  ").append(c[1]);
             path.setText(ps + " · long-press for more");
-            ArrayList<Doc> l = new ArrayList<>();
-            String id = crumbs.get(crumbs.size() - 1)[0];
-            try (Cursor c = getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
-                    new String[]{Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
-                while (c != null && c.moveToNext()) {
-                    Doc d = new Doc(c.getString(0), c.getString(1) == null ? "?" : c.getString(1), c.getString(2), c.isNull(3) ? 0 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4));
-                    if (d.dir() ? !d.name.startsWith(".") : listed(d.name)) l.add(d);
-                }
-            } catch (Exception e) { Ui.toast(this, "This folder can't be read any more; remove it and add it again"); }
-            l.sort(order(x -> x.dir(), x -> x.name, x -> x.mod, x -> x.size, sort));
-            if (crumbs.size() > 1) rows.add(UP);
-            rows.addAll(l);
-            empty.setText("No folders or files this app opens here.");
+            Uri tr = tree; String id = crumbs.get(crumbs.size() - 1)[0]; boolean up = crumbs.size() > 1;
+            new Thread(() -> {
+                ArrayList<Object> l = new ArrayList<>(); boolean bad = false;
+                try (Cursor c = getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(tr, id),
+                        new String[]{Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
+                    while (c != null && c.moveToNext()) {
+                        Doc d = new Doc(c.getString(0), c.getString(1) == null ? "?" : c.getString(1), c.getString(2), c.isNull(3) ? 0 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4));
+                        if (d.dir() ? !d.name.startsWith(".") : listed(d.name)) l.add(d);
+                    }
+                } catch (Exception e) { bad = true; }
+                l.sort(order(x -> ((Doc) x).dir(), x -> ((Doc) x).name, x -> ((Doc) x).mod, x -> ((Doc) x).size, sort));
+                if (up) l.add(0, UP);
+                boolean b0 = bad;
+                runOnUiThread(() -> { if (b0 && my == listing) Ui.toast(this, "This folder can't be read any more; remove it and add it again"); show(my, l, "No folders or files this app opens here."); });
+            }, "list").start();
         } else if (dir == null) {
             path.setText("Recent files · long-press for more");
+            ArrayList<Object> l = new ArrayList<>();
             JSONArray r = Ui.recents(this);
-            for (int i = 0; i < r.length(); i++) if (r.optJSONArray(i) != null) rows.add(r.optJSONArray(i));
-            empty.setText(ok ? "No recent files yet.\nPick a place above to browse your files." : "No recent files yet.\nAllow file access above, add a folder, or use “Open with system picker…”.");
-        } else {
+            for (int i = 0; i < r.length(); i++) if (r.optJSONArray(i) != null) l.add(r.optJSONArray(i));
+            show(my, l, ok ? "No recent files yet.\nPick a place above to browse your files." : "No recent files yet.\nAllow file access above, add a folder, or use “Open with system picker…”.");
+        } else { // a folder on storage: listed in the background, each file's details read once (each question to the file system is a call through Android's storage layer)
             path.setText(label(dir) + " · long-press for more");
-            File[] fs = dir.listFiles(); ArrayList<File> l = new ArrayList<>();
-            if (fs != null) for (File f : fs) if (f.isDirectory() ? !f.getName().startsWith(".") : listed(f.getName())) l.add(f);
-            l.sort(order(File::isDirectory, File::getName, File::lastModified, File::length, sort));
-            if (parent() != null) rows.add(UP);
-            rows.addAll(l);
-            empty.setText("No folders or files this app opens here.");
+            File d = dir; List<String> rs = new ArrayList<>(roots); // the background's own copy
+            new Thread(() -> {
+                File[] fs = d.listFiles(); ArrayList<Object> l = new ArrayList<>();
+                if (fs != null) for (File f : fs) { File e = Entry.of(f); if (e.isDirectory() ? !e.getName().startsWith(".") : listed(e.getName())) l.add(e); }
+                l.sort(order(x -> ((File) x).isDirectory(), x -> ((File) x).getName(), x -> ((File) x).lastModified(), x -> ((File) x).length(), sort));
+                if (parentOf(d, rs) != null) l.add(0, UP);
+                runOnUiThread(() -> show(my, l, "No folders or files this app opens here."));
+            }, "list").start();
         }
-        adapter.notifyDataSetChanged();
         boolean want = dir != null || tree != null; // back gesture goes up a folder while browsing
         if (want != backOn) {
             backOn = want;
             if (want) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
             else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
         }
+    }
+    /** The rows of listing my, if it is still the latest: all at once, so the list keeps its place (it is listed again on coming back). */
+    void show(int my, List<Object> l, String none) {
+        if (my != listing || Ui.gone(this)) return;
+        rows.clear(); rows.addAll(l); adapter.notifyDataSetChanged();
+        empty.setText(none);
+    }
+    /**
+     * A file as listed: whether it is a folder, its size and date, read with one call to the file system instead of one
+     * per question (each goes through Android's storage layer, and the browser asks for every row it shows and sorts).
+     */
+    static final class Entry extends File {
+        final boolean dir, file; final long len, mod;
+        private Entry(String path, java.nio.file.attribute.BasicFileAttributes a) { super(path); dir = a.isDirectory(); file = a.isRegularFile(); len = a.size(); mod = a.lastModifiedTime().toMillis(); }
+        static File of(File f) {
+            try { return new Entry(f.getPath(), java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class)); }
+            catch (Exception e) { return f; } // asked of the file itself then
+        }
+        @Override public boolean isDirectory() { return dir; }
+        @Override public boolean isFile() { return file; }
+        @Override public long length() { return len; }
+        @Override public long lastModified() { return mod; }
     }
     int sort() { return Ui.prefs(this).getInt("sort", Ui.prefs(this).getBoolean("byDate", false) ? 1 : 0) % 3; } // "byDate" was the old setting
     /** Folders first, then by name (A-Z), date (newest first) or size (largest first). */

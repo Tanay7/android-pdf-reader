@@ -164,14 +164,19 @@ final class SheetSave {
                 if (!more()) return -1;
             }
         }
+        /** Whether s comes next (compared in place: a search would read on to the end of what is read). */
         boolean at(String s) throws IOException {
             while (b.length() - at < s.length()) if (!more()) return false;
-            return b.indexOf(s, at) == at;
+            for (int i = 0; i < s.length(); i++) if (b.charAt(at + i) != s.charAt(i)) return false;
+            return true;
         }
         /** Drops what has been written out (indices before at). */
         void compact() { if (at > 1 << 20) { b.delete(0, at); at = 0; } }
         void rest(Writer w) throws IOException { w.append(b, at, b.length()); b.setLength(0); at = 0; while (more()) { w.append(b); b.setLength(0); } }
     }
+
+    /** Compression for the parts written: level 4 makes spreadsheet XML as small as the usual level 6 does, in less than half the time. */
+    static final int LEVEL = 4;
 
     // ---------- Excel (.xlsx, .xlsm, .xltx, .xltm) ----------
     /**
@@ -188,6 +193,7 @@ final class SheetSave {
         Matcher r = Pattern.compile("<(?:\\w+:)?Relationship\\b[^>]*>").matcher(rels);
         while (r.find()) if (String.valueOf(Docs.attr(r.group(), "Type")).endsWith("/calcChain")) { calcRel = r.group(); calc = Docs.rels(r.group(), "xl/").values().stream().findFirst().orElse(null); }
         ZipOutputStream zo = new ZipOutputStream(out);
+        zo.setLevel(LEVEL);
         for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
             ZipEntry e = en.nextElement(); String n = e.getName();
             if (n.equals(calc)) continue;
@@ -282,19 +288,18 @@ final class SheetSave {
         Map.Entry<Long, String> e = it.hasNext() ? it.next() : null;
         int last = -1, pos = 0;
         if (body != null) {
-            Matcher c = Docs.CELL.matcher(body);
-            while (c.find()) {
-                String ref = Docs.attr(c.group(1), "r");
+            for (int[] c = Docs.element(body, 0, body.length(), "c"); c != null; c = Docs.element(body, c[5], body.length(), "c")) { // as Sheets.xlsxRows reads them
+                String ca = body.substring(c[1], c[2]), ref = Docs.attr(ca, "r");
                 int col = ref != null ? Docs.column(ref) - 1 : last + 1;
                 if (col <= last || col >= Sheets.MAX_COLS) throw new IOException("the cells of this sheet are out of order");
-                o.append(body, pos, c.start());
+                o.append(body, pos, c[0]);
                 for (; e != null && col(e.getKey()) < col; e = it.hasNext() ? it.next() : null) if (!e.getValue().isEmpty()) o.append(cell(pre, r, col(e.getKey()), fresh(rs, cols, col(e.getKey())), e.getValue(), st, d1904));
-                int nameEnd = c.start() + 1; while (nameEnd < body.length() && "> \t\r\n/".indexOf(body.charAt(nameEnd)) < 0) nameEnd++;
-                String cpre = body.substring(c.start() + 1, nameEnd - 1); // this cell's own prefix
-                if (e != null && col(e.getKey()) == col) { o.append(cell(cpre, r, col, c.group(1), e.getValue(), st, d1904)); e = it.hasNext() ? it.next() : null; }
-                else if (ref == null) o.append('<').append(cpre).append("c r=\"").append(Sheets.colName(col)).append(r + 1).append('"').append(body, nameEnd, c.end());
-                else o.append(body, c.start(), c.end());
-                last = col; pos = c.end();
+                int nameEnd = c[1];
+                String cpre = body.substring(c[0] + 1, nameEnd - 1); // this cell's own prefix
+                if (e != null && col(e.getKey()) == col) { o.append(cell(cpre, r, col, ca, e.getValue(), st, d1904)); e = it.hasNext() ? it.next() : null; }
+                else if (ref == null) o.append('<').append(cpre).append("c r=\"").append(Sheets.colName(col)).append(r + 1).append('"').append(body, nameEnd, c[5]);
+                else o.append(body, c[0], c[5]);
+                last = col; pos = c[5];
             }
         }
         for (; e != null; e = it.hasNext() ? it.next() : null) if (!e.getValue().isEmpty()) o.append(cell(pre, r, col(e.getKey()), fresh(rs, cols, col(e.getKey())), e.getValue(), st, d1904)); // after the row's cells, before what else it holds; a new cell cleared: none
@@ -335,6 +340,7 @@ final class SheetSave {
     static void ods(ZipFile z, OutputStream out, Map<Integer, NavigableMap<Long, String>> edits, LongConsumer progress) throws IOException {
         if (z.getEntry("content.xml") == null) throw new IOException("not a valid OpenDocument file");
         ZipOutputStream zo = new ZipOutputStream(out);
+        zo.setLevel(LEVEL);
         ZipEntry mt = z.getEntry("mimetype");
         if (mt != null) { // first, and stored as it is, as OpenDocument requires
             byte[] b; try (InputStream in = z.getInputStream(mt)) { b = in.readNBytes(1 << 16); }
@@ -385,7 +391,7 @@ final class SheetSave {
             for (NavigableMap<Long, String> m : edits.values()) left += m.size();
         }
         void feed(CharSequence x, int end) throws IOException {
-            Matcher m = Docs.TAG.matcher(x).region(0, end);
+            Docs.Tags m = new Docs.Tags(x, 0, end);
             int last = 0;
             while (m.find()) {
                 if (m.start() > last) out(x.subSequence(last, m.start())); // what no token matched: the "<" of "<?xml" or "<!--"
@@ -471,7 +477,7 @@ final class SheetSave {
     /** A row's cells: {element, name, attributes, content (null if empty)}, in order. */
     static List<String[]> cells(String body) throws IOException {
         ArrayList<String[]> out = new ArrayList<>();
-        Matcher m = Docs.TAG.matcher(body);
+        Docs.Tags m = new Docs.Tags(body, 0, body.length());
         int start = -1, depth = 0; String name = null, attrs = null; int contentAt = 0;
         while (m.find()) {
             if (m.group(5) != null) continue;
@@ -549,7 +555,7 @@ final class SheetSave {
     /** A cell's content without its text (its paragraphs): what else it holds, such as a note or a picture. */
     static String keep(String content) {
         if (content == null || content.isEmpty()) return "";
-        StringBuilder o = new StringBuilder(); Matcher m = Docs.TAG.matcher(content);
+        StringBuilder o = new StringBuilder(); Docs.Tags m = new Docs.Tags(content, 0, content.length());
         int depth = 0, skip = 0, last = 0; // skip: inside a paragraph being left out
         while (m.find()) {
             if (skip == 0) o.append(content, last, m.start()); // what no token matched

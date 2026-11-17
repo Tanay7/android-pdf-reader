@@ -51,18 +51,78 @@ final class NumFmt {
     /** v as the code shows it, or null when the code is General, a date or time, or something this doesn't handle. */
     static String format(double v, String code) {
         if (general(code) || !Double.isFinite(v)) return null;
-        List<String> sec = sections(code);
+        Fmt[] f = CACHE.get(code);
+        if (f == null) {
+            List<String> sec = sections(code);
+            f = new Fmt[sec.size()];
+            for (int i = 0; i < f.length; i++) f[i] = general(sec.get(i).trim()) ? null : compile(sec.get(i));
+            if (CACHE.size() > 256) CACHE.clear(); // a workbook has few codes; many files, more
+            CACHE.put(code, f);
+        }
         boolean neg = v < 0;
-        String s = neg && sec.size() > 1 ? sec.get(1) : v == 0 && sec.size() > 2 ? sec.get(2) : sec.get(0);
-        if (general(s.trim())) return null;
-        String r = render(Math.abs(v), s);
+        Fmt s = neg && f.length > 1 ? f[1] : v == 0 && f.length > 2 ? f[2] : f[0];
+        String r = s == null ? null : s.apply(Math.abs(v));
         if (r == null) return null;
         r = r.trim();
-        return neg && sec.size() == 1 ? "-" + r : r; // one section: negative numbers get a minus sign before everything
+        return neg && f.length == 1 ? "-" + r : r; // one section: negative numbers get a minus sign before everything
     }
+    /** Codes read before: each section's Fmt (null: General). Read once per code, as a workbook's cells share a few. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Fmt[]> CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.regex.Pattern COLOR = java.util.regex.Pattern.compile("(?i)red|black|blue|cyan|green|magenta|white|yellow|colou?r\\s*\\d+");
 
-    // token kinds: L text, D digit placeholder (0 # ?), P decimal point, C comma, % percent, E exponent (text: its sign)
-    private static String render(double a, String s) {
+    /** A section of a code, read: its tokens and where the digits go. kind: L text, D digit placeholder (0 # ?), P decimal point, C comma, % percent, E exponent (text: its sign). */
+    private static final class Fmt {
+        boolean none; String fixed; char[] k; String[] t, out; int pct, exp, scale, intZeros; int[] ip, fp, ep; boolean group;
+        /** a (not negative) as this section shows it; null if the section is one this doesn't handle. */
+        String apply(double a) {
+            if (none) return null;
+            if (fixed != null) return fixed;
+            String[] out = this.out.clone();
+            BigDecimal x = new BigDecimal(Double.toString(a)).movePointRight(2 * pct).movePointLeft(3 * scale);
+            int fracMax = fp.length;
+            String ints, frac;
+            if (exp >= 0) {
+                int intPh = Math.max(1, ip.length), e = x.signum() == 0 ? 0 : x.precision() - x.scale() - 1;
+                if (intPh > 1) e = Math.floorDiv(e, intPh) * intPh; // "##0.0E+0": exponents in steps of three
+                BigDecimal m = x.movePointLeft(e).setScale(fracMax, RoundingMode.HALF_UP);
+                if (x.signum() != 0 && m.compareTo(BigDecimal.TEN.pow(intPh)) >= 0) { e += intPh; m = x.movePointLeft(e).setScale(fracMax, RoundingMode.HALF_UP); }
+                String p = m.toPlainString(); int dot = p.indexOf('.');
+                ints = dot < 0 ? p : p.substring(0, dot); frac = dot < 0 ? "" : p.substring(dot + 1);
+                int expZeros = 0; for (int i : ep) if (t[i].equals("0")) expZeros++;
+                String ed = String.valueOf(Math.abs(e));
+                while (ed.length() < expZeros) ed = "0" + ed;
+                out[exp] = "E" + (e < 0 ? "-" : t[exp].equals("+") ? "+" : "") + ed;
+                for (int i : ep) out[i] = "";
+            } else {
+                String p = x.setScale(fracMax, RoundingMode.HALF_UP).toPlainString(); int dot = p.indexOf('.');
+                ints = dot < 0 ? p : p.substring(0, dot); frac = dot < 0 ? "" : p.substring(dot + 1);
+            }
+            if (ints.equals("0") && intZeros == 0) ints = ""; // "#.##": no leading zero
+            if (group) {
+                StringBuilder g = new StringBuilder(ints);
+                while (g.length() < intZeros) g.insert(0, '0');
+                for (int i = g.length() - 3; i > 0; i -= 3) g.insert(i, ',');
+                for (int j = 0; j < ip.length; j++) out[ip[j]] = j == 0 ? g.toString() : "";
+            } else { // right to left: "000-000-0000" puts each digit in its place; the first placeholder takes what is left
+                int di = ints.length();
+                for (int j = ip.length - 1; j >= 0; j--) {
+                    char ph = t[ip[j]].charAt(0);
+                    if (di > 0) { out[ip[j]] = j == 0 ? ints.substring(0, di) : String.valueOf(ints.charAt(di - 1)); di = j == 0 ? 0 : di - 1; }
+                    else out[ip[j]] = ph == '0' ? "0" : ph == '?' ? " " : "";
+                }
+            }
+            boolean trailing = true; // optional decimals: trailing zeros go ("#"), or become spaces ("?")
+            for (int j = fp.length - 1; j >= 0; j--) {
+                char ph = t[fp[j]].charAt(0), d = j < frac.length() ? frac.charAt(j) : '0';
+                if (trailing && d == '0' && ph != '0') out[fp[j]] = ph == '?' ? " " : "";
+                else { out[fp[j]] = String.valueOf(d); trailing = false; }
+            }
+            return String.join("", out);
+        }
+    }
+    /** A section read into its tokens; Fmt.none for what this doesn't handle (text, fractions, dates and times, conditions). */
+    private static Fmt compile(String s) {
+        Fmt f = new Fmt();
         ArrayList<Character> k = new ArrayList<>(); ArrayList<String> t = new ArrayList<>();
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -72,24 +132,24 @@ final class NumFmt {
             else if (c == '*' && i + 1 < s.length()) i++; // fill the cell with the next character: nothing here
             else if (c == '[') {
                 int e = s.indexOf(']', i);
-                if (e < 0) return null;
+                if (e < 0) { f.none = true; return f; }
                 String b = s.substring(i + 1, e); i = e;
                 if (b.startsWith("$")) { int dash = b.indexOf('-'); k.add('L'); t.add(b.substring(1, dash < 0 ? b.length() : dash)); } // [$€-407]: the currency
-                else if (!b.matches("(?i)red|black|blue|cyan|green|magenta|white|yellow|colou?r\\s*\\d+")) return null; // conditions, elapsed time
+                else if (!COLOR.matcher(b).matches()) { f.none = true; return f; } // conditions, elapsed time
             }
             else if (c == '0' || c == '#' || c == '?') { k.add('D'); t.add(String.valueOf(c)); }
             else if (c == '.') { k.add('P'); t.add("."); }
             else if (c == ',') { k.add('C'); t.add(","); }
             else if (c == '%') { k.add('%'); t.add("%"); }
             else if ((c == 'E' || c == 'e') && i + 1 < s.length() && (s.charAt(i + 1) == '+' || s.charAt(i + 1) == '-')) { k.add('E'); t.add(String.valueOf(s.charAt(++i))); }
-            else if (c == '@' || c == '/' || "dmyhsDMYHSgGbBnN".indexOf(c) >= 0) return null; // text, fractions, dates and times, General
+            else if (c == '@' || c == '/' || "dmyhsDMYHSgGbBnN".indexOf(c) >= 0) { f.none = true; return f; } // text, fractions, dates and times, General
             else { k.add('L'); t.add(String.valueOf(c)); }
         }
         int n = k.size(), first = k.indexOf('D'), last = k.lastIndexOf('D');
         String[] out = new String[n];
         for (int i = 0; i < n; i++) out[i] = k.get(i) == 'L' || k.get(i) == '%' ? t.get(i) : k.get(i) == 'C' ? "," : k.get(i) == 'P' ? "." : "";
         int pct = 0; for (char x : k) if (x == '%') pct++;
-        if (first < 0) return String.join("", out); // no digits: only its text (a zero shown as "-")
+        if (first < 0) { f.fixed = String.join("", out); return f; } // no digits: only its text (a zero shown as "-")
         int point = -1, exp = -1;
         for (int i = first; i < n && (i <= last || i == last + 1); i++) {
             if (k.get(i) == 'E' && exp < 0) exp = i;
@@ -109,45 +169,9 @@ final class NumFmt {
         for (int i = last + 1; i < n && k.get(i) != 'L' && k.get(i) != '%'; i++) if (k.get(i) == 'C') { scale++; out[i] = ""; } // "0.0,," divides by a million
         if (point >= 0 && point > last) out[point] = "."; // "0." keeps its point
         int intZeros = 0; for (int i : ip) if (t.get(i).equals("0")) intZeros++;
-        BigDecimal x = new BigDecimal(Double.toString(a)).movePointRight(2 * pct).movePointLeft(3 * scale);
-        int fracMax = fp.size();
-        String ints, frac;
-        if (exp >= 0) {
-            int intPh = Math.max(1, ip.size()), e = x.signum() == 0 ? 0 : x.precision() - x.scale() - 1;
-            if (intPh > 1) e = Math.floorDiv(e, intPh) * intPh; // "##0.0E+0": exponents in steps of three
-            BigDecimal m = x.movePointLeft(e).setScale(fracMax, RoundingMode.HALF_UP);
-            if (x.signum() != 0 && m.compareTo(BigDecimal.TEN.pow(intPh)) >= 0) { e += intPh; m = x.movePointLeft(e).setScale(fracMax, RoundingMode.HALF_UP); }
-            String p = m.toPlainString(); int dot = p.indexOf('.');
-            ints = dot < 0 ? p : p.substring(0, dot); frac = dot < 0 ? "" : p.substring(dot + 1);
-            int expZeros = 0; for (int i : ep) if (t.get(i).equals("0")) expZeros++;
-            String ed = String.valueOf(Math.abs(e));
-            while (ed.length() < expZeros) ed = "0" + ed;
-            out[exp] = "E" + (e < 0 ? "-" : t.get(exp).equals("+") ? "+" : "") + ed;
-            for (int i : ep) out[i] = "";
-        } else {
-            String p = x.setScale(fracMax, RoundingMode.HALF_UP).toPlainString(); int dot = p.indexOf('.');
-            ints = dot < 0 ? p : p.substring(0, dot); frac = dot < 0 ? "" : p.substring(dot + 1);
-        }
-        if (ints.equals("0") && intZeros == 0) ints = ""; // "#.##": no leading zero
-        if (group) {
-            StringBuilder g = new StringBuilder(ints);
-            while (g.length() < intZeros) g.insert(0, '0');
-            for (int i = g.length() - 3; i > 0; i -= 3) g.insert(i, ',');
-            for (int j = 0; j < ip.size(); j++) out[ip.get(j)] = j == 0 ? g.toString() : "";
-        } else { // right to left: "000-000-0000" puts each digit in its place; the first placeholder takes what is left
-            int di = ints.length();
-            for (int j = ip.size() - 1; j >= 0; j--) {
-                char ph = t.get(ip.get(j)).charAt(0);
-                if (di > 0) { out[ip.get(j)] = j == 0 ? ints.substring(0, di) : String.valueOf(ints.charAt(di - 1)); di = j == 0 ? 0 : di - 1; }
-                else out[ip.get(j)] = ph == '0' ? "0" : ph == '?' ? " " : "";
-            }
-        }
-        boolean trailing = true; // optional decimals: trailing zeros go ("#"), or become spaces ("?")
-        for (int j = fp.size() - 1; j >= 0; j--) {
-            char ph = t.get(fp.get(j)).charAt(0), d = j < frac.length() ? frac.charAt(j) : '0';
-            if (trailing && d == '0' && ph != '0') out[fp.get(j)] = ph == '?' ? " " : "";
-            else { out[fp.get(j)] = String.valueOf(d); trailing = false; }
-        }
-        return String.join("", out);
+        f.k = new char[n]; for (int i = 0; i < n; i++) f.k[i] = k.get(i);
+        f.t = t.toArray(new String[0]); f.out = out; f.pct = pct; f.exp = exp; f.scale = scale; f.intZeros = intZeros; f.group = group;
+        f.ip = ip.stream().mapToInt(Integer::intValue).toArray(); f.fp = fp.stream().mapToInt(Integer::intValue).toArray(); f.ep = ep.stream().mapToInt(Integer::intValue).toArray();
+        return f;
     }
 }

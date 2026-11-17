@@ -26,6 +26,40 @@ import org.junit.Test;
  * hand-made edge cases.
  */
 public class DocsTest {
+    /** The hand-scanned tags give exactly what the regular expression they replaced gave, on random XML-like text. */
+    @Test public void tagScannerMatchesTheRegularExpression() {
+        java.util.regex.Pattern tag = java.util.regex.Pattern.compile("<(/?)([\\w:.-]+)([^>]*?)(/?)>|([^<]+)");
+        String[] parts = {"<", ">", "/", "</", "/>", "<a", "<b:c", "<x.y-z_1", " k='v'", " k=\"v/\"", "<?xml ?>", "<!--", "-->", "text", " ", "\n", ":", "<", "é", "&amp;"};
+        Random rnd = new Random(7);
+        for (int round = 0; round < 20000; round++) {
+            StringBuilder b = new StringBuilder();
+            for (int i = rnd.nextInt(24); i > 0; i--) b.append(parts[rnd.nextInt(parts.length)]);
+            String s = b.toString();
+            int from = s.isEmpty() ? 0 : rnd.nextInt(s.length() + 1), to = from + rnd.nextInt(s.length() - from + 1);
+            java.util.regex.Matcher m = tag.matcher(s).region(from, to); Docs.Tags t = new Docs.Tags(s, from, to);
+            while (true) {
+                boolean a = m.find();
+                assertEquals(s, a, t.find());
+                if (!a) break;
+                assertEquals(s, m.start(), t.start()); assertEquals(s, m.end(), t.end()); assertEquals(s, m.group(), t.group());
+                for (int g = 1; g <= 5; g++) assertEquals(s + " group " + g, m.group(g), t.group(g));
+            }
+        }
+        // elements: names with and without a prefix, empty ones, end tags with the same name, others passed over
+        String x = "<rowBreaks/><x:row r=\"1\"><x:c r=\"A1\"><x:v>1</x:v></x:c><col/><cx/><c/></x:row><!-- <row> --><row><c>2</c></row>";
+        int[] r = Docs.element(x, 0, x.length(), "row");
+        assertEquals("<x:row r=\"1\">", x.substring(r[0], r[3])); assertEquals(" r=\"1\"", x.substring(r[1], r[2])); assertEquals("</x:row>", x.substring(r[4], r[5]));
+        int[] c = Docs.element(x, r[3], r[4], "c");
+        assertEquals("<x:v>1</x:v>", x.substring(c[3], c[4]));
+        int[] c2 = Docs.element(x, c[5], r[4], "c");
+        assertEquals("<c/>", x.substring(c2[0], c2[5])); assertEquals(-1, c2[3]); // col and cx are other elements
+        assertNull(Docs.element(x, c2[5], r[4], "c"));
+        int[] r2 = Docs.element(x, r[5], x.length(), "row"); // the one in the comment is found, as the old expression found it
+        assertEquals("<row> --><row><c>2</c></row>", x.substring(r2[0], r2[5]));
+        assertEquals("1", Docs.inner("<v/><v>1</v>", "v")); assertNull(Docs.inner("<v/>", "v"));
+        assertNull(Docs.element("<row r=\"1\"><c>", 0, 14, "row")); // not whole
+    }
+
     static byte[] zip(String... nameThenContent) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         try (ZipOutputStream z = new ZipOutputStream(o)) {

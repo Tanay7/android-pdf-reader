@@ -239,6 +239,37 @@ final class Docs {
         return o.append(s.substring(last)).toString();
     }
     private static final Pattern ENTITY = Pattern.compile("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);");
+    /**
+     * The first element called name (with any prefix) in s from i to end: {its start, where its attributes start and end,
+     * where its content starts and ends (both -1 for an empty element, as {@code <c/>}), its end}; null if there is none
+     * whole before end. Scanned by hand, as a sheet's rows and cells are many: several times faster than a regular
+     * expression doing the same.
+     */
+    static int[] element(String s, int i, int end, String name) {
+        int L = name.length();
+        while (i < end && (i = s.indexOf('<', i)) >= 0 && i + 1 < end) {
+            int j = i + 1;
+            char ch = s.charAt(j);
+            if (ch == '/' || ch == '?' || ch == '!') { i = j; continue; }
+            int e = j;
+            while (e < end && (ch = s.charAt(e)) != '>' && ch != '/' && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') e++;
+            int local = e - L;
+            if (local < j || !s.regionMatches(local, name, 0, L) || local > j && s.charAt(local - 1) != ':') { i = e; continue; }
+            int gt = s.indexOf('>', e);
+            if (gt < 0 || gt >= end) return null;
+            if (s.charAt(gt - 1) == '/') return new int[]{i, e, gt - 1, -1, -1, gt + 1};
+            int q = e - j; // its end tag has the same name
+            for (int k = s.indexOf("</", gt + 1); k >= 0 && k + 2 + q < end; k = s.indexOf("</", k + 2))
+                if (s.regionMatches(k + 2, s, j, q) && s.charAt(k + 2 + q) == '>') return new int[]{i, e, gt, gt + 1, k, k + 3 + q};
+            return null;
+        }
+        return null;
+    }
+    /** The text inside the first element called name in s that has some ({@code <v/>} has none), or null. */
+    static String inner(String s, String name) {
+        for (int[] e = element(s, 0, s.length(), name); e != null; e = element(s, e[5], s.length(), name)) if (e[3] >= 0) return s.substring(e[3], e[4]);
+        return null;
+    }
     /** Value of attribute a in a tag's attribute text (name="value" or name='value'), or null. Scanned by hand: it runs for every cell. */
     static String attr(String tag, String a) {
         int n = tag.length();
@@ -409,11 +440,7 @@ final class Docs {
 
     // ---- Excel (.xlsx)
 
-    static final Pattern ROW = Pattern.compile("(?s)<(?:\\w+:)?row\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?row>)"),
-            CELL = Pattern.compile("(?s)<(?:\\w+:)?c\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?c>)"),
-            V = Pattern.compile("(?s)<(?:\\w+:)?v(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?v>"),
-            F = Pattern.compile("(?s)<(?:\\w+:)?f\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?f>)"),
-            T = Pattern.compile("(?s)<(?:\\w+:)?t(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?t>"),
+    static final Pattern T = Pattern.compile("(?s)<(?:\\w+:)?t(?:\\s[^>]*[^/>])?>(.*?)</(?:\\w+:)?t>"),
             RPH = Pattern.compile("(?s)<(?:\\w+:)?rPh\\b.*?</(?:\\w+:)?rPh>"), XESC = Pattern.compile("_x([0-9A-Fa-f]{4})_"),
             WS = Pattern.compile("\\s*[\\r\\n\\t]+\\s*"),
             SI = Pattern.compile("(?s)<(?:\\w+:)?si\\b[^>]*?(?:/>|>(.*?)</(?:\\w+:)?si>)");
@@ -445,14 +472,12 @@ final class Docs {
      */
     static String rows(String x, int[] row, List<String> ss, Styles kinds, boolean d1904) {
         StringBuilder o = new StringBuilder();
-        Matcher r = ROW.matcher(x);
-        while (r.find()) {
-            int n = toInt(attr(r.group(1), "r"), row[0] + 1), col = 0, last = 0;
-            if (r.group(2) == null) continue;
+        for (int[] r = element(x, 0, x.length(), "row"); r != null; r = element(x, r[5], x.length(), "row")) {
+            int n = toInt(attr(x.substring(r[1], r[2]), "r"), row[0] + 1), col = 0, last = 0;
+            if (r[3] < 0) continue;
             StringBuilder line = new StringBuilder();
-            Matcher c = CELL.matcher(r.group(2));
-            while (c.find()) {
-                String ref = attr(c.group(1), "r"), v = value(c.group(1), c.group(2), ss, kinds, d1904);
+            for (int[] c = element(x, r[3], r[4], "c"); c != null; c = element(x, c[5], r[4], "c")) {
+                String ca = x.substring(c[1], c[2]), ref = attr(ca, "r"), v = value(ca, c[3] < 0 ? null : x.substring(c[3], c[4]), ss, kinds, d1904);
                 int cn = ref != null ? column(ref) : last + 1;
                 last = cn;
                 if (v.isEmpty()) continue;
@@ -522,9 +547,9 @@ final class Docs {
         if (body == null) return "";
         String t = attr(a, "t");
         if ("inlineStr".equals(t)) return runs(body);
-        Matcher m = V.matcher(body);
-        if (!m.find()) { Matcher f = F.matcher(body); return f.find() && f.group(2) != null ? "=" + xdec(unescape(f.group(2))) : ""; } // a formula not yet calculated: itself
-        String v = unescape(m.group(1));
+        String raw = inner(body, "v");
+        if (raw == null) { String f = inner(body, "f"); return f != null ? "=" + xdec(unescape(f)) : ""; } // a formula not yet calculated: itself
+        String v = unescape(raw);
         if ("s".equals(t)) { int i = toInt(v, -1); return i >= 0 && i < ss.size() ? ss.get(i) : ""; }
         if ("b".equals(t)) return v.trim().equals("1") ? "TRUE" : "FALSE";
         if (t != null && !t.equals("n")) return v; // str (a formula's text), e (an error such as #DIV/0!), d (an ISO date)
@@ -626,7 +651,54 @@ final class Docs {
 
     // ---- OpenDocument (.odt, .ods, .odp)
 
-    static final Pattern TAG = Pattern.compile("<(/?)([\\w:.-]+)([^>]*?)(/?)>|([^<]+)");
+    /**
+     * Tags and text, scanned by hand (several times faster than the regular expression
+     * {@code <(/?)([\w:.-]+)([^>]*?)(/?)>|([^<]+)} it replaces, whose matches it gives): find() steps to the next tag or
+     * run of text in s from i to end; group(1) to group(4) then give "/" if a closing tag, its name, its attributes, and
+     * "/" if empty ({@code <x/>}); group(5) the text (null for a tag). A "<" that starts no tag (as in {@code <?xml} or
+     * {@code <!--}) is passed over, so start() can jump past it.
+     */
+    static final class Tags {
+        final CharSequence s; final int end; int at, start, stop, nameAt, nameEnd, attrEnd; boolean text, close, empty;
+        Tags(CharSequence s, int from, int end) { this.s = s; at = from; this.end = end; }
+        boolean find() {
+            while (at < end) {
+                int i = at;
+                if (s.charAt(i) != '<') {
+                    int j = i + 1;
+                    while (j < end && s.charAt(j) != '<') j++;
+                    text = true; start = i; stop = at = j;
+                    return true;
+                }
+                int j = i + 1;
+                close = j < end && s.charAt(j) == '/';
+                if (close) j++;
+                int n = j;
+                while (n < end && name(s.charAt(n))) n++;
+                int gt = n;
+                while (gt < end && s.charAt(gt) != '>') gt++;
+                if (n == j || gt >= end) { at = i + 1; continue; } // not a tag: the "<" is passed over
+                empty = s.charAt(gt - 1) == '/' && gt - 1 >= n;
+                text = false; start = i; nameAt = j; nameEnd = n; attrEnd = empty ? gt - 1 : gt; stop = at = gt + 1;
+                return true;
+            }
+            return false;
+        }
+        static boolean name(char c) { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == ':' || c == '.' || c == '-'; }
+        int start() { return start; }
+        int end() { return stop; }
+        String group() { return s.subSequence(start, stop).toString(); }
+        String group(int g) {
+            if (g == 5) return text ? group() : null;
+            if (text) return null;
+            switch (g) {
+                case 1: return close ? "/" : "";
+                case 2: return s.subSequence(nameAt, nameEnd).toString();
+                case 3: return s.subSequence(nameEnd, attrEnd).toString();
+                default: return empty ? "/" : "";
+            }
+        }
+    }
 
     static String odf(Map<String, byte[]> z) throws IOException {
         byte[] c = z.get("content.xml");
@@ -648,7 +720,7 @@ final class Docs {
         int depth = 0, cell = 0, note = 0, skip = 0, noteAt = 0, rowAt = 0, cellAt = 0, slide = 0, tables = 0;
         boolean sheets = false; String pending = null, rowRep = null, cellRep = null, cellVal = null;
         ArrayList<Object[]> lists = new ArrayList<>(); HashMap<String, int[]> ended = new HashMap<>();
-        Matcher m = TAG.matcher(x);
+        Tags m = new Tags(x, 0, x.length());
         while (m.find()) {
             if (m.group(5) != null) { if (depth > 0 && skip == 0) o.append(unescape(m.group(5))); continue; }
             String tag = m.group(2), a = m.group(3);

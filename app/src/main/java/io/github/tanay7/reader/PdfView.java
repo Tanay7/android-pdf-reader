@@ -175,6 +175,7 @@ public final class PdfView extends View {
     float auto; long autoLast; // auto-scroll speed in dp per second (0 = off)
     Object sel; int drag; float lx, ly, dx0, dy0; boolean dragged; Object orig; // SELECT tool: item, drag mode, last point
     final Rect excl = new Rect();
+    final Path ribbon = new Path(); String pageLabel; int labelPage = -1, labelN = -1; // drawn in every frame: kept
     final Runnable barHide = this::invalidate;
     final LruCache<String, Bitmap> pics = new LruCache<String, Bitmap>(24 << 20) { @Override protected int sizeOf(String k, Bitmap b) { return b.getAllocationByteCount(); } };
     final HashSet<String> picLoading = new HashSet<>();
@@ -568,7 +569,9 @@ public final class PdfView extends View {
         }
         va = a; vb = b;
         shown = pos(); // position as last drawn, used when the view is resized
-        label(c, (curPage() + 1) + " / " + n, H - 32 * dp);
+        int cp = curPage();
+        if (cp != labelPage || n != labelN) { labelPage = cp; labelN = n; pageLabel = (cp + 1) + " / " + n; }
+        label(c, pageLabel, H - 32 * dp);
         if (searching) label(c, "Searching… page " + Math.min(searched + 1, toSearch) + " of " + toSearch + " · " + hits.size() + " found", 34 * dp);
         if (sel != null && items.contains(sel)) handles(c, sel);
         float[] sb = barVisible() ? bar() : null;
@@ -622,8 +625,8 @@ public final class PdfView extends View {
         }
         if (selPage == i) { fill.setColor(0x553D7BFD); rects(c, selRects, fill); }
         if (marks.contains(i)) {
-            Path rb = new Path(); float x = cx(i) + vw(i) - 14 * u, y = cy(i);
-            rb.moveTo(x - 16 * u, y); rb.lineTo(x, y); rb.lineTo(x, y + 26 * u); rb.lineTo(x - 8 * u, y + 20 * u); rb.lineTo(x - 16 * u, y + 26 * u); rb.close();
+            Path rb = ribbon; float x = cx(i) + vw(i) - 14 * u, y = cy(i);
+            rb.reset(); rb.moveTo(x - 16 * u, y); rb.lineTo(x, y); rb.lineTo(x, y + 26 * u); rb.lineTo(x - 8 * u, y + 20 * u); rb.lineTo(x - 16 * u, y + 26 * u); rb.close();
             fill.setColor(0xFFE53935); c.drawPath(rb, fill);
         }
     }

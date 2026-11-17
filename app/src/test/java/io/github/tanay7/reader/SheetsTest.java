@@ -187,6 +187,36 @@ public class SheetsTest {
         t.close();
     }
 
+    /** A search skips blocks whose text can't hold the query: it finds every match a cell-by-cell look finds, in CSV and cell files. */
+    @Test(timeout = 120000) public void searchFindsWhatEveryCellHolds() throws IOException {
+        java.util.Random rnd = new java.util.Random(5);
+        String[] bits = {"a", "B", "é", ",", "\"", "\\", "\t", "x y", "q\"q", "1,2", "\n", "ab"};
+        for (int round = 0; round < 60; round++) {
+            boolean csv = rnd.nextBoolean();
+            File f = tmp.newFile("s" + round + (csv ? ".csv" : ".cells"));
+            List<String[]> rows = new ArrayList<>();
+            for (int r = 0; r < 200 + rnd.nextInt(200); r++) {
+                String[] row = new String[1 + rnd.nextInt(4)];
+                for (int c = 0; c < row.length; c++) { StringBuilder v = new StringBuilder(); for (int k = rnd.nextInt(4); k > 0; k--) v.append(bits[rnd.nextInt(bits.length)]); row[c] = v.toString(); }
+                rows.add(row);
+            }
+            if (csv) {
+                StringBuilder b = new StringBuilder();
+                for (String[] row : rows) { for (int c = 0; c < row.length; c++) b.append(c > 0 ? "," : "").append('"').append(row[c].replace("\"", "\"\"")).append('"'); b.append("\r\n"); }
+                Files.write(f.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
+            } else try (Sheets.CellWriter w = new Sheets.CellWriter(f)) { for (int r = 0; r < rows.size(); r++) { for (int c = 0; c < rows.get(r).length; c++) w.add(c, rows.get(r)[c]); w.row(r); } }
+            Sheets.Table t = table(new Sheets.Sheet("s", f, csv, ','));
+            for (String q : new String[]{"a", "ab", "\"", "q\"q", ",", "1,2", "\\", "\t", "\n", "x y", "é", "zz", "B"}) {
+                List<String> want = new ArrayList<>();
+                for (int r = 0; r < t.rows(); r++) { String[] row = t.row(r); for (int c = 0; c < row.length; c++) if (!row[c].isEmpty() && Core.scan(row[c], q, 0, 1) >= 0) want.add(r + ":" + c); }
+                List<String> got = new ArrayList<>();
+                for (int[] h : Sheets.findAll(t, null, q, Integer.MAX_VALUE, new ArrayList<>(), () -> false, null)) got.add(h[0] + ":" + h[1]);
+                assertEquals((csv ? "csv " : "cells ") + "query " + q, want, got);
+            }
+            t.close();
+        }
+    }
+
     @Test(timeout = 60000) public void longRowsAreReadAgainWhenTheyNoLongerFit() throws IOException {
         File f = tmp.newFile("wide.tsv"); String fill = "w".repeat(150_000); // 64 rows of this: more than the cache keeps
         try (java.io.Writer w = Files.newBufferedWriter(f.toPath())) { for (int i = 0; i < 200; i++) w.write(i + "\t" + fill + "\n"); }

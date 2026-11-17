@@ -365,8 +365,9 @@ final class Thumbs {
             while (fg.measureText(label) > w * .82f) fg.setTextSize(fg.getTextSize() * .9f);
             setBounds(0, 0, w, h);
         }
+        final RectF b = new RectF(); // drawn in every frame of a scrolling list: kept, and set when the bounds change
+        @Override protected void onBoundsChange(android.graphics.Rect bounds) { b.set(bounds); }
         @Override public void draw(Canvas c) {
-            RectF b = new RectF(getBounds());
             c.drawRoundRect(b, r, r, bg);
             Paint.FontMetrics fm = fg.getFontMetrics();
             c.drawText(label, b.centerX(), b.centerY() - (fm.ascent + fm.descent) / 2, fg);
@@ -386,13 +387,16 @@ final class Thumbs {
             edge.setStyle(Paint.Style.STROKE); edge.setStrokeWidth(stroke); edge.setColor(0x33808080);
             setBounds(0, 0, b.getWidth(), b.getHeight());
         }
-        @Override public void draw(Canvas c) {
-            RectF o = new RectF(getBounds());
+        final RectF o = new RectF(), in = new RectF(); // drawn in every frame of a scrolling list: kept, and set when the bounds change
+        @Override protected void onBoundsChange(android.graphics.Rect bounds) {
+            o.set(bounds);
             Matrix m = new Matrix(); m.setRectToRect(new RectF(0, 0, b.getWidth(), b.getHeight()), o, Matrix.ScaleToFit.FILL);
             p.getShader().setLocalMatrix(m);
+            float k = edge.getStrokeWidth() / 2; in.set(o); in.inset(k, k);
+        }
+        @Override public void draw(Canvas c) {
             c.drawRoundRect(o, r, r, p);
-            float k = edge.getStrokeWidth() / 2; o.inset(k, k);
-            c.drawRoundRect(o, r, r, edge);
+            c.drawRoundRect(in, r, r, edge);
         }
         @Override public int getIntrinsicWidth() { return b.getWidth(); }
         @Override public int getIntrinsicHeight() { return b.getHeight(); }

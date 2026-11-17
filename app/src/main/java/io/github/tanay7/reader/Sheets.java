@@ -134,10 +134,13 @@ final class Sheets {
         void row(int r) throws IOException {
             if (n == 0) return;
             if (r < next) r = next;
-            for (; next < r; next++) w.write('\n');
-            for (int i = 0, c = 0; i < n; i++) { for (; c < cols[i]; c++) w.write('\t'); w.write(esc(vals[i])); }
-            w.write('\n'); next = r + 1; n = 0;
+            line.setLength(0);
+            for (; next < r; next++) line.append('\n');
+            for (int i = 0, c = 0; i < n; i++) { for (; c < cols[i]; c++) line.append('\t'); line.append(esc(vals[i])); }
+            line.append('\n'); next = r + 1; n = 0;
+            w.append(line); // one write a row: each write of the stream takes a lock
         }
+        private final StringBuilder line = new StringBuilder(256);
         @Override public void close() throws IOException { w.close(); }
     }
 
@@ -184,25 +187,24 @@ final class Sheets {
      * (they share its text), array formulas and data tables; rows or cells out of order lock the whole sheet.
      */
     static void xlsxRows(String s, CellWriter w, int[] prev, List<String> ss, Docs.Styles st, boolean d1904, Extras x) throws IOException {
-        Matcher r = Docs.ROW.matcher(s);
-        while (r.find()) {
-            int row = Docs.toInt(Docs.attr(r.group(1), "r"), prev[0] + 2) - 1;
+        int n = s.length();
+        for (int[] r = Docs.element(s, 0, n, "row"); r != null; r = Docs.element(s, r[5], n, "row")) {
+            int row = Docs.toInt(Docs.attr(s.substring(r[1], r[2]), "r"), prev[0] + 2) - 1;
             if (row <= prev[0] || row >= MAX_ROWS) { row = Math.min(prev[0] + 1, MAX_ROWS - 1); if (x != null) x.lock(0, 0, ALL, ALL, "order"); }
             prev[0] = row;
-            if (r.group(2) == null) continue;
-            Matcher c = Docs.CELL.matcher(r.group(2));
+            if (r[3] < 0) continue;
             int last = -1;
-            while (c.find()) {
-                String ref = Docs.attr(c.group(1), "r");
+            for (int[] c = Docs.element(s, r[3], r[4], "c"); c != null; c = Docs.element(s, c[5], r[4], "c")) {
+                String a = s.substring(c[1], c[2]), body = c[3] < 0 ? null : s.substring(c[3], c[4]), ref = Docs.attr(a, "r");
                 int col = ref != null ? Docs.column(ref) - 1 : last + 1;
                 if (col < 0) col = last + 1;
                 if (col <= last || col >= MAX_COLS) { if (x != null) x.lock(0, 0, ALL, ALL, "order"); col = Math.max(col, last + 1); }
                 last = col;
-                w.add(col, Docs.value(c.group(1), c.group(2), ss, st, d1904));
-                if (x != null && c.group(2) != null && c.group(2).contains("f")) {
-                    Matcher f = Docs.F.matcher(c.group(2));
-                    if (!f.find()) continue;
-                    String t = Docs.attr(f.group(1), "t"), fref = Docs.attr(f.group(1), "ref"), text = f.group(2) == null ? "" : Docs.xdec(Docs.unescape(f.group(2)));
+                w.add(col, Docs.value(a, body, ss, st, d1904));
+                if (x != null && body != null && body.indexOf('f') >= 0) {
+                    int[] f = Docs.element(body, 0, body.length(), "f");
+                    if (f == null) continue;
+                    String fa = body.substring(f[1], f[2]), t = Docs.attr(fa, "t"), fref = Docs.attr(fa, "ref"), text = f[3] < 0 ? "" : Docs.xdec(Docs.unescape(body.substring(f[3], f[4])));
                     x.formula(row, col, text.isEmpty() ? "" : "=" + text);
                     if ("shared".equals(t) && fref != null) x.lock(row, col, row, col, "shared");
                     else if (("array".equals(t) || "dataTable".equals(t)) && fref != null) { int[] q = range(fref); if (q != null && (q[0] != q[2] || q[1] != q[3])) x.lock(q[0], q[1], q[2], q[3], "array"); }
@@ -299,7 +301,7 @@ final class Sheets {
         CellWriter w; Extras ex; String name, value, formula; boolean sheets, inCell, covered; int tables, note, row, col, rowRep = 1, colRep = 1, mCols, mRows; StringBuilder text = new StringBuilder();
         Ods(File dir) { this.dir = dir; }
         void feed(CharSequence x, int end) throws IOException {
-            Matcher m = Docs.TAG.matcher(x).region(0, end);
+            Docs.Tags m = new Docs.Tags(x, 0, end);
             while (m.find()) {
                 if (m.group(5) != null) { if (inCell && note == 0) text.append(Docs.unescape(m.group(5))); continue; }
                 boolean close = !m.group(1).isEmpty(), empty = !m.group(4).isEmpty(); String tag = m.group(2), a = m.group(3);
@@ -551,8 +553,32 @@ final class Sheets {
         private static long chars(String[][] b) { long n = 0; for (String[] r : b) { n += 4; for (String c : r) n += c.length() + 4; } return n; }
         String cell(int r, int c) { String[] x = row(r); return c >= 0 && c < x.length ? x[c] : ""; }
         /** Block k (rows k * BLOCK on), read from the file (not kept): up to BLOCK rows from its mark, read until that many rows have ended. */
-        String[][] block(int k) {
+        String[][] block(int k) { return block(k, null); }
+        /**
+         * Block k, or none (no rows) when q is given and the block's text doesn't hold it, ignoring case: then none of
+         * its cells does, as long as q has no character the file writes another way (see plainSearch).
+         */
+        String[][] block(int k, String q) {
+            String text = blockText(k);
+            if (text == null) return new String[0][];
+            if (q != null && Core.scan(text, q, 0, 1) < 0) return new String[0][];
+            return csv ? csvRows(text, sep, BLOCK) : cellRows(text);
+        }
+        /** Whether q reads the same in a block's text as in its cells: no quote, separator, backslash, tab or line break. */
+        boolean plainSearch(String q) {
+            for (int i = 0; i < q.length(); i++) { char c = q.charAt(i); if (c == '"' || c == sep || c == '\\' || c == '\t' || c == '\n' || c == '\r') return false; }
+            return !q.isEmpty();
+        }
+        private String blockText(int k) {
             long start = marks[k];
+            if ((long) (k + 1) * BLOCK <= rows) { // where the next block starts is known: read just this one
+                long stop = marks[k + 1];
+                if (stop > start && stop - start <= 16 << 20) {
+                    ByteBuffer buf = ByteBuffer.allocate((int) (stop - start));
+                    try { if (read(buf, start) != buf.capacity()) return null; } catch (IOException e) { return null; }
+                    return new String(buf.array(), cs);
+                }
+            }
             java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
             ByteBuffer buf = ByteBuffer.allocate(1 << 16); byte[] b = buf.array();
             int ended = 0; long pos = start; Scan sc = new Scan(csv, sep, start);
@@ -567,9 +593,8 @@ final class Sheets {
                     o.write(b, 0, got); pos += got;
                     if (o.size() > 16 << 20) break; // rows this long: show what fits (all of it would not fit in memory)
                 }
-            } catch (IOException e) { return new String[0][]; }
-            String text = new String(o.toByteArray(), cs);
-            return csv ? csvRows(text, sep, BLOCK) : cellRows(text);
+            } catch (IOException e) { return null; }
+            return new String(o.toByteArray(), cs);
         }
         @Override public void close() {
             closed = true;
@@ -586,7 +611,7 @@ final class Sheets {
      * waited for. Reads the file a block at a time, past the table's cache; at hears the row reached now and then.
      */
     static int[] find(Table t, NavigableMap<Long, String> ed, String q, int r, int c, int d, BooleanSupplier stop, IntConsumer at) {
-        Cursor cu = new Cursor(t, ed);
+        Cursor cu = new Cursor(t, ed, q);
         int x = cellIn(cu.row(r), q, d > 0 ? c + 1 : c - 1, d > 0 ? Integer.MAX_VALUE : 0, d);
         if (x >= 0) return new int[]{r, x};
         if (d > 0) {
@@ -603,7 +628,7 @@ final class Sheets {
     }
     /** The first max cells, row by row, whose values hold q, ignoring case (their values go to values); fewer when stop says to give up. */
     static List<int[]> findAll(Table t, NavigableMap<Long, String> ed, String q, int max, List<String> values, BooleanSupplier stop, IntConsumer at) {
-        ArrayList<int[]> out = new ArrayList<>(); Cursor cu = new Cursor(t, ed);
+        ArrayList<int[]> out = new ArrayList<>(); Cursor cu = new Cursor(t, ed, q);
         for (int i = 0; out.size() < max && waitFor(t, cu.extra, i, stop); i++) {
             String[] row = cu.row(i);
             for (int j = 0; j < row.length && out.size() < max; j++) if (!row[j].isEmpty() && Core.scan(row[j], q, 0, 1) >= 0) { out.add(new int[]{i, j}); values.add(row[j]); }
@@ -626,14 +651,17 @@ final class Sheets {
         }
         return !stop.getAsBoolean();
     }
-    /** Rows read in order, a block at a time, with the changes not yet saved (ed, may be null); extra: the rows those reach. */
+    /**
+     * Rows read in order, a block at a time, with the changes not yet saved (ed, may be null); extra: the rows those
+     * reach. q (if any): only rows of blocks whose text holds it are read into cells, the others are empty (a search).
+     */
     private static final class Cursor {
-        final Table t; final NavigableMap<Long, String> ed; final int extra; String[][] b; int k = -1;
-        Cursor(Table t, NavigableMap<Long, String> ed) { this.t = t; this.ed = ed; extra = ed == null || ed.isEmpty() ? 0 : SheetSave.row(ed.lastKey()) + 1; }
+        final Table t; final NavigableMap<Long, String> ed; final int extra; final String q; String[][] b; int k = -1;
+        Cursor(Table t, NavigableMap<Long, String> ed, String q) { this.t = t; this.ed = ed; this.q = q != null && t.plainSearch(q) ? q : null; extra = ed == null || ed.isEmpty() ? 0 : SheetSave.row(ed.lastKey()) + 1; }
         String[] row(int i) {
             String[] base = new String[0];
             if (i >= 0 && i < t.rows()) {
-                if (i / Table.BLOCK != k) { k = i / Table.BLOCK; b = t.block(k); }
+                if (i / Table.BLOCK != k) { k = i / Table.BLOCK; b = t.block(k, q); }
                 if (i % Table.BLOCK < b.length) base = b[i % Table.BLOCK];
             }
             return i < 0 ? base : overlay(base, ed, i);

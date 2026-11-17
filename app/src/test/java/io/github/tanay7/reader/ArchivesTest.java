@@ -2,6 +2,7 @@ package io.github.tanay7.reader;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -76,6 +77,38 @@ public class ArchivesTest {
         assertTrue(n.endsWith("n.jpeg"));
         assertTrue(Archives.picture("Pages/001.JPG") && Archives.picture("x.webp") && !Archives.picture("notes.txt"));
         assertTrue(Archives.clutter("__MACOSX/a/._b.jpg") && Archives.clutter("comic/._001.jpg") && Archives.clutter("x/Thumbs.db") && !Archives.clutter("comic/001.jpg"));
+    }
+
+    @Test public void folderListingReadsEachFileOnceAndSortsAsBefore() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("list").toFile();
+        try {
+            java.util.Random rnd = new java.util.Random(3);
+            java.util.List<java.io.File> plain = new java.util.ArrayList<>();
+            for (int i = 0; i < 300; i++) {
+                java.io.File f = new java.io.File(dir, (rnd.nextBoolean() ? "B" : "a") + i + (i % 7 == 0 ? "" : ".pdf"));
+                if (i % 7 == 0) assertTrue(f.mkdir()); else java.nio.file.Files.write(f.toPath(), new byte[rnd.nextInt(5000)]);
+                assertTrue(f.setLastModified(1_600_000_000_000L + rnd.nextInt(1_000_000) * 1000L));
+                plain.add(f);
+            }
+            for (int by = 0; by < 3; by++) {
+                java.util.List<java.io.File> a = new java.util.ArrayList<>(plain), b = new java.util.ArrayList<>();
+                for (java.io.File f : plain) {
+                    java.io.File e = MainActivity.Entry.of(f);
+                    assertTrue(e instanceof MainActivity.Entry); assertEquals(f, e);
+                    assertEquals(f.isDirectory(), e.isDirectory()); assertEquals(f.isFile(), e.isFile()); assertEquals(f.lastModified(), e.lastModified());
+                    if (f.isFile()) assertEquals(f.length(), e.length());
+                    b.add(e);
+                }
+                a.sort(MainActivity.order(java.io.File::isDirectory, java.io.File::getName, java.io.File::lastModified, java.io.File::length, by));
+                b.sort(MainActivity.order(java.io.File::isDirectory, java.io.File::getName, java.io.File::lastModified, java.io.File::length, by));
+                assertEquals(a, b); // the same order as asking the files themselves
+            }
+            java.io.File gone = new java.io.File(dir, "missing.pdf");
+            assertSame(gone, MainActivity.Entry.of(gone)); // can't be read: the file itself
+            assertEquals(dir, MainActivity.parentOf(new java.io.File(dir, "sub"), java.util.List.of()));
+            assertNull(MainActivity.parentOf(new java.io.File(dir, "sub"), java.util.List.of(new java.io.File(dir, "sub").getPath()))); // a storage root: no further up
+            assertNull(MainActivity.parentOf(new java.io.File(gone, "x"), java.util.List.of())); // a folder that can't be opened
+        } finally { for (java.io.File f : dir.listFiles()) f.delete(); dir.delete(); }
     }
 
     @Test public void eachTypeOpensInItsViewer() {

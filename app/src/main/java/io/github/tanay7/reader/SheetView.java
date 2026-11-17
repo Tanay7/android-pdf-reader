@@ -11,6 +11,8 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.widget.OverScroller;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.NavigableMap;
 import java.util.TreeMap;
 
@@ -71,7 +73,7 @@ final class SheetView extends View {
     }
 
     /** Shows a table from its first cell. */
-    void set(Sheets.Table table) { t = table; w = new float[0]; cx = new double[]{0}; measured = -1; sx = sy = 0; selR = selC = 0; fling.forceFinished(true); refresh(); }
+    void set(Sheets.Table table) { t = table; w = new float[0]; raw = new float[0]; cx = new double[]{0}; measured = -1; sx = sy = 0; selR = selC = 0; fling.forceFinished(true); refresh(); }
     /** The table has grown (it is still being read): columns for new cells, widths from the first rows. */
     void refresh() {
         if (t == null) return;
@@ -79,18 +81,28 @@ final class SheetView extends View {
         if (cols > w.length || sample > measured) widths(cols, sample);
         clamp(); invalidate();
     }
+    private float[] raw = new float[0]; // each column's widest value in the rows measured, at zoom 1 (raw.length: the columns measured)
+    /** Column widths from the first sample rows: only rows and columns not measured before are measured (this runs as rows are counted). */
     private void widths(int cols, int sample) {
-        float[] nw = new float[cols];
-        for (int c = 0; c < cols; c++) nw[c] = Math.max(minW, head.measureText(Sheets.colName(c)) + 2 * pad);
+        int old = raw.length, done = Math.max(0, measured);
+        if (cols > old) { raw = Arrays.copyOf(raw, cols); for (int c = old; c < cols; c++) raw[c] = Math.max(minW, head.measureText(colName(c)) + 2 * pad); }
+        int n = raw.length;
         for (int r = 0; r < sample; r++) {
+            int from = r < done ? old : 0; // a row measured before: only its new columns
+            if (from >= n) { r = done - 1; continue; }
             String[] row = t.row(r);
-            for (int c = 0; c < Math.min(cols, row.length); c++) if (!row[c].isEmpty()) nw[c] = Math.max(nw[c], text.measureText(shown(row[c])) + 2 * pad);
+            for (int c = from; c < Math.min(n, row.length); c++) if (!row[c].isEmpty()) raw[c] = Math.max(raw[c], text.measureText(shown(row[c])) + 2 * pad);
         }
-        for (int c = 0; c < cols; c++) nw[c] = Math.min(maxW, sample == 0 && c < w.length ? w[c] : sample == 0 ? defW : nw[c]);
+        float[] nw = new float[cols];
+        for (int c = 0; c < cols; c++) nw[c] = Math.min(maxW, sample == 0 && c < w.length ? w[c] : sample == 0 ? defW : raw[c]);
         w = nw; measured = sample;
         cx = new double[cols + 1];
         for (int c = 0; c < cols; c++) cx[c + 1] = cx[c] + w[c];
     }
+    // asked for every cell (and column) drawn, in every frame: kept, as the same values stay on the screen
+    private final HashMap<String, Boolean> nums = new HashMap<>(); private String[] names = new String[0];
+    boolean numeric(String s) { Boolean b = nums.get(s); if (b == null) { if (nums.size() > 4096) nums.clear(); nums.put(s, b = Sheets.numeric(s)); } return b; }
+    String colName(int c) { if (c >= names.length) names = Arrays.copyOf(names, Math.max(c + 1, names.length * 2)); String n = names[c]; return n != null ? n : (names[c] = Sheets.colName(c)); }
     /** A cell's text as one line: its first line, with "…" when there is more. */
     static String shown(String v) { int n = v.indexOf('\n'); return n < 0 ? v : v.substring(0, n).replace("\r", "") + " …"; }
     /** The column whose span holds x (both at zoom 1); edges: the nearest column. */
@@ -228,7 +240,7 @@ final class SheetView extends View {
             float x = (float) (hw + cx[c] * z - sx), x2 = (float) (hw + cx[c + 1] * z - sx);
             if (c == selC) { fill.setColor(accent & 0xFFFFFF | 0x40000000); cv.drawRect(x, 0, x2, hh, fill); }
             hp.setColor(c == selC ? ink : ink & 0xFFFFFF | 0xB0000000);
-            cv.drawText(Sheets.colName(c), (x + x2) / 2, hb, hp);
+            cv.drawText(colName(c), (x + x2) / 2, hb, hp);
             cv.drawLine(x2, 0, x2, hh, line);
         }
         cv.restore();
@@ -272,7 +284,7 @@ final class SheetView extends View {
             if (!v.isEmpty() && q != null && Core.scan(v, q, 0, 1) >= 0) { fill.setColor(accent & 0xFFFFFF | (r == selR && c == selC ? 0x70000000 : 0x38000000)); cv.drawRect(x, y, x2, y + rh, fill); }
             if (!v.isEmpty()) {
                 String s = shown(v); float room = x2 - x - 2 * pad * z;
-                boolean num = Sheets.numeric(s);
+                boolean num = numeric(s);
                 if (tp.measureText(s) > room) {
                     if (num) s = "#".repeat(Math.max(1, (int) (room / Math.max(1, tp.measureText("#"))))); // too wide for its column, as spreadsheets show it
                     else { int n = tp.breakText(s, true, Math.max(0, room - tp.measureText("…")), null); s = n <= 0 ? "" : s.substring(0, n) + "…"; }
