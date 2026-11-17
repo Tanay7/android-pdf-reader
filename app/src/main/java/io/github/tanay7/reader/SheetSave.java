@@ -55,17 +55,64 @@ final class SheetSave {
             PCT = Pattern.compile("([-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))\\s?%"),
             DATE = Pattern.compile("(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?"),
             TIME = Pattern.compile("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?");
-    /** What v looks like: 'f' a formula, 'n' a number, 'b' TRUE or FALSE, 'p' a percentage, 'd' a date (and time), 't' a time, 's' text, 'e' nothing. */
+    /**
+     * What was typed into the editor, as it is taken: line breaks as \n and none at either end (a slip of the Enter
+     * key); in a workbook, no spaces around a number, percentage, date, time or TRUE/FALSE, which a space typed after
+     * it would turn into text (Excel and LibreOffice take them so too). Text keeps its spaces, and in CSV and TSV files
+     * every value stays exactly as typed.
+     */
+    static String typed(String v, boolean csv) {
+        v = v.replace("\r\n", "\n").replace('\r', '\n').replaceAll("^\n+|\n+$", "");
+        if (!csv && kind(v) == 's') { String t = v.trim(); if ("npdtb".indexOf(kind(t)) >= 0) v = t; }
+        return v;
+    }
+    /**
+     * What v looks like: 'f' a formula, 'n' a number, 'b' TRUE or FALSE, 'p' a percentage, 'd' a date (and time),
+     * 't' a time, 's' text, 'e' nothing. An apostrophe first makes it text whatever follows ('007), as in Excel; so
+     * is a number too large or too small for a spreadsheet to hold (1e999).
+     */
     static char kind(String v) {
         if (v.isEmpty()) return 'e';
         if (v.length() > 1 && v.charAt(0) == '=') return 'f';
-        if (NUM.matcher(v).matches()) return 'n';
+        if (v.length() > 1 && v.charAt(0) == '\'') return 's';
+        if (NUM.matcher(v).matches()) return held(v.replace(",", "")) ? 'n' : 's';
         if (v.equalsIgnoreCase("TRUE") || v.equalsIgnoreCase("FALSE")) return 'b';
-        if (PCT.matcher(v).matches()) return 'p';
+        Matcher pm = PCT.matcher(v);
+        if (pm.matches()) return held(pm.group(1)) ? 'p' : 's';
         Matcher d = DATE.matcher(v);
         if (d.matches()) return date(d) != null && (d.group(4) == null || secs(d, 4) >= 0) ? 'd' : 's';
         Matcher t = TIME.matcher(v);
         return t.matches() && secs(t, 1) >= 0 ? 't' : 's';
+    }
+    /** Whether a spreadsheet's numbers (64-bit floating point) can hold the number n: not beyond their range, nor too small to tell from 0. */
+    static boolean held(String n) {
+        try { double x = Double.parseDouble(n); return !Double.isInfinite(x) && !Double.isNaN(x) && (x != 0 || new BigDecimal(n.replace("+", "")).signum() == 0); }
+        catch (NumberFormatException e) { return false; }
+    }
+    /** The text a typed value stands for: what follows its first apostrophe, if it starts with one. */
+    static String text(String v) { return v.length() > 1 && v.charAt(0) == '\'' ? v.substring(1) : v; }
+    /**
+     * What is wrong with a formula typed, or null: Excel asks to repair a workbook that holds a formula it can't
+     * read, so brackets and quotes left open, and a formula that ends in an operator, are not saved. (Whether its
+     * functions exist and its cells make sense, Excel and LibreOffice say when they calculate it.)
+     */
+    static String formulaProblem(String v) {
+        int depth = 0; char last = 0;
+        for (int i = 1; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '"' || c == '\'') { // text, or a sheet's name: to its closing quote (a doubled quote is a quote)
+                int e = i + 1;
+                while (true) { e = v.indexOf(c, e); if (e < 0) return c == '"' ? "a quote (\") is not closed" : "a quote (') is not closed"; if (e + 1 < v.length() && v.charAt(e + 1) == c) e += 2; else break; }
+                i = e; last = c; continue;
+            }
+            if (c == '(' || c == '{') depth++;
+            else if ((c == ')' || c == '}') && --depth < 0) return "a bracket is closed that was not opened";
+            if (!Character.isWhitespace(c)) last = c;
+        }
+        if (depth > 0) return "a bracket is not closed";
+        if (last == 0) return "it is empty";
+        if ("+-*/^&=<>,;(".indexOf(last) >= 0) return "it ends in “" + last + "”";
+        return null;
     }
     /** A number typed (1,234.5 or +1e3) as XML numbers are written: no grouping, no plus sign, no trailing zeros after the point. */
     static String number(String v) { return plain(new BigDecimal(v.replace(",", "").replace("+", ""))); }
@@ -175,9 +222,6 @@ final class SheetSave {
         void rest(Writer w) throws IOException { w.append(b, at, b.length()); b.setLength(0); at = 0; while (more()) { w.append(b); b.setLength(0); } }
     }
 
-    /** Compression for the parts written: level 4 makes spreadsheet XML as small as the usual level 6 does, in less than half the time. */
-    static final int LEVEL = 4;
-
     // ---------- Excel (.xlsx, .xlsm, .xltx, .xltm) ----------
     /**
      * An .xlsx workbook with the changes in edits (by the sheet's part, as "xl/worksheets/sheet1.xml"). The changed sheets
@@ -193,7 +237,6 @@ final class SheetSave {
         Matcher r = Pattern.compile("<(?:\\w+:)?Relationship\\b[^>]*>").matcher(rels);
         while (r.find()) if (String.valueOf(Docs.attr(r.group(), "Type")).endsWith("/calcChain")) { calcRel = r.group(); calc = Docs.rels(r.group(), "xl/").values().stream().findFirst().orElse(null); }
         ZipOutputStream zo = new ZipOutputStream(out);
-        zo.setLevel(LEVEL);
         for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
             ZipEntry e = en.nextElement(); String n = e.getName();
             if (n.equals(calc)) continue;
@@ -320,7 +363,7 @@ final class SheetSave {
         char k = "@".equals(code) && kind(v) != 'f' && kind(v) != 'e' ? 's' : kind(v); // a cell formatted as text keeps what is typed as text
         String num = null;
         if (k == 'n') num = number(v);
-        else if (k == 'p' && code != null && code.contains("%")) num = percent(v);
+        else if (k == 'p' && NumFmt.percent(code)) num = percent(v);
         else if ((k == 'd' || k == 't') && fk > 0) num = serial(v, d1904);
         String end = "</" + pre + "c>";
         switch (k) {
@@ -329,7 +372,7 @@ final class SheetSave {
             case 'b': return o.append(" t=\"b\"><").append(pre).append("v>").append(v.equalsIgnoreCase("TRUE") ? 1 : 0).append("</").append(pre).append("v>").append(end).toString();
             default:
                 if (num != null) return o.append("><").append(pre).append("v>").append(num).append("</").append(pre).append("v>").append(end).toString();
-                return o.append(" t=\"inlineStr\"><").append(pre).append("is><").append(pre).append("t xml:space=\"preserve\">").append(ooxml(v))
+                return o.append(" t=\"inlineStr\"><").append(pre).append("is><").append(pre).append("t xml:space=\"preserve\">").append(ooxml(text(v)))
                         .append("</").append(pre).append("t></").append(pre).append("is>").append(end).toString();
         }
     }
@@ -340,7 +383,6 @@ final class SheetSave {
     static void ods(ZipFile z, OutputStream out, Map<Integer, NavigableMap<Long, String>> edits, LongConsumer progress) throws IOException {
         if (z.getEntry("content.xml") == null) throw new IOException("not a valid OpenDocument file");
         ZipOutputStream zo = new ZipOutputStream(out);
-        zo.setLevel(LEVEL);
         ZipEntry mt = z.getEntry("mimetype");
         if (mt != null) { // first, and stored as it is, as OpenDocument requires
             byte[] b; try (InputStream in = z.getInputStream(mt)) { b = in.readNBytes(1 << 16); }
@@ -530,12 +572,15 @@ final class SheetSave {
         String a = drop(attrs, "table:number-columns-repeated", "office:value-type", "office:value", "office:date-value", "office:time-value", "office:boolean-value",
                 "office:string-value", "office:currency", "table:formula", "calcext:value-type", "table:number-matrix-columns-spanned", "table:number-matrix-rows-spanned");
         StringBuilder o = new StringBuilder("<table:table-cell").append(a);
-        String keep = keep(content), p;
+        String keep = keep(content), p, cur = "currency".equals(Docs.attr(attrs, "office:value-type")) ? Docs.attr(attrs, "office:currency") : null;
         char k = kind(v);
         switch (k) {
             case 'e': return keep.isEmpty() ? o.append("/>").toString() : o.append('>').append(keep).append("</table:table-cell>").toString();
             case 'f': return o.append(" table:formula=\"").append(xml("msoxl:" + v, true)).append("\">").append(keep).append("</table:table-cell>").toString();
-            case 'n': o.append(" office:value-type=\"float\" office:value=\"").append(number(v)).append('"'); p = v; break;
+            case 'n': // an amount of money stays one
+                if ("currency".equals(Docs.attr(attrs, "office:value-type"))) o.append(" office:value-type=\"currency\"").append(cur == null ? "" : " office:currency=\"" + xml(cur, true) + "\"");
+                else o.append(" office:value-type=\"float\"");
+                o.append(" office:value=\"").append(number(v)).append('"'); p = v; break;
             case 'p': o.append(" office:value-type=\"percentage\" office:value=\"").append(percent(v)).append('"'); p = v; break;
             case 'b': o.append(" office:value-type=\"boolean\" office:boolean-value=\"").append(v.equalsIgnoreCase("TRUE")).append('"'); p = v.toUpperCase(Locale.ROOT); break;
             case 'd': {
@@ -548,7 +593,7 @@ final class SheetSave {
                 Matcher t = TIME.matcher(v); t.matches(); int s = secs(t, 1);
                 o.append(String.format(Locale.ROOT, " office:value-type=\"time\" office:time-value=\"PT%02dH%02dM%02dS\"", s / 3600, s / 60 % 60, s % 60)); p = v; break;
             }
-            default: o.append(" office:value-type=\"string\""); p = v;
+            default: o.append(" office:value-type=\"string\""); p = text(v);
         }
         return o.append('>').append(keep).append(paragraphs(p)).append("</table:table-cell>").toString();
     }
@@ -590,6 +635,65 @@ final class SheetSave {
             o.append("</text:p>");
         }
         return o.toString();
+    }
+
+    // ---------- checking what was saved ----------
+    /**
+     * Whether got, read back from a saved .xlsx sheet with no formats applied (see verifyXlsx), is what was typed (v):
+     * the same text or formula, or the number, percentage, date or time it stands for (to the 15 digits a number
+     * shows). Text is exact; a number typed into a cell formatted as text reads back as its text.
+     */
+    static boolean same(String v, String got, boolean d1904) {
+        char k = kind(v);
+        if (k == 'e') return got.isEmpty();
+        if (got.equals(text(v))) return true; // text, a formula, or what a cell kept as text
+        if (k == 'b') return got.equalsIgnoreCase(v);
+        String want = k == 'n' ? number(v) : k == 'p' ? percent(v) : k == 'd' || k == 't' ? serial(v, d1904) : null;
+        if (want == null) return false;
+        try { return new BigDecimal(got).compareTo(new BigDecimal(want).round(new java.math.MathContext(15))) == 0; }
+        catch (NumberFormatException e) { return false; }
+    }
+    /**
+     * Reads a saved workbook's changed sheets again, without their formats, and checks every change holds what was
+     * typed, where it was typed: throws with the first cell that doesn't. tmp: a folder for the cells read.
+     */
+    static void verifyXlsx(ZipFile z, Map<String, NavigableMap<Long, String>> edits, File tmp) throws IOException {
+        boolean d1904 = Pattern.compile("date1904\\s*=\\s*[\"'](1|true)[\"']").matcher(Docs.utf8(Docs.entry(z, "xl/workbook.xml"))).find();
+        int n = 0;
+        for (Map.Entry<String, NavigableMap<Long, String>> e : edits.entrySet()) {
+            ZipEntry part = z.getEntry(e.getKey());
+            if (part == null) throw new IOException("the saved file has no sheet " + e.getKey());
+            File cells = new File(tmp, "check" + (n++) + ".cells");
+            try (Sheets.CellWriter w = new Sheets.CellWriter(cells); Reader r = new InputStreamReader(z.getInputStream(part), StandardCharsets.UTF_8)) {
+                char[] buf = new char[1 << 20]; StringBuilder pend = new StringBuilder(); int[] prev = {-1};
+                for (int k; (k = r.read(buf)) > 0; ) {
+                    pend.append(buf, 0, k);
+                    int cut = Docs.rowsEnd(pend);
+                    if (cut > 0) { Sheets.xlsxRows(pend.substring(0, cut), w, prev, List.of(), Docs.Styles.NONE, false, null); pend.delete(0, cut); }
+                    else if (pend.length() > Docs.CAP) throw new IOException("the file is too large to check here");
+                }
+                Sheets.xlsxRows(pend.toString(), w, prev, List.of(), Docs.Styles.NONE, false, null);
+            }
+            Sheets.Table t = Sheets.Table.open(new Sheets.Sheet("", cells, false, '\t'));
+            try {
+                t.index(null);
+                for (Map.Entry<Long, String> c : e.getValue().entrySet()) {
+                    String got = t.cell(row(c.getKey()), col(c.getKey()));
+                    if (!same(c.getValue(), got, d1904)) throw new IOException("the saved file doesn't hold " + Sheets.colName(col(c.getKey())) + (row(c.getKey()) + 1) + " as typed");
+                }
+            } finally { t.close(); cells.delete(); }
+        }
+    }
+    /**
+     * Checks a saved OpenDocument sheet or CSV file, read back as the grid shows it: every change is there as typed
+     * (in a sheet: TRUE and FALSE in capitals, text without the apostrophe that made it text).
+     */
+    static void verifyShown(Sheets.Table back, NavigableMap<Long, String> ed, boolean csv) throws IOException {
+        for (Map.Entry<Long, String> e : ed.entrySet()) {
+            String v = e.getValue(), got = back.cell(row(e.getKey()), col(e.getKey()));
+            String want = csv ? v : kind(v) == 'b' ? v.toUpperCase(Locale.ROOT) : text(v);
+            if (!got.equals(want)) throw new IOException("the saved file doesn't hold " + Sheets.colName(col(e.getKey())) + (row(e.getKey()) + 1) + " as typed");
+        }
     }
 
     // ---------- CSV and TSV ----------

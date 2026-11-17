@@ -1468,8 +1468,9 @@ public final class PdfView extends View {
                     d.finishPage(pg);
                 }
                 d.writeTo(os);
+                if (os instanceof Ui.Out) ((Ui.Out) os).done();
             } catch (Exception e) { err = String.valueOf(e.getMessage()); }
-            finally { d.close(); try { os.close(); } catch (Exception ignored) { } }
+            finally { d.close(); try { os.close(); } catch (Exception e) { if (err == null) err = Ui.why(e); } }
             String m = err;
             ui.post(() -> done.accept(m));
         });
@@ -1489,8 +1490,9 @@ public final class PdfView extends View {
                 drawPage(c, p, z, k, its);
                 if (!b.compress(Bitmap.CompressFormat.PNG, 100, os)) err = "could not encode the picture";
                 b.recycle();
+                if (err == null && os instanceof Ui.Out) ((Ui.Out) os).done();
             } catch (Throwable e) { err = String.valueOf(e.getMessage()); }
-            finally { try { os.close(); } catch (Exception ignored) { } }
+            finally { try { os.close(); } catch (Exception e) { if (err == null) err = Ui.why(e); } }
             String m = err;
             ui.post(() -> done.accept(m));
         });

@@ -182,8 +182,9 @@ public class ArchiveActivity extends Activity {
             Object[] e = saving;
             new Thread(() -> {
                 String err = null;
-                try (InputStream in = stream(e); OutputStream os = getContentResolver().openOutputStream(out, "w")) { in.transferTo(os); } catch (Exception x) { err = msg(x); }
-                if (err != null) try { DocumentsContract.deleteDocument(getContentResolver(), out); } catch (Exception ignored) { }
+                if (Ui.sameFile(this, uri, null, out)) { runOnUiThread(() -> Ui.toast(this, "That is the archive that is open here: save under another name")); return; } // (read while it is written)
+                try (InputStream in = stream(e); Ui.Out os = Ui.saveAs(getContentResolver(), out)) { in.transferTo(os); os.done(); } catch (Exception x) { err = msg(x); }
+                if (err != null) Ui.dropEmpty(getContentResolver(), out); // (a file that was there before, and was not written to, stays)
                 String m = err == null ? "Saved" : "Save failed: " + err;
                 runOnUiThread(() -> Ui.toast(this, m));
             }).start();
@@ -214,7 +215,7 @@ public class ArchiveActivity extends Activity {
                     String fn = p.get(p.size() - 1);
                     Uri f = DocumentsContract.createDocument(getContentResolver(), parent, ViewerActivity.mime(fn), fn);
                     if (f == null) throw new IOException("can't create " + fn);
-                    try (InputStream in = stream(e); OutputStream os = getContentResolver().openOutputStream(f, "w")) { in.transferTo(os); }
+                    try (InputStream in = stream(e); Ui.Out os = Ui.saveAs(getContentResolver(), f)) { in.transferTo(os); os.done(); }
                     done++;
                 }
             } catch (Exception | OutOfMemoryError x) { err = msg(x); }

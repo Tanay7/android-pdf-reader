@@ -44,7 +44,6 @@ import org.json.JSONArray;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Comparator;
@@ -94,7 +93,7 @@ public class MainActivity extends Activity {
     GridView grid; LinearLayout chips; TextView path, empty; Button grant; int[] t;
     File dir;                                        // a folder on storage (all-files access), or
     Uri tree; final ArrayList<String[]> crumbs = new ArrayList<>(); // a picked folder: {document id, name} from its top to here; neither = recent files
-    boolean asked, backOn; int listing; // listing: the latest folder listing asked for (an older one's result is dropped)
+    boolean asked, backOn; int listing; String shown; // listing: the latest folder listing asked for (an older one's result is dropped); shown: the place the rows are of
     ArrayList<Uri> imgs = new ArrayList<>();         // pictures waiting for "Pictures to PDF"'s destination
     final ArrayList<Object> rows = new ArrayList<>();
     final ArrayList<String> roots = new ArrayList<>(); // storage volume roots: "Up" stops there
@@ -108,7 +107,11 @@ public class MainActivity extends Activity {
             TextView tv = v != null ? (TextView) v : new TextView(MainActivity.this);
             Object o = rows.get(i);
             String meta, title;
-            if (o == UP) { meta = "⬆  Up one level"; title = tree != null ? crumbs.get(crumbs.size() - 2)[1] : label(dir.getParentFile()); }
+            if (o == UP) {
+                meta = "⬆  Up one level";
+                File up = tree == null && dir != null ? dir.getParentFile() : null;
+                title = tree != null ? (crumbs.size() > 1 ? crumbs.get(crumbs.size() - 2)[1] : "") : up != null ? label(up) : "";
+            }
             else if (o instanceof File) {
                 File f = (File) o;
                 title = f.getName();
@@ -138,6 +141,7 @@ public class MainActivity extends Activity {
     Thumbs.Src thumb(Object o) {
         if (o instanceof File) return Thumbs.Src.of((File) o);
         if (o instanceof Doc) {
+            if (tree == null) return null; // (rows are cleared when the place changes: this can't be)
             Doc d = (Doc) o; Uri u = DocumentsContract.buildDocumentUriUsingTree(tree, d.id);
             return new Thumbs.Src("d" + u + ":" + d.size + ":" + d.mod, d.name, null, u, d.size, d.dir());
         }
@@ -236,6 +240,7 @@ public class MainActivity extends Activity {
     }
     Uri docUri(String id) { return DocumentsContract.buildDocumentUriUsingTree(tree, id); }
     void click(Object o) {
+        if (o instanceof Doc && tree == null) return;
         if (o == UP) up();
         else if (o instanceof File) { File f = (File) o; if (f.isDirectory()) go(f); else open(Uri.fromFile(f), f.getName(), false); }
         else if (o instanceof Doc) { Doc d = (Doc) o; if (d.dir()) { crumbs.add(new String[]{d.id, d.name}); refresh(); grid.setSelection(0); } else open(docUri(d.id), d.name, false); }
@@ -296,6 +301,10 @@ public class MainActivity extends Activity {
         grant.setBackground(Ui.round(t[3], Ui.dp(this, 16))); grant.setTextColor(Ui.dark(t[3]) ? 0xFFFFFFFF : 0xFF000000);
         path.setTextColor(t[2]); empty.setTextColor(t[2]);
         int sort = sort(), my = ++listing;
+        // Folders are listed in the background, so until the rows arrive the old ones stay. The rows of another place are
+        // not shown meanwhile: drawing or tapping them would use this place's folder for another's rows.
+        String where = tree != null ? "t" + tree + "\n" + crumbs.get(crumbs.size() - 1)[0] : dir != null ? "d" + dir.getPath() : "r";
+        if (!where.equals(shown)) { shown = where; rows.clear(); adapter.notifyDataSetChanged(); empty.setText(""); }
         if (tree != null) { // a picked folder: asked of its app, in the background (a big folder takes a while)
             StringBuilder ps = new StringBuilder();
             for (String[] c : crumbs) ps.append(ps.length() == 0 ? "" : "  ›  ").append(c[1]);
@@ -321,7 +330,7 @@ public class MainActivity extends Activity {
             JSONArray r = Ui.recents(this);
             for (int i = 0; i < r.length(); i++) if (r.optJSONArray(i) != null) l.add(r.optJSONArray(i));
             show(my, l, ok ? "No recent files yet.\nPick a place above to browse your files." : "No recent files yet.\nAllow file access above, add a folder, or use “Open with system picker…”.");
-        } else { // a folder on storage: listed in the background, each file's details read once (each question to the file system is a call through Android's storage layer)
+        } else { // a folder on storage: listed in the background, each file's details read once
             path.setText(label(dir) + " · long-press for more");
             File d = dir; List<String> rs = new ArrayList<>(roots); // the background's own copy
             new Thread(() -> {
@@ -346,14 +355,16 @@ public class MainActivity extends Activity {
         empty.setText(none);
     }
     /**
-     * A file as listed: whether it is a folder, its size and date, read with one call to the file system instead of one
-     * per question (each goes through Android's storage layer, and the browser asks for every row it shows and sorts).
+     * A file as listed: whether it is a folder, its size and date, read once (two calls to the file system) instead of
+     * at every question (each goes through Android's storage layer, and sorting alone asks tens of times per file).
      */
     static final class Entry extends File {
         final boolean dir, file; final long len, mod;
-        private Entry(String path, java.nio.file.attribute.BasicFileAttributes a) { super(path); dir = a.isDirectory(); file = a.isRegularFile(); len = a.size(); mod = a.lastModifiedTime().toMillis(); }
+        private Entry(String path, java.nio.file.attribute.BasicFileAttributes a, long mod) { super(path); dir = a.isDirectory(); file = a.isRegularFile(); len = a.size(); this.mod = mod; }
         static File of(File f) {
-            try { return new Entry(f.getPath(), java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class)); }
+            // the date as File itself gives it (a second call): thumbnails are kept under the file's path, size and that date,
+            // and the other way to read it may count fractions of a second differently
+            try { return new Entry(f.getPath(), java.nio.file.Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class), f.lastModified()); }
             catch (Exception e) { return f; } // asked of the file itself then
         }
         @Override public boolean isDirectory() { return dir; }
@@ -383,7 +394,7 @@ public class MainActivity extends Activity {
 
     // ---------- long-press actions ----------
     void actions(Object o) {
-        if (o == UP) return;
+        if (o == UP || o instanceof Doc && tree == null) return;
         ArrayList<CharSequence> labels = new ArrayList<>(); ArrayList<Runnable> acts = new ArrayList<>();
         if (o instanceof JSONArray) {
             Uri u = Uri.parse(((JSONArray) o).optString(0));
@@ -571,11 +582,14 @@ public class MainActivity extends Activity {
         Ui.toast(this, "Making a PDF of " + list.size() + (list.size() == 1 ? " picture…" : " pictures…"));
         new Thread(() -> {
             String err = null; int pages = 0;
-            try (OutputStream os = getContentResolver().openOutputStream(dest, "w")) {
-                pages = PdfLite.imagesPdf(list.size(), i -> jpeg(this, list.get(i)), new java.io.BufferedOutputStream(os, 1 << 16));
-                if (pages == 0) err = "none of the pictures could be read";
-            } catch (Throwable e) { err = e.getMessage(); }
-            if (err != null) try { DocumentsContract.deleteDocument(getContentResolver(), dest); } catch (Exception ignored) { }
+            for (Uri u : list) if (Ui.sameFile(this, u, null, dest)) { runOnUiThread(() -> Ui.toast(this, "That is one of the pictures: save the PDF under another name")); return; } // (read while it is written)
+            try (Ui.Out os = Ui.saveAs(getContentResolver(), dest)) {
+                java.io.BufferedOutputStream b = new java.io.BufferedOutputStream(os, 1 << 16);
+                pages = PdfLite.imagesPdf(list.size(), i -> jpeg(this, list.get(i)), b);
+                b.flush();
+                if (pages == 0) err = "none of the pictures could be read"; else os.done();
+            } catch (Throwable e) { err = e.getMessage() != null ? e.getMessage() : e.toString(); }
+            if (err != null) Ui.dropEmpty(getContentResolver(), dest); // (a file that was there before, and was not written to, stays)
             String m = err; int n = pages;
             runOnUiThread(() -> {
                 if (Ui.gone(this)) return;

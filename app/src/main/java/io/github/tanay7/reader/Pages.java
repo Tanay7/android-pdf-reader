@@ -9,7 +9,6 @@ import android.graphics.Insets;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
-import android.provider.DocumentsContract;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
@@ -233,6 +232,9 @@ final class Pages {
      * without password protection; added PDFs are first rewritten by Android's own engine, also without password.
      */
     void save(Uri dest) {
+        for (Object[] s : srcs) if (s[2] != null && Ui.sameFile(a, null, (ParcelFileDescriptor) s[2], dest)) { // (its pages are shown here from that file)
+            Ui.toast(a, "That is one of the PDFs added here: save under another name"); return;
+        }
         ArrayList<int[]> list = new ArrayList<>(); ArrayList<Object[]> ss = new ArrayList<>(srcs); // closing the grid meanwhile must not change these
         if (extract) for (int i : picked) list.add(spec.get(i).clone()); else for (int[] e : spec) list.add(e.clone());
         Ui.toast(a, "Saving " + list.size() + " pages…");
@@ -270,7 +272,7 @@ final class Pages {
                             w = turned ? g[3] - g[1] : g[2] - g[0]; h = turned ? g[2] - g[0] : g[3] - g[1];
                             sp.add(new Object[]{L, e[1], e[2]});
                         }
-                        try (OutputStream os = new BufferedOutputStream(a.getContentResolver().openOutputStream(dest, "w"), 1 << 16)) { pages = PdfLite.assemble(sp, os); }
+                        try (Ui.Out raw = Ui.saveAs(a.getContentResolver(), dest); OutputStream os = new BufferedOutputStream(raw, 1 << 16)) { pages = PdfLite.assemble(sp, os); os.flush(); raw.done(); }
                     } catch (Throwable t) { e1 = t.getMessage() == null ? t.toString() : t.getMessage(); }
                     for (File f : tmp) f.delete();
                     String fe = e1; int np = pages;
@@ -288,7 +290,7 @@ final class Pages {
         });
     }
     void fail(Uri dest, String msg) {
-        try { DocumentsContract.deleteDocument(a.getContentResolver(), dest); } catch (Exception ignored) { } // no empty file left behind
+        Ui.dropEmpty(a.getContentResolver(), dest); // no empty file left behind (what a save that began left is gone already; a file that was there before stays)
         Ui.toast(a, msg == null ? "Save failed" : msg);
     }
     /** A save has finished: the added PDFs of a grid closed meanwhile can be closed now. */

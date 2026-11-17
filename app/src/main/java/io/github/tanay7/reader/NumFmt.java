@@ -51,6 +51,16 @@ final class NumFmt {
     /** v as the code shows it, or null when the code is General, a date or time, or something this doesn't handle. */
     static String format(double v, String code) {
         if (general(code) || !Double.isFinite(v)) return null;
+        Fmt[] f = read(code);
+        boolean neg = v < 0;
+        Fmt s = neg && f.length > 1 ? f[1] : v == 0 && f.length > 2 ? f[2] : f[0];
+        String r = s == null ? null : s.apply(Math.abs(v));
+        if (r == null) return null;
+        r = r.trim();
+        return neg && f.length == 1 ? "-" + r : r; // one section: negative numbers get a minus sign before everything
+    }
+    /** The sections of a code (not General), read; kept, as a workbook's cells share a few codes. */
+    private static Fmt[] read(String code) {
         Fmt[] f = CACHE.get(code);
         if (f == null) {
             List<String> sec = sections(code);
@@ -59,12 +69,13 @@ final class NumFmt {
             if (CACHE.size() > 256) CACHE.clear(); // a workbook has few codes; many files, more
             CACHE.put(code, f);
         }
-        boolean neg = v < 0;
-        Fmt s = neg && f.length > 1 ? f[1] : v == 0 && f.length > 2 ? f[2] : f[0];
-        String r = s == null ? null : s.apply(Math.abs(v));
-        if (r == null) return null;
-        r = r.trim();
-        return neg && f.length == 1 ? "-" + r : r; // one section: negative numbers get a minus sign before everything
+        return f;
+    }
+    /** Whether a code shows numbers as percentages: 0.125 as 12.5% (a % of its own, not one in quotes, which is only text). */
+    static boolean percent(String code) {
+        if (general(code)) return false;
+        Fmt f = read(code)[0];
+        return f != null && !f.none && f.fixed == null && f.pct > 0;
     }
     /** Codes read before: each section's Fmt (null: General). Read once per code, as a workbook's cells share a few. */
     private static final java.util.concurrent.ConcurrentHashMap<String, Fmt[]> CACHE = new java.util.concurrent.ConcurrentHashMap<>();

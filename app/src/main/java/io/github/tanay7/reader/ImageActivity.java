@@ -12,7 +12,6 @@ import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.text.format.Formatter;
 import android.view.GestureDetector;
@@ -177,11 +176,13 @@ public class ImageActivity extends Activity {
         Ui.toast(this, "Saving…");
         new Thread(() -> {
             String err = null;
-            try (OutputStream os = getContentResolver().openOutputStream(out, "w")) {
+            if (Ui.sameFile(this, src, null, out)) { runOnUiThread(() -> Ui.toast(this, "That is the file that is open here: save under another name")); return; } // (read while it is written)
+            try (Ui.Out os = Ui.saveAs(getContentResolver(), out)) {
                 if (rq == RQ_SAVE) try (InputStream in = getContentResolver().openInputStream(src)) { in.transferTo(os); } // byte-for-byte copy
                 else if (PdfLite.imagesPdf(1, i -> MainActivity.jpeg(this, src), os) == 0) err = "the picture could not be read";
+                if (err == null) os.done();
             } catch (Exception e) { err = String.valueOf(e.getMessage()); }
-            if (err != null) try { DocumentsContract.deleteDocument(getContentResolver(), out); } catch (Exception ignored) { } // no empty file left behind
+            if (err != null) Ui.dropEmpty(getContentResolver(), out); // no empty file left behind (one that was there before, and was not written to, stays)
             String m = err == null ? "Saved" : "Save failed: " + err;
             runOnUiThread(() -> Ui.toast(this, m));
         }).start();

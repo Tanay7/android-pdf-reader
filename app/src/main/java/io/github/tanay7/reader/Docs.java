@@ -563,6 +563,19 @@ final class Docs {
             return decimal(d);
         } catch (NumberFormatException e) { return v; }
     }
+    /**
+     * What to type to get a cell's number again, for a cell whose format shows it another way: the number as General
+     * shows it ("1234.5" where the cell shows "1,234.50 €"), or with a percent sign where the format is one of
+     * percentages (percent: "12.5%" for 0.125). v: the number as the file holds it. Null if it isn't a number.
+     */
+    static String rawNumber(String v, boolean percent) {
+        if (v == null) return null;
+        try {
+            BigDecimal d = new BigDecimal(unescape(v).trim());
+            String pct = percent ? decimal(d.movePointRight(2)) + "%" : null;
+            return pct != null && SheetSave.kind(pct) == 'p' ? pct : decimal(d); // (a percentage too large or small to type so: the number)
+        } catch (NumberFormatException e) { return null; }
+    }
     /** A number as Excel shows it in General format: at most 15 significant digits, very large or small ones in E notation. */
     static String decimal(BigDecimal d) {
         d = d.round(new MathContext(15)).stripTrailingZeros();

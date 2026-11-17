@@ -18,7 +18,6 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.pdf.PdfDocument;
 import android.graphics.pdf.models.FormEditRecord;
-import android.provider.DocumentsContract;
 import android.webkit.MimeTypeMap;
 import android.net.Uri;
 import android.os.Bundle;
@@ -957,10 +956,16 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         String cs = charset; boolean b = bom; int r = rev;
         Runnable job = () -> {
             String err = null;
-            try (OutputStream o = getContentResolver().openOutputStream(dest, "wt")) {
-                if (b) o.write(cs.equals("UTF-8") ? new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF} : cs.equals("UTF-16LE") ? new byte[]{(byte) 0xFF, (byte) 0xFE} : new byte[]{(byte) 0xFE, (byte) 0xFF});
-                o.write(s.getBytes(Charset.forName(cs)));
-            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            boolean own = dest.equals(uri); // the file that is open; else one picked in the system's save screen
+            try {
+                byte[] data = s.getBytes(Charset.forName(cs)); // made before the file is opened: opening may empty it
+                try (Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) {
+                    if (b) o.write(cs.equals("UTF-8") ? new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF} : cs.equals("UTF-16LE") ? new byte[]{(byte) 0xFF, (byte) 0xFE} : new byte[]{(byte) 0xFE, (byte) 0xFF});
+                    o.write(data);
+                    o.done(); // all of it: the file ends here (what a longer one held before is cut off)
+                }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            if (err != null && !own) Ui.dropEmpty(getContentResolver(), dest);
             String m = err;
             runOnUiThread(() -> {
                 if (m == null && r == rev) dirty = false;              // nothing was typed while saving
@@ -1546,6 +1551,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null || d.getData() == null) return;
         Uri out = d.getData();
+        boolean writes = rq == RQ_ATTACH || rq == RQ_NOTES || rq == RQ_OCR || rq == RQ_PAGES || rq == RQ_PNG || rq == RQ_FLAT || rq == RQ_SAVE;
+        if (writes && pv != null && Ui.sameFile(this, uri, pv.fd, out)) { // its pages are read from that file while it is shown; and its notes would be in it twice
+            Ui.toast(this, "That is the PDF that is open here: save under another name");
+            return;
+        }
         if (rq == RQ_ATTACH && saving != null) { byte[] data = (byte[]) saving[1]; writeBytes(out, data); return; }
         if (rq == RQ_SAVEAS && tv != null) { if (converted || huge != null) copyOriginal(out); else saveText(out, false); return; }
         if (rq == RQ_NOTES || rq == RQ_OCR) { String txt = rq == RQ_NOTES ? summary() : ocrText; writeText(out, txt == null ? "" : txt); return; }
@@ -1558,26 +1568,28 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
         if (rq == RQ_PAGES && pages != null) { pages.save(out); return; }
         if (rq == RQ_PNG) try {
-            OutputStream os = getContentResolver().openOutputStream(out, "w");
+            OutputStream os = Ui.saveAs(getContentResolver(), out);
             Ui.toast(this, "Saving picture…");
             pv.savePng(pngPage, os, err -> Ui.toast(this, err == null ? "Saved page " + (pngPage + 1) + " as a picture" : "Save failed: " + err));
             return;
-        } catch (Exception e) { Ui.toast(this, "Save failed"); return; }
+        } catch (Exception e) { Ui.dropEmpty(getContentResolver(), out); Ui.toast(this, "Save failed"); return; }
         if (rq == RQ_FLAT) try {
-            OutputStream os = getContentResolver().openOutputStream(out, "w");
+            OutputStream os = Ui.saveAs(getContentResolver(), out);
             Ui.toast(this, "Exporting…");
             pv.export(os, err -> Ui.toast(this, err == null ? "Saved flattened PDF" : "Export failed: " + err));
-        } catch (Exception e) { Ui.toast(this, "Export failed"); }
+            return;
+        } catch (Exception e) { Ui.dropEmpty(getContentResolver(), out); Ui.toast(this, "Export failed"); return; }
         if (rq == RQ_SAVE) {
             Ui.toast(this, "Saving…");
             pv.saveTo(!editableSave, false, (file, msg) -> {
-                if (file == null) { // don't leave the empty file the picker created
-                    try { DocumentsContract.deleteDocument(getContentResolver(), out); } catch (Exception ignored) { }
+                if (file == null) { // don't leave the empty file the picker created (a file that was there before stays)
+                    Ui.dropEmpty(getContentResolver(), out);
                     Ui.toast(this, msg); return;
                 }
                 new Thread(() -> {
                     String err = null;
-                    try (OutputStream os = getContentResolver().openOutputStream(out, "w"); FileInputStream in = new FileInputStream(file)) { in.transferTo(os); } catch (Exception e) { err = e.getMessage(); }
+                    try (FileInputStream in = new FileInputStream(file); Ui.Out os = Ui.saveAs(getContentResolver(), out)) { in.transferTo(os); os.done(); } catch (Exception e) { err = Ui.why(e); }
+                    if (err != null) Ui.dropEmpty(getContentResolver(), out);
                     file.delete();
                     String m = err != null ? "Save failed: " + err : msg != null ? msg : "Saved copy";
                     boolean ok = err == null;
@@ -1593,10 +1605,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (huge != null) Ui.toast(this, "Saving…");
         new Thread(() -> {
             String err = null;
-            try (InputStream in = getContentResolver().openInputStream(src); OutputStream os = getContentResolver().openOutputStream(out, "w")) {
+            if (Ui.sameFile(this, src, null, out)) { runOnUiThread(() -> Ui.toast(this, "That is this very file: there is nothing to copy")); return; }
+            try (InputStream in = getContentResolver().openInputStream(src); Ui.Out os = Ui.saveAs(getContentResolver(), out)) {
                 byte[] buf = new byte[1 << 20]; // MB at a time: a copy of a GB file is many writes either way
                 for (int r; (r = in.read(buf)) > 0; ) os.write(buf, 0, r);
-            } catch (Exception e) { err = e.getMessage(); }
+                os.done();
+            } catch (Exception e) { err = Ui.why(e); }
+            if (err != null) Ui.dropEmpty(getContentResolver(), out);
             String m = err == null ? "Saved" : "Save failed: " + err;
             runOnUiThread(() -> Ui.toast(this, m));
         }).start();
@@ -1682,7 +1697,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     void writeBytes(Uri out, byte[] data) {
         new Thread(() -> {
             String err = null;
-            try (OutputStream os = getContentResolver().openOutputStream(out, "w")) { os.write(data); } catch (Exception e) { err = e.getMessage(); }
+            try (Ui.Out os = Ui.saveAs(getContentResolver(), out)) { os.write(data); os.done(); } catch (Exception e) { err = Ui.why(e); }
+            if (err != null) Ui.dropEmpty(getContentResolver(), out);
             String m = err == null ? "Saved" : "Save failed: " + err;
             runOnUiThread(() -> Ui.toast(this, m));
         }).start();
@@ -1691,7 +1707,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     void writeText(Uri out, String txt) {
         new Thread(() -> {
             String err = null;
-            try (OutputStream os = getContentResolver().openOutputStream(out, "w")) { os.write(txt.getBytes(StandardCharsets.UTF_8)); } catch (Exception e) { err = e.getMessage(); }
+            try (Ui.Out os = Ui.saveAs(getContentResolver(), out)) { os.write(txt.getBytes(StandardCharsets.UTF_8)); os.done(); } catch (Exception e) { err = Ui.why(e); }
+            if (err != null) Ui.dropEmpty(getContentResolver(), out);
             String m = err == null ? "Saved" : "Save failed: " + err;
             runOnUiThread(() -> Ui.toast(this, m));
         }).start();

@@ -216,6 +216,103 @@ final class Ui {
             return null;
         }
     }
+    /**
+     * A stream that writes a document from its start. Once done() has told that everything was written, closing cuts
+     * the document off where the writing ended: what a longer file held before doesn't stay behind the new contents
+     * (a document opened with "w" "may or may not" be emptied first, Android's documentation says).
+     * chosen: the document was picked in the system's save screen for this (saveAs; else it is the document that is
+     * open: out). If writing a chosen document fails after it began, it is removed (it is incomplete); if nothing was
+     * written, only if it is empty (the file that screen made): a file that was there before is left as it was.
+     */
+    static class Out extends java.io.OutputStream {
+        private final java.io.OutputStream o; private final android.content.ContentResolver r; private final Uri u; private final boolean chosen;
+        private long n; private boolean begun, ok, closed;
+        Out(java.io.OutputStream o, android.content.ContentResolver r, Uri u, boolean chosen) { this.o = o; this.r = r; this.u = u; this.chosen = chosen; }
+        @Override public void write(int b) throws java.io.IOException { begun = true; o.write(b); n++; }
+        @Override public void write(byte[] b, int off, int len) throws java.io.IOException { if (len > 0) begun = true; o.write(b, off, len); n += len; }
+        @Override public void flush() throws java.io.IOException { o.flush(); }
+        /** Everything was written. */
+        void done() { ok = true; }
+        @Override public void close() throws java.io.IOException {
+            if (closed) return;
+            closed = true;
+            java.io.IOException bad = null;
+            try { o.flush(); if (ok) cut(); } catch (java.io.IOException e) { bad = e; }
+            try { o.close(); } catch (java.io.IOException e) { if (bad == null) bad = e; }
+            if ((bad != null || !ok) && chosen) remove(begun);
+            if (bad != null) throw bad;
+        }
+        /**
+         * The file ends where the writing did. (A pipe has no length to look at: it holds what was written and no more.)
+         * A file that is longer and can't be shortened still has its old end: the save has failed, and says so.
+         */
+        private void cut() throws java.io.IOException {
+            if (!(o instanceof java.io.FileOutputStream)) return;
+            java.nio.channels.FileChannel c; long size;
+            try { c = ((java.io.FileOutputStream) o).getChannel(); if (c.position() != n) return; size = c.size(); }
+            catch (java.io.IOException | RuntimeException e) { return; }
+            if (size > n) try { c.truncate(n); } catch (java.io.IOException | RuntimeException e) { throw new java.io.IOException("the file's old end could not be removed"); }
+        }
+        /** After a failed save: a document that holds part of the new contents goes; one not written to, only if it is empty. */
+        void remove(boolean partly) {
+            if (!partly) { dropEmpty(r, u); return; }
+            try { android.provider.DocumentsContract.deleteDocument(r, u); } catch (Exception ignored) { }
+        }
+    }
+    /** Why something failed, in words: an error's message, or its name when it has none. */
+    static String why(Throwable e) { return e.getMessage() != null ? e.getMessage() : e.toString(); }
+    /**
+     * A stream that replaces the contents of the document that is open with what the app holds ready (a text, a
+     * finished file): opened to be emptied first ("wt"; an app that doesn't know that mode gets "w"), and cut off where
+     * the writing ended (see Out). Nothing reads the document meanwhile.
+     */
+    static Out out(android.content.ContentResolver r, Uri u) throws java.io.IOException {
+        java.io.OutputStream o = null;
+        try { o = r.openOutputStream(u, "wt"); } catch (java.io.FileNotFoundException | RuntimeException e) { /* tried below */ }
+        if (o == null) o = r.openOutputStream(u, "w");
+        if (o == null) throw new java.io.IOException("the file could not be written");
+        return new Out(o, r, u, false);
+    }
+    /**
+     * A stream that writes a document the person picked in the system's save screen (see Out). Not emptied first
+     * (plain "w"): it may be the very file this save reads from, which would be lost; and a save that fails before it
+     * writes anything leaves a file that was there before as it was. What a save that failed later leaves is removed.
+     */
+    static Out saveAs(android.content.ContentResolver r, Uri u) throws java.io.IOException {
+        java.io.OutputStream o = r.openOutputStream(u, "w");
+        if (o == null) throw new java.io.IOException("the file could not be written");
+        return new Out(o, r, u, true);
+    }
+    /**
+     * After a save that failed before anything was written into the document picked for it: the empty file the
+     * system's save screen made is removed. A file that was there before (picked to be replaced) stays, whole.
+     */
+    static void dropEmpty(android.content.ContentResolver r, Uri u) {
+        try { if (empty(r, u)) android.provider.DocumentsContract.deleteDocument(r, u); } catch (Exception ignored) { }
+    }
+    /** Whether the document holds nothing. (One that can't be read is not taken for empty.) */
+    static boolean empty(android.content.ContentResolver r, Uri u) {
+        try (java.io.InputStream in = r.openInputStream(u)) { return in != null && in.read() < 0; } catch (Exception e) { return false; }
+    }
+    /**
+     * Whether the document at out is the very file at a, as far as can be told: the same address, or a file of the
+     * same number, size and time (src: that file, open; without it, a is opened to look). A file that is read while
+     * a save writes over it would be read wrong, and a PDF would change under the pages shown; a file copied onto
+     * itself has nothing to gain and, with an app that empties a file before it is written, everything to lose.
+     */
+    static boolean sameFile(Context c, Uri a, android.os.ParcelFileDescriptor src, Uri out) {
+        if (out.equals(a)) return true;
+        if (a == null && src == null) return false;
+        android.os.ParcelFileDescriptor mine = null;
+        try (android.os.ParcelFileDescriptor p = c.getContentResolver().openFileDescriptor(out, "r")) {
+            if (p == null) return false;
+            if (src == null) src = mine = c.getContentResolver().openFileDescriptor(a, "r");
+            if (src == null) return false;
+            android.system.StructStat x = android.system.Os.fstat(src.getFileDescriptor()), y = android.system.Os.fstat(p.getFileDescriptor());
+            return x.st_size > 0 && x.st_ino == y.st_ino && x.st_size == y.st_size && x.st_mtime == y.st_mtime;
+        } catch (Exception e) { return false; }
+        finally { if (mine != null) try { mine.close(); } catch (java.io.IOException ignored) { } }
+    }
     static String name(Context c, Uri u) {
         try (Cursor q = c.getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst() && q.getString(0) != null) return q.getString(0);

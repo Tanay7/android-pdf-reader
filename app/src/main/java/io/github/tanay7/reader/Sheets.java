@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.Reader;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
@@ -51,17 +52,31 @@ final class Sheets {
         Sheet(String name, File file, boolean csv, char sep, String part) { this.name = name; this.file = file; this.csv = csv; this.sep = sep; this.part = part; }
     }
     /**
-     * What a sheet's cell file doesn't hold, in files beside it: its formulas ("sheetN.f": row, column, formula, by row)
-     * and the cells that can't be changed here ("sheetN.locks": first row and column, last row and column, why).
+     * What a sheet's cell file doesn't hold, in files beside it: its formulas ("sheetN.f": row, column, formula, by row),
+     * the values the file holds for cells that show them another way ("sheetN.v": the number 1234.5 shown as
+     * "1,234.50 €", a date shown the way its country writes it; raw() makes of them what to type to get the value
+     * again), and the cells that can't be changed here ("sheetN.locks": first row and column, last row and column, why).
+     * A row is written "7", or "7+3" for what rows 7, 8 and 9 each hold (a row the file holds once and repeats).
      */
     static final class Extras implements Closeable {
-        final java.io.Writer f; final File locks; final StringBuilder lk = new StringBuilder();
-        Extras(File cells) throws IOException { f = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(side(cells, ".f")), StandardCharsets.UTF_8), 1 << 16); locks = side(cells, ".locks"); }
-        void formula(int r, int c, String text) throws IOException { f.write(r + "\t" + c + "\t" + esc(text) + "\n"); }
+        final java.io.Writer f, v; final File locks; final StringBuilder lk = new StringBuilder();
+        Extras(File cells) throws IOException {
+            f = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(side(cells, ".f")), StandardCharsets.UTF_8), 1 << 16);
+            v = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(side(cells, ".v")), StandardCharsets.UTF_8), 1 << 16);
+            locks = side(cells, ".locks");
+        }
+        /** text: the formula; "" for one shared from another cell; UNSHOWN for one that can't be shown the way it is typed. */
+        void formula(int r, int c, String text) throws IOException { formula(r, 1, c, text); }
+        void formula(int r, int n, int c, String text) throws IOException { f.write(rows(r, n) + "\t" + c + "\t" + esc(text) + "\n"); }
+        /** kind and value: as raw() reads them (n, %: an Excel number and one shown as a percentage; f, c, p, d, t, b: an OpenDocument value of that type). */
+        void raw(int r, int n, int c, char kind, String value) throws IOException { v.write(rows(r, n) + "\t" + c + "\t" + kind + esc(value) + "\n"); }
+        static String rows(int r, int n) { return n > 1 ? r + "+" + n : String.valueOf(r); }
         void lock(int r1, int c1, int r2, int c2, String why) { lk.append(r1).append('\t').append(c1).append('\t').append(r2).append('\t').append(c2).append('\t').append(why).append('\n'); }
         void lock(String ref, String why) { int[] q = range(ref); if (q != null) lock(q[0], q[1], q[2], q[3], why); }
-        @Override public void close() throws IOException { f.close(); java.nio.file.Files.write(locks.toPath(), lk.toString().getBytes(StandardCharsets.UTF_8)); }
+        @Override public void close() throws IOException { try { f.close(); } finally { v.close(); } java.nio.file.Files.write(locks.toPath(), lk.toString().getBytes(StandardCharsets.UTF_8)); }
     }
+    /** A formula kept as this can't be shown as it would be typed (see excel): the cell's value can be replaced, the formula not changed. */
+    static final String UNSHOWN = "?";
     static File side(File cells, String ext) { return new File(cells.getPath().replaceAll("\\.cells$", "") + ext); }
     /** "A1:C3" or "B2" as {first row, first column, last row, last column} (from 0); null if it isn't a range of cells. */
     static int[] range(String ref) {
@@ -82,15 +97,27 @@ final class Sheets {
         } catch (IOException | NumberFormatException e) { /* none */ }
         return out;
     }
-    /** A cell's formula as kept by Extras ("" for a formula shared from another cell); null if it has none. */
-    static String formula(File cells, int r, int c) {
-        try (java.io.BufferedReader in = new java.io.BufferedReader(new InputStreamReader(new FileInputStream(side(cells, ".f")), StandardCharsets.UTF_8), 1 << 16)) {
+    /** A cell's formula as kept by Extras ("" for a formula shared from another cell, UNSHOWN for one that can't be shown); null if it has none. */
+    static String formula(File cells, int r, int c) { return kept(side(cells, ".f"), r, c); }
+    /**
+     * What to type to get the cell's value again, where the cell shows it another way ("1234.5" for "1,234.50 €");
+     * null where nothing was kept for it (it shows what is typed), and for a value that can't be typed.
+     */
+    static String raw(File cells, int r, int c) {
+        String k = kept(side(cells, ".v"), r, c);
+        if (k == null || k.isEmpty()) return null;
+        char kind = k.charAt(0);
+        return kind == 'n' || kind == '%' ? Docs.rawNumber(k.substring(1), kind == '%') : odsRaw(kind, k.substring(1));
+    }
+    /** The text kept for row r, column c in a file of Extras (its lines are in the order of their rows); null if none. */
+    static String kept(File f, int r, int c) {
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8), 1 << 16)) {
             for (String line; (line = in.readLine()) != null; ) {
                 int a = line.indexOf('\t'), b = line.indexOf('\t', a + 1);
                 if (a < 0 || b < 0) continue;
-                int lr = Integer.parseInt(line.substring(0, a));
+                int p = line.lastIndexOf('+', a), lr = Integer.parseInt(line.substring(0, p < 0 ? a : p)), n = p < 0 ? 1 : Integer.parseInt(line.substring(p + 1, a));
                 if (lr > r) break;
-                if (lr == r && Integer.parseInt(line.substring(a + 1, b)) == c) return unesc(line.substring(b + 1));
+                if (r - lr < n && Integer.parseInt(line.substring(a + 1, b)) == c) return unesc(line.substring(b + 1));
             }
         } catch (IOException | NumberFormatException e) { /* none */ }
         return null;
@@ -200,8 +227,19 @@ final class Sheets {
                 if (col < 0) col = last + 1;
                 if (col <= last || col >= MAX_COLS) { if (x != null) x.lock(0, 0, ALL, ALL, "order"); col = Math.max(col, last + 1); }
                 last = col;
-                w.add(col, Docs.value(a, body, ss, st, d1904));
-                if (x != null && body != null && body.indexOf('f') >= 0) {
+                String shown = Docs.value(a, body, ss, st, d1904);
+                w.add(col, shown);
+                if (x == null || body == null) continue;
+                String t0 = Docs.attr(a, "t");
+                if (t0 == null || t0.equals("n")) { // a number its format shows another way (not a date: those show as they are typed)
+                    int si = Docs.toInt(Docs.attr(a, "s"), 0);
+                    String code = st.code(si);
+                    if (st.kind(si) == 0 && !NumFmt.general(code)) {
+                        String v = Docs.inner(body, "v");
+                        if (v != null && !(v.equals(shown) && Docs.plain(v))) x.raw(row, 1, col, NumFmt.percent(code) ? '%' : 'n', v); // (what to type is made of it when it is asked for)
+                    }
+                }
+                if (body.indexOf('f') >= 0) {
                     int[] f = Docs.element(body, 0, body.length(), "f");
                     if (f == null) continue;
                     String fa = body.substring(f[1], f[2]), t = Docs.attr(fa, "t"), fref = Docs.attr(fa, "ref"), text = f[3] < 0 ? "" : Docs.xdec(Docs.unescape(body.substring(f[3], f[4])));
@@ -298,7 +336,7 @@ final class Sheets {
     /** The OpenDocument reader's state between pieces of the XML. */
     static final class Ods {
         final File dir; final ArrayList<Sheet> out = new ArrayList<>();
-        CellWriter w; Extras ex; String name, value, formula; boolean sheets, inCell, covered; int tables, note, row, col, rowRep = 1, colRep = 1, mCols, mRows; StringBuilder text = new StringBuilder();
+        CellWriter w; Extras ex; String name, value, formula, vtype; boolean sheets, inCell, covered; int tables, note, row, col, rowRep = 1, colRep = 1, mCols, mRows; StringBuilder text = new StringBuilder();
         Ods(File dir) { this.dir = dir; }
         void feed(CharSequence x, int end) throws IOException {
             Docs.Tags m = new Docs.Tags(x, 0, end);
@@ -326,7 +364,7 @@ final class Sheets {
                             colRep = Math.max(1, Math.min(Docs.toInt(Docs.attr(a, "table:number-columns-repeated"), 1), MAX_COLS));
                             text.setLength(0); inCell = !empty;
                             value = first(Docs.attr(a, "office:string-value"), Docs.attr(a, "office:date-value"), Docs.attr(a, "office:time-value"), Docs.attr(a, "office:boolean-value"), Docs.attr(a, "office:value"));
-                            formula = Docs.attr(a, "table:formula"); covered = tag.equals("table:covered-table-cell");
+                            formula = Docs.attr(a, "table:formula"); covered = tag.equals("table:covered-table-cell"); vtype = Docs.attr(a, "office:value-type");
                             mCols = Docs.toInt(Docs.attr(a, "table:number-matrix-columns-spanned"), 1); mRows = Docs.toInt(Docs.attr(a, "table:number-matrix-rows-spanned"), 1);
                         }
                         if (close || empty) { endCell(); inCell = false; }
@@ -354,12 +392,17 @@ final class Sheets {
         }
         void close() throws IOException { if (w != null) w.close(); if (ex != null) ex.close(); }
         void endCell() throws IOException {
-            String v = text.length() > 0 ? text.toString() : value != null ? value : formula != null ? excel(formula) : ""; // a formula not yet calculated: itself
+            String fx = formula == null ? null : excel(formula); // as it would be typed, if it can be shown so
+            String v = text.length() > 0 ? text.toString() : value != null ? value : formula != null ? (fx != null ? fx : formula) : ""; // a formula not yet calculated: itself
             if (!v.isEmpty()) for (int k = 0; k < Math.min(colRep, 1024) && col + k < MAX_COLS; k++) w.add(col + k, v); // a value repeated across cells
             int c2 = (int) Math.min((long) col + colRep - 1, MAX_COLS - 1), r2 = (int) Math.min((long) row + rowRep - 1, MAX_ROWS - 1);
             if (covered) ex.lock(row, col, r2, c2, "merged"); // hidden under a merged cell
             if ((long) mCols * mRows > 1) ex.lock(row, col, row + mRows - 1, col + mCols - 1, "array");
-            if (formula != null && rowRep == 1) for (int k = 0; k < Math.min(colRep, 1024) && col + k < MAX_COLS; k++) ex.formula(row, col + k, excel(formula));
+            int rows = r2 - row + 1; // (a repeated row: each of its rows holds this)
+            if (formula != null) for (int k = 0; k < Math.min(colRep, 1024) && col + k < MAX_COLS; k++) ex.formula(row, rows, col + k, fx != null ? fx : UNSHOWN);
+            char kind = text.length() > 0 && value != null && !value.contentEquals(text) ? odsKind(vtype) : 0; // a number, date... shown another way than it is typed
+            if (kind == 'b' && v.equalsIgnoreCase(value)) kind = 0; // (TRUE for true: typed as it shows)
+            if (kind != 0) for (int k = 0; k < Math.min(colRep, 1024) && col + k < MAX_COLS; k++) ex.raw(row, rows, col + k, kind, value);
             col = (int) Math.min((long) col + colRep, MAX_COLS);
         }
         void endRow() throws IOException {
@@ -373,13 +416,48 @@ final class Sheets {
         }
     }
 
-    /** An OpenDocument formula as Excel writes it: "of:=SUM([.A1:.B2];[$Sheet2.C3])" becomes "=SUM(A1:B2,Sheet2!C3)". */
+    /** The letter kept for an OpenDocument value type whose values are typed another way than they are shown; 0 for text and the rest. */
+    static char odsKind(String type) {
+        if (type == null) return 0;
+        switch (type) { case "float": return 'f'; case "currency": return 'c'; case "percentage": return 'p'; case "date": return 'd'; case "time": return 't'; case "boolean": return 'b'; default: return 0; }
+    }
+    /**
+     * What to type to get an OpenDocument cell's value (v, of the type odsKind names) again: a number as it is, a
+     * percentage with its sign, a date as 2024-03-15 (and its time), a time as 18:30, TRUE or FALSE; null for what
+     * can't be typed so.
+     */
+    static String odsRaw(char kind, String v) {
+        try {
+            switch (kind) {
+                case 'f': case 'c': { String n = SheetSave.plain(new BigDecimal(v.trim())); return SheetSave.kind(n) == 'n' ? n : null; }
+                case 'p': { String p = Docs.decimal(new BigDecimal(v.trim()).movePointRight(2)) + "%"; return SheetSave.kind(p) == 'p' ? p : null; }
+                case 'd': { String d = v.trim().replace('T', ' ').replaceAll(":00$", ""); return SheetSave.kind(d) == 'd' ? d : null; }
+                case 't': {
+                    Matcher m = Pattern.compile("PT(\\d+)H(\\d+)M(\\d+)S").matcher(v.trim());
+                    if (!m.matches()) return null;
+                    String t = String.format(Locale.ROOT, "%02d:%02d", Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))) + (Integer.parseInt(m.group(3)) == 0 ? "" : String.format(Locale.ROOT, ":%02d", Integer.parseInt(m.group(3))));
+                    return SheetSave.kind(t) == 't' ? t : null;
+                }
+                case 'b': return v.trim().equals("true") ? "TRUE" : v.trim().equals("false") ? "FALSE" : null;
+                default: return null;
+            }
+        } catch (NumberFormatException e) { return null; }
+    }
+    /**
+     * An OpenDocument formula as Excel writes it: "of:=SUM([.A1:.B2];[$Sheet2.C3])" becomes "=SUM(A1:B2,Sheet2!C3)".
+     * Null for one this can't turn exactly: with braces, the ! and ~ operators, another file's cells, or functions
+     * OpenDocument names its own way (a formula changed here is written the way Excel writes it, so what is shown
+     * must mean the same there).
+     */
     static String excel(String f) {
         int c = f.indexOf(':');
         if (c > 0 && c < 8 && f.length() > c + 1 && f.charAt(c + 1) == '=') { boolean xl = f.startsWith("msoxl:"); f = f.substring(c + 1); if (xl) return f; } // of:, ooow:, msoxl:
+        else if (!f.startsWith("=")) return null;
+        if (f.contains("COM.MICROSOFT.") || f.contains("ORG.OPENOFFICE.") || f.contains("ORG.LIBREOFFICE.")) return null;
         StringBuilder o = new StringBuilder(f.length());
         for (int i = 0; i < f.length(); i++) {
             char ch = f.charAt(i);
+            if (ch == '{' || ch == '}' || ch == '!' || ch == '~' || ch == '#' || ch == '\'') return null; // (a quote here is outside text and outside a reference)
             if (ch == '"') { // text, as it is ("" is a quote)
                 int e = i + 1;
                 while (e < f.length()) { if (f.charAt(e) == '"') { if (e + 1 < f.length() && f.charAt(e + 1) == '"') { e += 2; continue; } break; } e++; }
@@ -387,7 +465,8 @@ final class Sheets {
             } else if (ch == '[') { // a reference: [.A1], [.A1:.B2], [$Sheet2.A1], ['My sheet'.A1]
                 int e = i + 1; boolean q = false;
                 while (e < f.length() && (q || f.charAt(e) != ']')) { if (f.charAt(e) == '\'') q = !q; e++; }
-                if (e >= f.length()) { o.append(f, i, f.length()); break; }
+                if (e >= f.length()) return null;
+                if (f.indexOf('#', i) >= 0 && f.indexOf('#', i) < e) return null; // a cell of another file
                 StringBuilder r = new StringBuilder(); String sheet = null; int from = i + 1; boolean firstPart = true;
                 for (int j = i + 1; j <= e; j++) {
                     if (j < e && f.charAt(j) == '\'') { q = !q; continue; }

@@ -26,6 +26,55 @@ import org.junit.Test;
  * hand-made edge cases.
  */
 public class DocsTest {
+    /** Rows and cells found by hand are those the regular expressions they replaced found: the same attributes and contents, on random sheets. */
+    @Test public void rowAndCellScannerMatchesTheRegularExpressions() {
+        java.util.regex.Pattern row = java.util.regex.Pattern.compile("(?s)<(?:\\w+:)?row\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?row>)"),
+                cell = java.util.regex.Pattern.compile("(?s)<(?:\\w+:)?c\\b([^>]*?)(?:/>|>(.*?)</(?:\\w+:)?c>)");
+        Random rnd = new Random(21);
+        String[] junk = {"", "\n", " ", "<!-- note -->", "<cols/>", "<x:col w=\"1\"/>", "<rowBreaks/>", "<cx/>", "text"};
+        for (int round = 0; round < 5000; round++) {
+            String pre = rnd.nextInt(3) == 0 ? "x:" : "";
+            StringBuilder b = new StringBuilder("<" + pre + "sheetData>");
+            for (int i = rnd.nextInt(6); i > 0; i--) {
+                b.append(junk[rnd.nextInt(junk.length)]).append('<').append(pre).append("row");
+                if (rnd.nextBoolean()) b.append(" r=\"").append(1 + rnd.nextInt(50)).append('"');
+                if (rnd.nextInt(4) == 0) b.append(" spans=\"1:4\" ht=\"15\"");
+                if (rnd.nextInt(5) == 0) { b.append(rnd.nextBoolean() ? "/>" : " />"); continue; }
+                b.append('>');
+                for (int j = rnd.nextInt(5); j > 0; j--) {
+                    b.append(rnd.nextInt(4) == 0 ? "\n  " : "").append('<').append(pre).append('c');
+                    if (rnd.nextBoolean()) b.append(" r=\"").append((char) ('A' + rnd.nextInt(26))).append(1 + rnd.nextInt(50)).append('"');
+                    if (rnd.nextInt(3) == 0) b.append(" s=\"").append(rnd.nextInt(9)).append('"');
+                    switch (rnd.nextInt(5)) {
+                        case 0: b.append("/>"); break;
+                        case 1: b.append(" t=\"s\"><").append(pre).append("v>").append(rnd.nextInt(99)).append("</").append(pre).append("v></").append(pre).append("c>"); break;
+                        case 2: b.append("><").append(pre).append("f>A1&amp;\"&lt;c&gt;\"</").append(pre).append("f><").append(pre).append("v>x</").append(pre).append("v></").append(pre).append("c>"); break;
+                        case 3: b.append(" t=\"inlineStr\"><").append(pre).append("is><").append(pre).append("t>row c</").append(pre).append("t></").append(pre).append("is></").append(pre).append("c>"); break;
+                        default: b.append("><").append(pre).append("v/></").append(pre).append("c>");
+                    }
+                }
+                b.append("</").append(pre).append("row>");
+            }
+            String x = b.append("</").append(pre).append("sheetData><mergeCells/>").toString();
+            StringBuilder want = new StringBuilder(), got = new StringBuilder();
+            java.util.regex.Matcher r = row.matcher(x);
+            while (r.find()) {
+                want.append("row[").append(r.group(1)).append("]");
+                if (r.group(2) == null) { want.append("empty;"); continue; }
+                java.util.regex.Matcher c = cell.matcher(r.group(2));
+                while (c.find()) want.append("c[").append(c.group(1)).append("|").append(c.group(2)).append("]");
+                want.append(';');
+            }
+            for (int[] e = Docs.element(x, 0, x.length(), "row"); e != null; e = Docs.element(x, e[5], x.length(), "row")) {
+                got.append("row[").append(x, e[1], e[2]).append("]");
+                if (e[3] < 0) { got.append("empty;"); continue; }
+                for (int[] c = Docs.element(x, e[3], e[4], "c"); c != null; c = Docs.element(x, c[5], e[4], "c")) got.append("c[").append(x, c[1], c[2]).append("|").append(c[3] < 0 ? null : x.substring(c[3], c[4])).append("]");
+                got.append(';');
+            }
+            assertEquals(x, want.toString(), got.toString());
+        }
+    }
+
     /** The hand-scanned tags give exactly what the regular expression they replaced gave, on random XML-like text. */
     @Test public void tagScannerMatchesTheRegularExpression() {
         java.util.regex.Pattern tag = java.util.regex.Pattern.compile("<(/?)([\\w:.-]+)([^>]*?)(/?)>|([^<]+)");

@@ -154,20 +154,122 @@ public class SheetSaveTest {
     }
 
     @Test public void savedFilesAreCheckedBeforeTheyReplaceTheOriginal() throws IOException {
-        File f = tmp.newFile("c.csv"); Files.write(f.toPath(), "a,b\n1,2\n".getBytes(StandardCharsets.UTF_8));
+        File f = tmp.newFile("c.csv"); Files.write(f.toPath(), "a,b\n1,TRUE\n".getBytes(StandardCharsets.UTF_8));
         Sheets.Table t = SheetsTest.table(new Sheets.Sheet("c", f, true, ','));
-        SheetActivity.check(t, ed(0, 1, "b", 1, 0, "1"), true); // as typed
-        try { SheetActivity.check(t, ed(1, 1, "3"), true); fail(); } catch (IOException e) { assertEquals("the saved file doesn't hold B2 as typed", e.getMessage()); }
-        SheetActivity.check(t, ed(1, 1, "2.0"), false); // a number in a workbook: shown by its format, so only there
-        try { SheetActivity.check(t, ed(1, 1, "x"), false); fail(); } catch (IOException e) { assertTrue(e.getMessage().endsWith("B2 as typed")); } // text: exactly
-        try { SheetActivity.check(t, ed(5, 5, "7"), false); fail(); } catch (IOException e) { assertTrue(e.getMessage().endsWith("F6 as typed")); } // missing
+        SheetSave.verifyShown(t, ed(0, 1, "b", 1, 0, "1", 3, 3, ""), true); // a CSV file: as typed
+        try { SheetSave.verifyShown(t, ed(1, 0, "1.0"), true); fail(); } catch (IOException e) { assertEquals("the saved file doesn't hold A2 as typed", e.getMessage()); }
+        SheetSave.verifyShown(t, ed(1, 1, "true", 0, 0, "'a"), false); // a sheet read back: TRUE in capitals, text without its apostrophe
+        try { SheetSave.verifyShown(t, ed(1, 1, "true"), true); fail(); } catch (IOException e) { assertTrue(e.getMessage().endsWith("B2 as typed")); }
+        try { SheetSave.verifyShown(t, ed(5, 5, "7"), false); fail(); } catch (IOException e) { assertTrue(e.getMessage().endsWith("F6 as typed")); } // missing
         t.close();
+        // an .xlsx cell read back without its format: the text, formula, or the number the typed value stands for
+        String[][] ok = {{"abc", "abc"}, {"", ""}, {"1,234.50", "1234.5"}, {"007", "7"}, {"007", "007"}, {"12.5%", "0.125"}, {"12.5%", "12.5%"}, {"2024-03-15", "45366"}, {"2024-03-15", "2024-03-15"},
+                {"18:30", "0.770833333333333"}, {"true", "TRUE"}, {"=A1+1", "=A1+1"}, {"'007", "007"}, {"0.1234567890123456789", "0.123456789012346"}, {"1e20", "1E+20"}, {"-0.000", "0"}};
+        for (String[] x : ok) assertTrue(x[0] + " / " + x[1], SheetSave.same(x[0], x[1], false));
+        String[][] bad = {{"abc", "abd"}, {"", "x"}, {"x", ""}, {"5", "6"}, {"5", ""}, {"'007", "7"}, {"12.5%", "12.5"}, {"2024-03-15", "45367"}, {"true", "1"}, {"=A1+1", "=A1+2"}, {"1.5", "1.50001"}};
+        for (String[] x : bad) assertFalse(x[0] + " / " + x[1], SheetSave.same(x[0], x[1], false));
+        assertTrue(SheetSave.same("1904-01-02", "1", true)); assertFalse(SheetSave.same("1904-01-02", "1", false));
+        // a whole workbook: saved, then every change checked; a change that isn't in it is told
+        File b = tmp.newFile("v.xlsx"); Files.write(b.toPath(), book());
+        NavigableMap<Long, String> ed = ed(0, 0, "Name", 0, 1, "42", 0, 3, "12.5%", 1, 1, "", 3, 0, "2024-03-15", 3, 1, "007", 3, 2, "TRUE", 9, 2, "=SUM(A1:A4)", 2, 0, "'42", 7, 7, "1,000.5");
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        try (ZipFile z = new ZipFile(b)) { SheetSave.xlsx(z, o, Map.of("xl/worksheets/sheet1.xml", ed), null); }
+        File g = tmp.newFile("w.xlsx"); Files.write(g.toPath(), o.toByteArray());
+        File dir = tmp.newFolder();
+        try (ZipFile z = new ZipFile(g)) {
+            SheetSave.verifyXlsx(z, Map.of("xl/worksheets/sheet1.xml", ed), dir);
+            assertEquals(0, dir.list().length); // nothing left behind
+            for (Object[] wrong : new Object[][]{{0, 1, "43"}, {0, 0, "name"}, {5, 5, "x"}, {1, 1, "y"}, {9, 2, "=SUM(A1:A5)"}, {2, 0, "43"}}) { // (the check compares values: text "42" and the number 42 read back alike, so the writer's choice between them is tested on its own)
+                NavigableMap<Long, String> other = new TreeMap<>(ed); other.put(SheetSave.key((Integer) wrong[0], (Integer) wrong[1]), (String) wrong[2]);
+                try { SheetSave.verifyXlsx(z, Map.of("xl/worksheets/sheet1.xml", other), dir); fail(String.valueOf(wrong[2])); }
+                catch (IOException e) { assertEquals("the saved file doesn't hold " + Sheets.colName((Integer) wrong[1]) + ((Integer) wrong[0] + 1) + " as typed", e.getMessage()); }
+            }
+            try { SheetSave.verifyXlsx(z, Map.of("xl/worksheets/none.xml", ed), dir); fail(); } catch (IOException e) { assertEquals("the saved file has no sheet xl/worksheets/none.xml", e.getMessage()); }
+        }
         // a UTF-16 CSV file is saved as UTF-16 again, with its byte order mark
         File u = tmp.newFile("u.csv"); Files.write(u.toPath(), "é,1\n".getBytes(StandardCharsets.UTF_8));
         File le = tmp.newFile("le.csv"), be = tmp.newFile("be.csv");
         SheetActivity.transcode(u, le, StandardCharsets.UTF_16LE); SheetActivity.transcode(u, be, StandardCharsets.UTF_16BE);
         assertArrayEquals(new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0xE9, 0, ',', 0, '1', 0, '\n', 0}, Files.readAllBytes(le.toPath()));
         assertArrayEquals(new byte[]{(byte) 0xFE, (byte) 0xFF, 0, (byte) 0xE9, 0, ',', 0, '1', 0, '\n'}, Files.readAllBytes(be.toPath()));
+    }
+
+    @Test public void typedValuesTheEditorAndTheSaverAgreeOn() throws IOException {
+        // text that looks like a number; numbers a spreadsheet can't hold
+        assertEquals('s', SheetSave.kind("'007")); assertEquals("007", SheetSave.text("'007")); assertEquals('s', SheetSave.kind("'")); assertEquals("'", SheetSave.text("'")); assertEquals("a'b", SheetSave.text("a'b"));
+        assertEquals('n', SheetSave.kind("1e308")); assertEquals('s', SheetSave.kind("1e999")); assertEquals('s', SheetSave.kind("1e-999")); assertEquals('n', SheetSave.kind("0e999"));
+        assertEquals('s', SheetSave.kind("1" + "0".repeat(400))); assertEquals('s', SheetSave.kind("1" + "0".repeat(400) + "%")); assertEquals('p', SheetSave.kind("150%"));
+        // a space or a line break typed after a value doesn't make text of it; text keeps its spaces, and a CSV value all it has
+        assertEquals("42", SheetSave.typed(" 42 ", false)); assertEquals("12.5%", SheetSave.typed("12.5% ", false)); assertEquals("2024-03-15", SheetSave.typed("2024-03-15\n", false)); assertEquals("TRUE", SheetSave.typed("TRUE ", false));
+        assertEquals(" 42 ", SheetSave.typed(" 42 ", true)); assertEquals("abc ", SheetSave.typed("abc \r\n", false)); assertEquals("'007 ", SheetSave.typed("'007 ", false)); assertEquals(" =A1", SheetSave.typed(" =A1", false));
+        assertEquals("a\nb", SheetSave.typed("\na\r\nb\r", false)); assertEquals("   ", SheetSave.typed("   ", false)); assertEquals("", SheetSave.typed("\n", false));
+        // which spellings are numbers, dates and times (the decimal sign is a dot; other spellings stay text)
+        for (String n : new String[]{"1234.5", "1,234.5", "-7", "1e3", ".5", "5.", "+3", "007"}) assertEquals(n, 'n', SheetSave.kind(n));
+        for (String t : new String[]{"1,5", "1.234,5", "$5", "5 €", "1 000", "(5)", "15/03/2024", "3/15/24", "6:30 PM", "36:00", "12,5%", "NaN", "Infinity", "0x10"}) assertEquals(t, 's', SheetSave.kind(t));
+        assertEquals('d', SheetSave.kind("2024-03-15")); assertEquals('d', SheetSave.kind("2024-03-15 18:30")); assertEquals('t', SheetSave.kind("18:30")); assertEquals('t', SheetSave.kind("18:30:05")); assertEquals('b', SheetSave.kind("true"));
+        // formulas Excel would ask to repair are not saved
+        for (String f : new String[]{"=SUM(A1:A3)", "=1", "=\"a\"\"b\"&A1", "='My sheet'!A1", "={1,2;3,4}", "=IF(A1>0,\"(\",\")\")", "=A1%", "=-A1", "='It''s'!B2*2"}) assertNull(f, SheetSave.formulaProblem(f));
+        assertEquals("a bracket is not closed", SheetSave.formulaProblem("=SUM(A1:A3")); assertEquals("a bracket is closed that was not opened", SheetSave.formulaProblem("=A1)"));
+        assertEquals("a quote (\") is not closed", SheetSave.formulaProblem("=\"abc")); assertEquals("a quote (') is not closed", SheetSave.formulaProblem("='My sheet!A1"));
+        assertEquals("it ends in “+”", SheetSave.formulaProblem("=A1+ ")); assertEquals("it is empty", SheetSave.formulaProblem("= ")); assertEquals("a bracket is not closed", SheetSave.formulaProblem("=SUM(")); assertEquals("it ends in “,”", SheetSave.formulaProblem("=A1,"));
+        // what to type to get a formatted number again: as a spreadsheet's entry line shows it
+        assertEquals("1234.5", Docs.rawNumber("1234.5", NumFmt.percent("#,##0.00 \"€\""))); assertEquals("7.25%", Docs.rawNumber("0.0725", NumFmt.percent("0.00%"))); assertEquals("12.5", Docs.rawNumber("12.5", NumFmt.percent("0.0\"%\"")));
+        assertEquals("1E+20", Docs.rawNumber("1E+20", false)); assertEquals("0.3", Docs.rawNumber("0.30000000000000004", false)); assertNull(Docs.rawNumber("abc", false)); assertNull(Docs.rawNumber(null, false));
+        assertEquals("1E+298", Docs.rawNumber("1E+298", true)); // (a percentage of 300 digits: the number itself)
+        assertTrue(NumFmt.percent("0%") && NumFmt.percent("0.00%") && NumFmt.percent("0%;[Red]-0%"));
+        assertFalse(NumFmt.percent("0.0\"%\"") || NumFmt.percent("General") || NumFmt.percent("#,##0.00") || NumFmt.percent(null) || NumFmt.percent("\"%\"") || NumFmt.percent("m/d/yyyy"));
+        // each of them, typed back, is the number it was
+        for (String[] x : new String[][]{{"1234.5", "#,##0.00 \"€\""}, {"0.0725", "0.00%"}, {"-0.5", "0%"}, {"1E+20", "#,##0"}, {"12.5", "0.0\"%\""}}) {
+            String raw = Docs.rawNumber(x[0], NumFmt.percent(x[1]));
+            String back = SheetSave.kind(raw) == 'p' && NumFmt.percent(x[1]) ? SheetSave.percent(raw) : SheetSave.number(raw);
+            assertEquals(x[0] + " in " + x[1], 0, new java.math.BigDecimal(back).compareTo(new java.math.BigDecimal(x[0])));
+        }
+        // an .xlsx sheet: the numbers its formats show another way are kept to type again; a percentage typed is one only where the format is
+        File f = tmp.newFile("r.xlsx"); Files.write(f.toPath(), book());
+        List<Sheets.Sheet> sh; try (ZipFile z = new ZipFile(f)) { sh = Sheets.xlsx(z, tmp.newFolder(), null); }
+        assertEquals("50%", Sheets.raw(sh.get(0).file, 0, 3)); assertNull(Sheets.raw(sh.get(0).file, 0, 2)); assertNull(Sheets.raw(sh.get(0).file, 3, 0)); assertNull(Sheets.raw(sh.get(0).file, 3, 1));
+        Docs.Styles st = Docs.styles("<styleSheet><numFmts><numFmt numFmtId=\"164\" formatCode=\"0.0&quot;%&quot;\"/></numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"10\"/><xf numFmtId=\"164\"/></cellXfs></styleSheet>");
+        assertEquals("<c r=\"A1\" s=\"1\"><v>0.125</v></c>", SheetSave.cell("", 0, 0, " r=\"A1\" s=\"1\"", "12.5%", st, false));
+        assertEquals("<c r=\"A1\" s=\"2\" t=\"inlineStr\"><is><t xml:space=\"preserve\">12.5%</t></is></c>", SheetSave.cell("", 0, 0, " r=\"A1\" s=\"2\"", "12.5%", st, false)); // "%" in quotes is only text
+        assertEquals("<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">007</t></is></c>", SheetSave.cell("", 0, 0, null, "'007", st, false));
+        assertEquals("<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">1e999</t></is></c>", SheetSave.cell("", 0, 0, null, "1e999", st, false));
+    }
+
+    @Test public void openDocumentValuesToTypeAgainAndFormulasThatCantBeShown() throws IOException {
+        String cells = "<table:table-cell office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"3.5\"><text:p>3.50 €</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"percentage\" office:value=\"0.125\"><text:p>12.50%</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"date\" office:date-value=\"2024-03-15\"><text:p>03/15/24</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"date\" office:date-value=\"2024-03-15T18:30:00\"><text:p>03/15/24 06:30 PM</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"time\" office:time-value=\"PT18H30M05S\"><text:p>06:30:05 PM</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"true\"><text:p>WAHR</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"float\" office:value=\"42\"><text:p>42</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"string\"><text:p>5 days</text:p></table:table-cell>"
+                + "<table:table-cell office:value-type=\"time\" office:time-value=\"PT36H00M00S\"><text:p>36:00:00</text:p></table:table-cell>"
+                + "<table:table-cell table:formula=\"of:={1;2|3;4}\" office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell>"
+                + "<table:table-cell table:formula=\"of:=COM.MICROSOFT.CONCAT([.A1];[.B1])\" office:value-type=\"string\"><text:p>x</text:p></table:table-cell>"
+                + "<table:table-cell table:formula=\"of:=[.A1]*2\" office:value-type=\"float\" office:value=\"7\"><text:p>7.00</text:p></table:table-cell>";
+        String content = "<office:document-content><office:body><office:spreadsheet><table:table table:name=\"T\"><table:table-row>" + cells + "</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>";
+        Sheets.Sheet s = Sheets.ods(new StringReader(content), tmp.newFolder(), null).get(0);
+        assertEquals("1: 3.50 €|12.50%|03/15/24|03/15/24 06:30 PM|06:30:05 PM|WAHR|42|5 days|36:00:00|1|x|7.00\n", SheetsTest.grid(SheetsTest.table(s))); // shown as the file shows them
+        String[] raw = {"3.5", "12.5%", "2024-03-15", "2024-03-15 18:30", "18:30:05", "TRUE", null, null, null, null, null, "7"};
+        for (int c = 0; c < raw.length; c++) assertEquals("column " + c, raw[c], Sheets.raw(s.file, 0, c));
+        assertEquals(Sheets.UNSHOWN, Sheets.formula(s.file, 0, 9)); assertEquals(Sheets.UNSHOWN, Sheets.formula(s.file, 0, 10)); assertEquals("=A1*2", Sheets.formula(s.file, 0, 11)); assertNull(Sheets.formula(s.file, 0, 0));
+        for (int c = 0; c < raw.length; c++) if (raw[c] != null) assertTrue(raw[c], SheetSave.kind(raw[c]) != 's'); // each is typed back as what it is
+        for (String f : new String[]{"of:=[.A1]![.B1]", "of:=[.A1]~[.B1]", "of:=['file:///x.ods'#$Sheet1.A1]", "of:=SUM([.A1", "of:=ORG.OPENOFFICE.EASTERSUNDAY(2024)", "of:=#REF!", "plain text"}) assertNull(f, Sheets.excel(f));
+        assertEquals("=IF(A1>0,\"{~!#}\",B2)", Sheets.excel("of:=IF([.A1]>0;\"{~!#}\";[.B2])")); // inside text they are text
+        // a row the file holds once and repeats: each of its rows has the value to type and the formula; the rows after it their own
+        String rep = "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"1\"><text:p>1</text:p></table:table-cell></table:table-row>"
+                + "<table:table-row table:number-rows-repeated=\"3\"><table:table-cell office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"0\"><text:p>0.00 €</text:p></table:table-cell>"
+                + "<table:table-cell table:formula=\"of:=[.$A$1]*2\" office:value-type=\"float\" office:value=\"2\"><text:p>2.00</text:p></table:table-cell></table:table-row>"
+                + "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"2.5\"><text:p>2.50</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>x</text:p></table:table-cell></table:table-row>";
+        Sheets.Sheet t = Sheets.ods(new StringReader(content.replace("<table:table-row>" + cells + "</table:table-row>", rep)), tmp.newFolder(), null).get(0);
+        assertEquals("1: 1\n2: 0.00 €|2.00\n3: 0.00 €|2.00\n4: 0.00 €|2.00\n5: 2.50|x\n", SheetsTest.grid(SheetsTest.table(t)));
+        for (int r = 1; r <= 3; r++) { assertEquals("row " + r, "0", Sheets.raw(t.file, r, 0)); assertEquals("2", Sheets.raw(t.file, r, 1)); assertEquals("=$A$1*2", Sheets.formula(t.file, r, 1)); assertNull(Sheets.formula(t.file, r, 0)); }
+        assertNull(Sheets.raw(t.file, 0, 0)); assertNull(Sheets.formula(t.file, 0, 1)); assertEquals("2.5", Sheets.raw(t.file, 4, 0)); assertNull(Sheets.raw(t.file, 4, 1)); assertNull(Sheets.formula(t.file, 4, 1)); assertNull(Sheets.raw(t.file, 5, 0));
+        // an amount of money stays one when a plain number is typed; the rest of the cell as before
+        assertEquals("<table:table-cell table:style-name=\"ce1\" office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"4\"><text:p>4.00</text:p></table:table-cell>",
+                SheetSave.odsCell(" table:style-name=\"ce1\" office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"3.5\"", "<text:p>3.50 €</text:p>", "4.00"));
+        assertEquals("<table:table-cell office:value-type=\"string\"><text:p>007</text:p></table:table-cell>", SheetSave.odsCell("", null, "'007"));
     }
 
     /** Random sheets and random changes: what is saved reads back as the sheet with the changes, for every format. */
@@ -189,7 +291,6 @@ public class SheetSaveTest {
                 }
                 x.append("</row>");
             }
-            if (!x.toString().contains("<row r=") && x.indexOf("<row>") >= 0) continue; // rows need a first number to be sure where they are
             String sheet = x.append("</sheetData></worksheet>").toString();
             NavigableMap<Long, String> ed = new TreeMap<>();
             for (int k = rnd.nextInt(6); k >= 0; k--) ed.put(SheetSave.key(rnd.nextInt(12), rnd.nextInt(8)), rnd.nextInt(4) == 0 ? "" : "w" + rnd.nextInt(1000) + (rnd.nextBoolean() ? " x  y" : ""));
