@@ -153,6 +153,18 @@ view locked.pdf 4; shot password 0
 adb shell am start -W --activity-clear-task -n $PKG/.MainActivity >/dev/null; sleep 3; tap_text Theme; tap_text "Mission control"; shot dark-home 3
 view sample.pdf 5; shot dark-pdf 0
 view notes.md 4; shot dark-text 0
+# Word editing (v3.11): Edit text, type at the start, Save, Done editing; the saved copy in Downloads is read again
+adb shell cp "$DL/sample.docx" "$DL/edit.docx"
+view edit.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4
+adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLean%sReader%s"; shot word-editing 1
+adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
+tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
+ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
+# Photo Studio (v3.11): the editor from the picture viewer, then its gallery
+pic picture.png image/png; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
+adb shell input keyevent KEYCODE_BACK; sleep 2
+adb shell am start -W -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; shot photostudio-gallery 5
+adb shell am start -W -a android.intent.action.EDIT -d "file://$DL/picture.png" -t image/png -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; shot photostudio-edit-intent 5
 echo "screenshots: $(ls shots | wc -l)"
 # ---- smoke test: every fixture through every entry point ----
 for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf sample.docx sample.doc sample.odt sample.rtf sheet.xlsx slides.pptx sample.epub \
