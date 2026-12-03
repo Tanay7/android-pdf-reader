@@ -78,10 +78,13 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import java.util.zip.ZipFile;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.BufferedOutputStream;
 import java.io.FileInputStream;
 import java.nio.channels.FileChannel;
 import java.io.FileOutputStream;
@@ -210,7 +213,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1, rev; Bundle state;
     boolean focus, speaking, ttsOk, ttsInit, editing, dirty, loaded, truncated, bom, inRecents, writable, editableSave, reflow, backOn, editNew, converted, asText;
     final List<Object[]> attach = new ArrayList<>(); Object[] saving; // an e-mail's attachments {name, bytes}; the one being saved
-    PdfView pv; TextPane tv; ScrollView sv; TextToSpeech tts; ArrayList<Object[]> toc; Turn frame; Pages pages; ListView rv; String ocrText;
+    PdfView pv; TextPane tv; ScrollView sv; FrameLayout tbox; TextToSpeech tts; ArrayList<Object[]> toc; Turn frame; Pages pages; ListView rv; String ocrText;
     int pngPage; float textAuto, textAcc; long textLast;
     final SparseArray<String> rtext = new SparseArray<>();
     final Runnable textScroll = this::textStep;
@@ -218,6 +221,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     String big; int[] cs = {}; ListView lv; JSONArray keepMarks; int bigHit = -1; // large-file view
     // a text file over MAXB bytes, read where it is whatever its size: the file, the current match {chunk, offset}, bookmarks
     // (byte offsets of chunk starts), the saved state it came with, the place to go once read that far, what it is doing
+    Word word; File wordSrc; JSONObject wordState; // a Word file being edited: its paragraphs, a copy of the file, the reading view's state
     BigFile huge; int[] hHit; final TreeSet<Long> hbm = new TreeSet<>(); JSONObject hugeState; long hugeWant = -1; String hugeRead, hugeBusy;
     long[] hugeOld; boolean hugeMoved, hugeShown; long hugeT0;
     // a file another app could only stream to us, copied into the cache to be read at any place; a huge workbook's sheets as text
@@ -446,6 +450,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     void openText() {
         tv = new TextPane(this); sv = new ScrollView(this); HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.addView(tv); sv.addView(hs); sv.setFillViewport(true); sv.setBackgroundColor(th[1]); tv.sv = sv;
+        tbox = new FrameLayout(this); tbox.addView(sv); tbox.addView(new Ui.Bar(this, sv, th[3]), new FrameLayout.LayoutParams(Ui.dp(this, 28), -1, Gravity.END));
         tv.setTextColor(th[2]); tv.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); tv.setLineSpacing(0, 1.3f);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, Ui.prefs(this).getFloat("ts", 17));
         tv.setTypeface(FONTS[Ui.prefs(this).getInt("font", 0) % 3]);
@@ -480,7 +485,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             }
             @Override public void afterTextChanged(Editable s) { if (editing) { dirty = true; rev++; tv.index(); } }
         });
-        Ui.content(this, sv);
+        Ui.content(this, tbox);
         JSONObject o = readSide();
         loadText(o != null && o.has("cs") ? o.optString("cs") : null, o);
     }
@@ -543,7 +548,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
                 tbm.clear(); loaded = true;
                 if (text.length() > LARGE) { showBig(text.toString(), o); return; }
-                if (big != null || huge != null) { closeHuge(); big = null; lv = null; Ui.content(this, sv); } // back from a list view (encoding change)
+                if (big != null || huge != null) { closeHuge(); big = null; lv = null; Ui.content(this, tbox); } // back from a list view (encoding change)
                 tv.setText(text); tv.index(); dirty = false; md.clear();
                 if (o != null) restoreText(o);
                 applyMd();
@@ -846,6 +851,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         });
     }
     JSONObject textState() {
+        if (word != null && wordState != null) return wordState; // editing a Word file: the reading view's highlights and place
         if (huge != null) { // the place and bookmarks as byte offsets; what other views saved is kept
             JSONObject s; try { s = new JSONObject(hugeState.toString()); } catch (Exception e) { s = new JSONObject(); }
             JSONArray b = new JSONArray(); for (long x : hbm) b.put(x);
@@ -908,7 +914,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         rule(t, s, "(?m)^\\s*(?:[-*+]|\\d+\\.)\\s", m -> new Object[]{new StyleSpan(Typeface.BOLD), new ForegroundColorSpan(th[3])});
     }
     void setEditing(boolean on) {
-        if (on && converted) { Ui.toast(this, "This document opens read-only (its text is shown, the file is not changed)"); return; }
+        if (on && converted && word == null) {
+            if (WORDX.contains(ext()) && big == null && uri != null) startWord();
+            else Ui.toast(this, "This document opens read-only (its text is shown, the file is not changed)");
+            return;
+        }
         if (on && (truncated || huge != null)) { Ui.toast(this, "This file is too large to edit"); return; }
         InputMethodManager im = getSystemService(InputMethodManager.class);
         if (on) {
@@ -923,6 +933,10 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             editing = false;
             im.hideSoftInputFromWindow(tv.getWindowToken(), 0);
             tv.setKeyListener(null); tv.setTextIsSelectable(true); tv.setCursorVisible(false);
+            if (word != null) { // back to the reading view once saved
+                if (dirty && canSave()) saveWord(uri, false, true); else if (dirty) Ui.toast(this, "Not saved yet: use Save as… to keep your changes"); else endWord();
+                invalidateOptionsMenu(); return;
+            }
             applyMd();
             if (dirty && canSave()) saveText(uri, false);
             else if (dirty) Ui.toast(this, "Not saved yet: use Save as… to keep your changes");
@@ -930,6 +944,67 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         invalidateOptionsMenu();
     }
     boolean canSave() { return writable && !truncated && uri != null; }
+    /** Word files edited as text: .doc and other formats stay read-only. */
+    static final Set<String> WORDX = Set.of("docx", "docm", "dotx", "dotm");
+    /** Opens a Word file's paragraphs for editing, from a copy of the file (it is also where the parts not edited come from). */
+    void startWord() {
+        Uri src = uri; File f = new File(getCacheDir(), "edit-" + Integer.toHexString(src.hashCode()) + ".docx");
+        Ui.toast(this, "Opening for editing…");
+        new Thread(() -> {
+            String err = null; Word w = null;
+            try {
+                try (InputStream in = getContentResolver().openInputStream(src); OutputStream o = new FileOutputStream(f)) { in.transferTo(o); }
+                try (ZipFile z = new ZipFile(f)) { w = Word.parse(Word.read(z)); }
+                if (w.text.length == 0) err = "it has no paragraphs"; else if (w.lines().length() > LARGE) err = "it is too long to edit here";
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            String m = err; Word w0 = w;
+            runOnUiThread(() -> {
+                if (m != null || isDestroyed() || editing) { f.delete(); if (m != null && !isDestroyed()) Ui.toast(this, "Can't edit this document: " + m); return; }
+                wordState = textState(); word = w0; wordSrc = f;
+                tv.setText(w0.lines()); tv.index(); dirty = false;
+                setEditing(true);
+                Ui.toast(this, "Each paragraph is a line (" + Word.BREAK + " is a line break inside one). Formatting and pictures are kept");
+            });
+        }).start();
+    }
+    /** Back from editing a Word file to its reading view, read again from the file. */
+    void endWord() {
+        JSONObject o = wordState; word = null; wordState = null;
+        if (wordSrc != null) wordSrc.delete();
+        wordSrc = null; dirty = false;
+        loadText(o != null && o.has("cs") ? o.optString("cs") : null, o);
+    }
+    /** The Word file with the edited lines, to dest: the open file (Save) or one picked in the save screen (Save as). */
+    void saveWord(Uri dest, boolean sync, boolean finish) {
+        if (word == null || wordSrc == null) return;
+        boolean own = dest.equals(uri);
+        if (!own && Ui.sameFile(this, uri, null, dest)) { Ui.toast(this, "That is the file that is open here: use Save"); return; }
+        Word w = word; File src = wordSrc; String s = all(); int r = rev;
+        Runnable job = () -> {
+            String err = null; Word now = null;
+            try {
+                String x = w.apply(s); now = Word.parse(x);
+                try (ZipFile z = new ZipFile(src); Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) {
+                    BufferedOutputStream b = new BufferedOutputStream(o, 1 << 16);
+                    Word.write(z, b, x); b.flush();
+                    o.done();
+                }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            if (err != null && !own) Ui.dropEmpty(getContentResolver(), dest);
+            String m = err; Word w1 = now;
+            runOnUiThread(() -> {
+                if (m != null && own) writable = false; // offer "Save as…" from now on
+                Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
+                if (m == null && own && word == w) {
+                    word = w1;
+                    if (r == rev) { dirty = false; if (!w1.lines().equals(all())) { int c = tv.getSelectionStart(); tv.setText(w1.lines()); tv.setSelection(Math.max(0, Math.min(c, tv.length()))); dirty = false; } }
+                    if (finish && !editing) endWord();
+                }
+                invalidateOptionsMenu();
+            });
+        };
+        if (sync) job.run(); else new Thread(job).start();
+    }
     void saveAs() { if (loaded && !truncated) create(RQ_SAVEAS, mime(name), name); }
     /**
      * PDF to a place picked in the system's save screen. Nothing to add: an exact copy (form entries and text edits are
@@ -1396,7 +1471,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             if (!pv.back.isEmpty()) item(m, BACK, "Back to page " + ((int) (float) pv.back.peek() + 1), false);
             item(m, PAGES, "Pages (thumbnails, rotate, delete, merge…)", false); item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false);
         } else if (huge != null) { item(m, GOTO, "Go to line…", false); item(m, SAVEAS, "Save as…", false); }
-        else if (converted) { // e-books, office files, e-mail: Save as copies the file itself
+        else if (converted) { // e-books, office files, e-mail: Save as copies the file itself (a Word file being edited: with the changes)
+            if (big == null && WORDX.contains(ext())) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); if (word != null) item(m, SAVE, "Save", false); }
             item(m, SAVEAS, "Save as…", false);
             if (!attach.isEmpty()) item(m, ATTACH, "Attachments (" + attach.size() + ")…", false);
         }
@@ -1474,7 +1550,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case SHARE: share(); break;
             case SAVE: if (pv != null) pdfSave("Save copy with annotations", base() + "-annotated.pdf");
                 else if (big != null || !dirty) Ui.toast(this, "No changes to save");
-                else if (canSave()) saveText(uri, false); else saveAs();
+                else if (canSave()) { if (word != null) saveWord(uri, false, false); else saveText(uri, false); } else saveAs();
                 break;
             case SAVEAS: if (pv != null) pdfSave("Save as", name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? name : base() + ".pdf"); else saveAs(); break;
             case FLAT: create(RQ_FLAT, "application/pdf", base() + "-flattened.pdf"); break;
@@ -1557,7 +1633,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             return;
         }
         if (rq == RQ_ATTACH && saving != null) { byte[] data = (byte[]) saving[1]; writeBytes(out, data); return; }
-        if (rq == RQ_SAVEAS && tv != null) { if (converted || huge != null) copyOriginal(out); else saveText(out, false); return; }
+        if (rq == RQ_SAVEAS && tv != null) { if (word != null) saveWord(out, false, false); else if (converted || huge != null) copyOriginal(out); else saveText(out, false); return; }
         if (rq == RQ_NOTES || rq == RQ_OCR) { String txt = rq == RQ_NOTES ? summary() : ocrText; writeText(out, txt == null ? "" : txt); return; }
         if (pv == null) return;
         if (rq == RQ_PIC) { addPicture(out); return; }
@@ -1722,7 +1798,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         else if (tv != null && loaded && (big != null || huge != null || tv.getLayout() != null)) { // not while loading: the empty view would overwrite the saved state
             o = textState();
             prog = (huge != null ? hugePercent() : big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
-            if (dirty && canSave()) saveText(uri, true); // synchronous: must be on disk before this screen can restart
+            if (dirty && canSave()) { if (word != null) saveWord(uri, true, false); else saveText(uri, true); } // synchronous: must be on disk before this screen can restart
         }
         if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
         if (inRecents && prog != null) { Ui.addRecent(this, uri, name, pv != null ? "PDF" : MainActivity.kind(name), prog); Ui.shortcut(this, uri, name); }
@@ -1745,6 +1821,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (tts != null) tts.shutdown();
         if (pv != null) pv.close();
         closeHuge(); hugeTasks.shutdown();
-        if (isFinishing()) for (File f : new File[]{streamCopy, sheetText}) if (f != null) f.delete(); // copies made for this file
+        if (isFinishing()) for (File f : new File[]{streamCopy, sheetText, wordSrc}) if (f != null) f.delete(); // copies made for this file
     }
 }

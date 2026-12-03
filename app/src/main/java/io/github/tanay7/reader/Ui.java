@@ -25,12 +25,14 @@ import android.text.SpannableStringBuilder;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.style.ForegroundColorSpan;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.textclassifier.TextClassifier;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.ScrollView;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import org.json.JSONArray;
@@ -40,6 +42,50 @@ import java.util.function.Consumer;
 
 /** Themes, dialogs, recents and small helpers. */
 final class Ui {
+    /**
+     * A scroll bar to drag, on the right edge of a ScrollView (placed over it): shown while its content is taller than
+     * it. Touches away from the bar go through to the text.
+     */
+    static final class Bar extends View {
+        private final ScrollView sv; private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF r = new android.graphics.RectF(); private boolean drag; private float grab;
+        Bar(Context c, ScrollView sv, int color) {
+            super(c); this.sv = sv; p.setColor(color); sv.setVerticalScrollBarEnabled(false);
+            sv.getViewTreeObserver().addOnScrollChangedListener(this::invalidate);
+            sv.addOnLayoutChangeListener((v, l, t, rt, b, ol, ot, or, ob) -> invalidate());
+            setContentDescription("Scroll bar");
+        }
+        private int range() { View ch = sv.getChildAt(0); return ch == null ? 0 : Math.max(0, ch.getHeight() - sv.getHeight() + sv.getPaddingTop() + sv.getPaddingBottom()); }
+        private void thumb(int range) {
+            float h = getHeight(), th = Math.min(h, Math.max(dp(getContext(), 56), h * h / (h + range))), top = (h - th) * sv.getScrollY() / Math.max(1, range);
+            r.set(getWidth() - dp(getContext(), drag ? 12 : 7) - dp(getContext(), 3), top, getWidth() - dp(getContext(), 3), top + th);
+        }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            int range = range(); if (range <= 0) return;
+            thumb(range); p.setAlpha(drag ? 230 : 130);
+            c.drawRoundRect(r, r.width() / 2, r.width() / 2, p);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int range = range(); if (range <= 0) return false;
+            thumb(range); float slop = dp(getContext(), 20);
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (e.getY() < r.top - slop || e.getY() > r.bottom + slop) return false; // not on the bar: for the text below
+                    drag = true; grab = Math.max(0, Math.min(r.height(), e.getY() - r.top));
+                    getParent().requestDisallowInterceptTouchEvent(true); invalidate(); return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (!drag) return false;
+                    float free = Math.max(1, getHeight() - r.height());
+                    sv.scrollTo(sv.getScrollX(), Math.round(range * Math.max(0, Math.min(1, (e.getY() - grab) / free))));
+                    return true;
+                case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
+                    if (!drag) return false;
+                    drag = false; invalidate(); if (e.getActionMasked() == MotionEvent.ACTION_UP) performClick(); return true;
+                default: return drag;
+            }
+        }
+        @Override public boolean performClick() { return super.performClick(); }
+    }
     /** name, background, paper/surface, ink, accent. DSP-1 sheet (first 16) + budget_book themes. */
     static final String[] THEMES = {
             "Mission control,0b1017,111821,e3e9f1,6da7ec", "Deep space,05070b,0a0d14,e2e5f2,a395ff",
