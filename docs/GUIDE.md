@@ -212,8 +212,25 @@ Opens **JPEG, PNG, GIF, WebP, HEIC/HEIF, AVIF, BMP, ICO, CUR and WBMP**, and cam
   - **Picture info:** name, type, size in pixels and megapixels, file size and folder.
   - **Save as…** (Ctrl+S): an exact copy of the file in any folder.
   - **Save as PDF…:** the picture as a one-page PDF, upright, shaped like the picture.
+  - **Edit (Photo Studio)** (the ✎ button): opens the picture in [Photo Studio](#photo-studio-editing-pictures), the editor built into the app.
+  - **Open in Photo Studio (details, wallpaper…):** Photo Studio's own viewer for this picture: camera details, set as wallpaper or contact photo, open with.
+  - **Photo gallery:** Photo Studio's gallery of the phone's photos.
   - **Share…:** sends the picture to another app. It appears for pictures opened from another app or from a folder added with **+ Add folder**; Android doesn't let the app pass on files it reaches through *All files access*.
 - Very large pictures are shown at up to 24 megapixels, so they open fast and don't run out of memory. A damaged file shows the part that could be read.
+
+### Photo Studio: editing pictures
+Photo Studio, a gallery and photo editor by the same developer ([Tanay7/android-gallery-photo-editor](https://github.com/Tanay7/android-gallery-photo-editor), version 1.0.0), is part of the app. Open it from a picture with **Edit (Photo Studio)**, **Open in Photo Studio** or **Photo gallery**, or from another app with *Edit with → Photo Studio*. Its own [user guide](https://github.com/Tanay7/android-gallery-photo-editor/blob/main/docs/USER_GUIDE.md) describes every tool; in short:
+- **Crop:** 14 shapes, rotate, flip, straighten (±45°), vertical and horizontal perspective.
+- **Filters:** 30 looks with live previews and an intensity slider. **Adjust:** Auto, then exposure, brightness, contrast, highlights, shadows, whites, blacks, saturation, vibrance, warmth, tint, hue, sharpness, clarity, dehaze, noise reduction, vignette, grain and fade.
+- **Curves and levels** per channel; **Color:** an HSL mixer and color grading.
+- **Retouch:** spot heal, clone, smooth skin, blur, mosaic, lighten, darken, red eye. **Effects:** focus blur (radial or tilt-shift), 10 art effects, a frame.
+- **Text** (12 fonts, outline, shadow, box), **stickers** (emoji, shapes, photos), **drawing** (pen, marker, highlighter, neon, spray, eraser, line, arrow, rectangle, oval).
+- **Layers** with 17 blend modes, **undo, redo and history**, **compare** with the original.
+- **Resize** to a percentage, an exact size or 34 ready-made sizes (WhatsApp and Instagram profile pictures, posts, stories, covers, passport photos…).
+- **Save** as JPEG, PNG, WebP, and HEIF or AVIF where the phone can write them, with a quality or file-size limit, keeping or dropping the photo information: a copy in *Pictures/Photo Studio*, Save as… anywhere, Share, or Replace original.
+- **Gallery:** every photo by date and by album, favorites, a recycle bin, select several to share or delete. It asks for access to your photos the first time (all, or only the ones you pick).
+
+The original is never changed unless you choose **Replace original**. Photo Studio uses no network either. Its screens are drawn with Jetpack Compose and follow the system's light or dark mode, not Lean Reader's themes.
 
 ---
 
@@ -226,7 +243,7 @@ Opens, from the browser, *Open with* or *Share* (for example an attachment in Gm
 - **RTF.**
 - **E-books:** EPUB, FictionBook (`.fb2` and zipped `.fbz` / `.fb2.zip`), and Kindle and Palm books without DRM (`.mobi`, `.azw`, `.azw3`, `.prc`, `.pdb`).
 
-They open **read-only, as text**, quickly and offline. The file itself is never changed. Spreadsheets (Excel, OpenDocument `.ods` and their kin) open in the [spreadsheet grid](#spreadsheets) instead; its ⋮ **View as text** shows them here.
+They open **as text**, quickly and offline. The file itself is never changed, except a Word file whose text you [edit](#editing-word-files). Spreadsheets (Excel, OpenDocument `.ods` and their kin) open in the [spreadsheet grid](#spreadsheets) instead; its ⋮ **View as text** shows them here.
 - **Word, OpenDocument text and RTF:** paragraphs and headings in order, list numbers and bullets (`1.`, `1.a)`, `•`), tables as one line per row with the cells separated by tabs, and footnotes where they are cited, as `[1: the note]`.
 - **Spreadsheets** (**View as text**): each visible sheet under its name (`— Sheet1 —`), one line per row with the cells separated by tabs. Numbers, dates and formula results show as in the [grid](#spreadsheets). Hidden sheets stay hidden.
 - **Slides:** each slide under `— Slide 1 —`, with its text boxes and tables in order. Speaker notes are left out.
@@ -234,7 +251,17 @@ They open **read-only, as text**, quickly and offline. The file itself is never 
 - Comments, tracked deletions, headers and footers are left out.
 - The type is read from the file's contents, so an attachment with the wrong extension (an old `.doc` renamed `.docx`, say) still opens. "Excel" files that are really web pages or tab-separated text (some web sites export those) open too.
 
-**What works:** Find, Search results, Bookmarks, Read aloud, Word count, highlights and notes, text size and font, themes, auto-scroll, focus mode and Print, as for [text files](#text-files). **Save as…** saves an exact copy of the original file (not the text) in any folder you pick. Very long documents use the fast read-only view of large text files.
+**What works:** Find, Search results, Bookmarks, Read aloud, Word count, highlights and notes, text size and font, themes, auto-scroll, focus mode and Print, as for [text files](#text-files). **Save as…** saves an exact copy of the original file (not the text) in any folder you pick. Very long documents use the fast read-only view of large text files. Drag the **scroll bar** on the right edge to move through a long document quickly.
+
+### Editing Word files
+Word files (`.docx`, `.docm`, `.dotx`, `.dotm`) can be edited: **⋮ → Edit text**.
+- Each paragraph of the document is one line; a table's cells are lines too, one after another. A line break inside a paragraph (Shift+Enter in Word, a page break) shows as **↵**. List numbers and footnotes are not shown while you edit.
+- Type, delete, or press Enter for a new paragraph. A new paragraph is formatted like the one before it (after a heading: plain text, as in Word).
+- **Save** (or **Done editing**) writes the changes into the file. Only the characters you changed are written: the paragraph's fonts, bold and italic, the pictures, tables, fields, headers and footers and everything else stay as they were. **Save as…** saves the edited document under another name.
+- A deleted line's paragraph goes if it held only text; if it held a picture, a field, a bookmark or a section break, only its text goes and an empty line stays.
+- Before writing, the app reads the new document back to check it says exactly what you typed and is valid; if not, nothing is written and the reason is shown.
+- After **Done editing**, the document shows again as it is read, with list numbers and footnotes. Highlights made before editing stay where they were in the text, so after big changes they may sit on other words.
+- Old `.doc` files, OpenDocument text and RTF stay read-only; text in text boxes, footnotes, headers and footers can't be edited here. Documents over 250,000 characters are too long to edit here.
 
 ---
 
@@ -362,6 +389,7 @@ Picking a dark theme also switches menus and dialogs to dark. Layouts adapt to a
 ---
 
 ## Known limits
+- **Word editing** changes the text only: there are no tools for bold, fonts, styles or tables. It has been checked with documents made by LibreOffice (LibreOffice opens the saved files), not in Microsoft Word, and not yet on a phone.
 - **Testing on devices:** the app is built against Android 17's SDK, and its automated on-device test is written for Android 16 and Android 17 emulators (the Android 17 one marked experimental, because GitHub's Android 17 image was slow and flaky). That test last ran on 2026-11-11, before version 3.0: everything added since, including the spreadsheet grid and changing cells, is covered by the unit tests but has not been run on a phone or an emulator. See the [README](../README.md#build).
 - **Very large PDFs** are read where they are (memory-mapped, in 1 GB windows past 2 GB), so the contents, annotations and page tools work at any size the phone can store, also over 2 GB. Saving a copy with annotations, or a new PDF from the page tools, needs free space for that copy, and the PDF written must stay under 10 GB (the limit of the PDF cross-reference table). A PDF passed on by an app that only streams it is copied into the cache first.
 - **Editing PDF text** in the PDF itself needs Android 17 or Android 16 QPR2; see [Editing PDF text](#editing-pdf-text) for its other limits. Elsewhere the app covers and replaces.
