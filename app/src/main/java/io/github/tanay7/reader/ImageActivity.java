@@ -37,7 +37,7 @@ import java.util.function.IntConsumer;
  * Save as PDF. Comic books (.cbz) open as books: their pictures in order, read straight from the ZIP.
  */
 public class ImageActivity extends Activity {
-    static final int RQ_SAVE = 1, RQ_PDF = 2, PREV = 1, NEXT = 2, TURN = 3, INFO = 4, SAVEAS = 5, PDF = 6, SHARE = 7;
+    static final int RQ_SAVE = 1, RQ_PDF = 2, PREV = 1, NEXT = 2, TURN = 3, INFO = 4, SAVEAS = 5, PDF = 6, SHARE = 7, EDIT = 8, STUDIO = 9, GALLERY = 10;
     final ArrayList<Uri> list = new ArrayList<>();
     int at, w0, h0; Uri uri; String name = ""; Pic pv; boolean focus;
     java.util.zip.ZipFile comic; final ArrayList<String> pages = new ArrayList<>(); File comicCopy; // a comic book and its pages
@@ -138,6 +138,8 @@ public class ImageActivity extends Activity {
         String unit = comic != null ? "page" : "picture";
         if (count() > 1) { ViewerActivity.bar(m, PREV, "Previous " + unit, "‹"); ViewerActivity.bar(m, NEXT, "Next " + unit, "›"); }
         ViewerActivity.bar(m, TURN, "Rotate ↻", "↻");
+        if (comic == null && uri != null) { ViewerActivity.bar(m, EDIT, "Edit (Photo Studio)", "✎"); ViewerActivity.item(m, STUDIO, "Open in Photo Studio (details, wallpaper…)", false); }
+        ViewerActivity.item(m, GALLERY, "Photo gallery", false);
         ViewerActivity.item(m, INFO, comic != null ? "Comic book info" : "Picture info", false); ViewerActivity.item(m, SAVEAS, "Save as…", false);
         if (comic == null) ViewerActivity.item(m, PDF, "Save as PDF…", false);
         if (uri != null && "content".equals(uri.getScheme())) ViewerActivity.item(m, SHARE, "Share…", false); // a file:// address can't be handed to other apps
@@ -152,9 +154,19 @@ public class ImageActivity extends Activity {
         else if (id == INFO) info();
         else if (id == SAVEAS) create(RQ_SAVE, type(), name);
         else if (id == PDF) create(RQ_PDF, "application/pdf", name.replaceAll("\\.[A-Za-z0-9]{1,5}$", "") + ".pdf");
+        else if (id == EDIT || id == STUDIO || id == GALLERY) studio(id);
         else if (id == SHARE) startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(type()).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share picture"));
         else return super.onOptionsItemSelected(it);
         return true;
+    }
+    /**
+     * Photo Studio, in this app: the editor (crop, filters, adjust, curves, retouch, text, layers... saved as a copy unless
+     * Replace original is chosen) or its viewer for this picture, or its gallery of the phone's photos.
+     */
+    void studio(int id) {
+        Intent i = new Intent(id == EDIT ? Intent.ACTION_EDIT : id == STUDIO ? Intent.ACTION_VIEW : Intent.ACTION_MAIN).setClassName(this, "io.github.tanay7.photostudio.MainActivity");
+        if (id != GALLERY) i.setDataAndType(uri, type()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try { startActivity(i); } catch (Exception e) { Ui.toast(this, "Photo Studio could not open: " + Ui.why(e)); }
     }
     void create(int rq, String type, String title) {
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, title), rq);

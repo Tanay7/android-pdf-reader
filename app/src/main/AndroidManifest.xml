@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <!-- Built-in file browser (Downloads, Documents, SD cards); asked once, never used for network. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <!-- Photo Studio's gallery: all photos, or only those the user picks; where a photo was taken (Details, and kept in edited copies). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
@@ -17,6 +21,7 @@
         </intent>
     </queries>
     <application
+        android:largeHeap="true"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -171,5 +176,29 @@
                 <data android:mimeType="application/x-compressed-tar" />
             </intent-filter>
         </activity>
+            <!-- Photo Studio: the picture editor (Edit in the picture viewer, or "Edit with" from other apps), its viewer and gallery. -->
+        <activity
+            android:name="io.github.tanay7.photostudio.MainActivity"
+            android:label="Photo Studio"
+            android:theme="@style/Theme.PhotoStudio"
+            android:exported="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+        <!-- Edited pictures shared without saving them first are written to the cache and shared from here. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/photostudio_paths" />
+        </provider>
     </application>
 </manifest>
