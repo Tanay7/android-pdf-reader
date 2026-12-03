@@ -224,6 +224,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     Word word; File wordSrc; JSONObject wordState; // a Word file being edited: its paragraphs, a copy of the file, the reading view's state
     BigFile huge; int[] hHit; final TreeSet<Long> hbm = new TreeSet<>(); JSONObject hugeState; long hugeWant = -1; String hugeRead, hugeBusy;
     long[] hugeOld; boolean hugeMoved, hugeShown; long hugeT0;
+    int hugeN; // the huge file's chunks its list shows: changed only on this thread, with the list told (the index grows on another)
     // a file another app could only stream to us, copied into the cache to be read at any place; a huge workbook's sheets as text
     volatile File streamCopy, sheetText; // places earlier versions saved as char offsets {place, bookmarks...}, to convert; the reader has scrolled
     volatile int hugeJob; // a newer search, count or close stops the running one
@@ -698,12 +699,13 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             for (int i = 0; ob != null && i < ob.length(); i++) hugeOld[i + 1] = ob.optLong(i);
         }
         lv = new ListView(this); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
+        hugeN = f.count();
         lv.setAdapter(new BaseAdapter() {
-            @Override public int getCount() { return f.count(); }
+            @Override public int getCount() { return hugeN; }
             @Override public Object getItem(int i) { return null; }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View v, ViewGroup g) {
-                TextView t = chunkRow(v, g, i == 0, f.done && i == f.count() - 1);
+                TextView t = chunkRow(v, g, i == 0, f.done && i == hugeN - 1);
                 if (Integer.valueOf(i).equals(t.getTag())) return t; // the list refreshes as the index grows: keep a selection being made
                 String c = f.chunk(i);
                 t.setText(c.endsWith("\n") ? c.substring(0, c.length() - 1) : c, TextView.BufferType.SPANNABLE); t.setTag(i);
@@ -724,7 +726,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** The index has grown: show the new chunks, go to the saved place once it is there, tell how far reading has got. */
     void hugeTick(BigFile f) {
         if (huge != f || lv == null) return;
-        ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged();
+        hugeSync();
         long ms = SystemClock.uptimeMillis() - hugeT0; // for the on-device test
         if (!hugeShown && f.count() > 0) { hugeShown = true; android.util.Log.i(PdfView.TAG, "big text: first part shown " + ms + " ms after opening " + f.size + " bytes"); }
         if (f.done) android.util.Log.i(PdfView.TAG, "big text: read " + f.size + " bytes, " + f.lines + " lines in " + ms + " ms" + (f.failed ? " (failed)" : ""));
@@ -738,6 +740,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         hugeSubtitle();
         if (f.done && f.failed) Ui.toast(this, "Part of this file could not be read");
     }
+    /** The list shows every chunk read so far (a count that changed without the list being told crashes it at its next layout). */
+    void hugeSync() { if (huge == null || lv == null) return; hugeN = huge.count(); ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged(); }
     void hugeSubtitle() { if (getActionBar() != null) getActionBar().setSubtitle(hugeBusy != null ? hugeBusy : hugeRead); }
     /** A background search or count started (s), progressed, or ended (null). */
     void hugeBusy(String s) { boolean was = hugeBusy != null; hugeBusy = s; hugeSubtitle(); if (was != (s != null)) invalidateOptionsMenu(); }
@@ -753,7 +757,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Shows chars a..b of chunk k: their line near the top of the screen, selected. */
     void hugeJump(int k, int a, int b) {
         int top = Ui.dp(this, 48);
-        lv.setSelectionFromTop(k, top);
+        hugeSync(); lv.setSelectionFromTop(k, top);
         lv.post(() -> {
             TextView t = hugeRow(k);
             if (t == null) return;
@@ -814,7 +818,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 }
                 if (stop.getAsBoolean() || f.count() == 0) return null;
                 return fa >= 0 ? new int[]{Math.max(0, f.chunkAt(fa)), 0} : f.lineStart(fl);
-            }, r -> { if (r == null) return; hHit = null; if (r[1] > 0) hugeJump(r[0], r[1], r[1]); else lv.setSelection(r[0]); });
+            }, r -> { if (r == null) return; hHit = null; if (r[1] > 0) hugeJump(r[0], r[1], r[1]); else { hugeSync(); lv.setSelection(r[0]); } });
         });
     }
     void hugeBookmarks() {
@@ -825,7 +829,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             String c = huge.chunk(k).trim();
             items.add(String.format(Locale.getDefault(), "Line %,d   %s", huge.lineOf(k) + 1, c.substring(0, Math.min(70, c.length())).replace('\n', ' '))); at.add(b);
         }
-        list("Bookmarks", items, i -> { int k = huge.chunkAt(at.get(i)); if (k >= 0) { hHit = null; lv.setSelection(k); } else Ui.toast(this, "Not read that far yet"); });
+        list("Bookmarks", items, i -> { int k = huge.chunkAt(at.get(i)); if (k >= 0) { hHit = null; hugeSync(); lv.setSelection(k); } else Ui.toast(this, "Not read that far yet"); });
     }
     String all() { return big != null ? big : tv.getText().toString(); }
     void refreshBig() { if (lv != null) ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged(); }

@@ -161,7 +161,7 @@ adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
 # Photo Studio (v3.11): the editor from the picture viewer, then its gallery
-pic picture.png image/png; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
+pic picture.png image/png; ui | grep -q 'Edit (Photo Studio)' || tap_text "More options"; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
 adb shell input keyevent KEYCODE_BACK; sleep 2
 adb shell am start -W -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; shot photostudio-gallery 5
 adb shell am start -W -a android.intent.action.EDIT -d "file://$DL/picture.png" -t image/png -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; shot photostudio-edit-intent 5
