@@ -22,6 +22,7 @@ public class SlideShots {
         String in = System.getenv("SLIDES_IN"), out = System.getenv("SLIDES_OUT");
         if (in == null || out == null) return;
         new File(out).mkdirs();
+        Slides.assets = org.robolectric.RuntimeEnvironment.getApplication().getAssets();
         try (ZipFile z = new ZipFile(in)) {
             Slides s = Slides.open(z);
             float k = 1280 / s.w;

@@ -2,6 +2,10 @@ package io.github.tanay7.reader;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BlurMaskFilter;
+import android.graphics.ColorFilter;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
@@ -58,7 +62,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * alignment and bullets, tables and SmartArt, with what each slide's layout and master give it; and what a slide
  * show and a search need: titles, speaker notes, text, hidden slides, how each slide comes on. The parts are read
  * from a .pptx file (a zip) or from parts made from an old .ppt file (Src). One thread at a time (synchronized).
- * Not drawn: animations, video and audio (their poster picture is drawn), EMF/WMF pictures.
+ * Shapes take their outlines from the preset definitions of ECMA-376 (Geom); Calibri, Cambria, Arial and Times New
+ * Roman are drawn with fonts of the same widths bundled with the app (Carlito, Caladea, Liberation).
+ * Not drawn: animations, video and audio (their poster picture is drawn), EMF/WMF pictures, 3-D effects, glow.
  */
 final class Slides {
     static final Set<String> TYPES = Set.of("pptx", "pptm", "ppsx", "ppsm", "potx", "potm");
@@ -399,21 +405,27 @@ final class Slides {
         c.save(); turn(c, x, r);
         Element geo = kid(pr, "prstGeom") != null || kid(pr, "custGeom") != null ? pr : null;
         for (int i = 0; geo == null && i < inh.size(); i++) { Element q = kid(inh.get(i), "spPr"); if (kid(q, "prstGeom") != null || kid(q, "custGeom") != null) geo = q; }
-        Path path = geometry(geo, r);
+        Geom g = Geom.of(geo, r);
+        Path outline = new Path(), filled = new Path();
+        for (Geom.Part q : g.parts) { if (q.stroke) outline.addPath(q.path); if (q.fill > 0) filled.addPath(q.path); }
         Element f = fillOf(pr);
         for (int i = 0; f == null && i < inh.size(); i++) f = fillOf(kid(inh.get(i), "spPr"));
         int phc = 0;
         if (f == null && style != null) { Element ref = kid(style, "fillRef"); phc = color(ref, p, 0, 0); int idx = (int) num(at(ref, "idx"), 0); if (idx > 0) f = nth(kid(p.master().fmt, idx >= 1001 ? "bgFillStyleLst" : "fillStyleLst"), idx >= 1001 ? idx - 1001 : idx - 1); }
-        if (f != null) fill(c, path, r, f, p, phc);
         Element ln = kid(pr, "ln");
         for (int i = 0; ln == null && i < inh.size(); i++) ln = path(inh.get(i), "spPr", "ln");
-        int lc = 0;
+        int lc = 0; Element th = null;
         if (style != null) {
             Element ref = kid(style, "lnRef"); lc = color(ref, p, 0, 0); int idx = (int) num(at(ref, "idx"), 0);
-            Element th = idx > 0 ? nth(kid(p.master().fmt, "lnStyleLst"), idx - 1) : null;
-            if (ln == null) ln = th; else if (th != null && fillOf(ln) == null) { line(c, path, ln, th, p, lc, r, geo); ln = null; }
+            th = idx > 0 ? nth(kid(p.master().fmt, "lnStyleLst"), idx - 1) : null;
         }
-        if (ln != null) line(c, path, ln, null, p, lc, r, geo);
+        Element lf = fillOf(ln) != null ? fillOf(ln) : th != null ? fillOf(th) : null;
+        boolean fills = f != null && !f.getLocalName().equals("noFill"), lines = lf != null && !lf.getLocalName().equals("noFill");
+        Element sh = kid(effects(pr, inh, style, p), "outerShdw");
+        if (sh != null && (fills || lines)) shadow(c, fills ? filled : null, outline, lineWidth(ln, th), sh, p, x);
+        if (f != null) for (Geom.Part q : g.parts) if (q.fill > 0) { fill(c, q.path, r, f, p, phc); if (q.fill > 1 && fills) shade(c, q.path, q.fill); }
+        if (ln == null) ln = th; else if (th != null && fillOf(ln) == null) { line(c, outline, ln, th, p, lc, g); ln = null; }
+        if (ln != null) line(c, outline, ln, null, p, lc, g);
         c.restore();
         Element tx = kid(sp, "txBody");
         if (tx == null) return;
@@ -424,7 +436,7 @@ final class Slides {
         if (ph != null) { String t = at(ph, "type"); for (Element q : inh) if (at(path(first(q), "nvPr", "ph"), "type") != null) t = at(path(first(q), "nvPr", "ph"), "type"); lists.add(txStyle(p, t == null ? "obj" : t)); }
         else { lists.add(defStyle); lists.add(txStyle(p, "other")); }
         Element tx2 = kid(sp, "txXfrm"); // a SmartArt shape's text box
-        RectF tr = tx2 != null ? rect(tx2) : textRect(geo, r);
+        RectF tr = tx2 != null ? rect(tx2) : g.text;
         c.save(); float rot = num(at(tx2 != null ? tx2 : x, "rot"), 0) / 60000f; RectF pv = tx2 != null ? tr : r; if (rot != 0) c.rotate(rot, pv.centerX(), pv.centerY()); // round the shape's centre
         if (tx2 == null && on(at(x, "flipV"))) c.rotate(180, r.centerX(), r.centerY());
         text(c, tx, tr, p, slide, lists, bodies, fc, null);
@@ -465,7 +477,7 @@ final class Slides {
                 Bitmap b = picture(p, kid(f, "blip"), r);
                 if (b == null) return;
                 c.save(); c.clipPath(path);
-                Paint bp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG); bp.setAlpha(alpha(kid(f, "blip")));
+                Paint bp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG); bp.setAlpha(alpha(kid(f, "blip"))); bp.setColorFilter(tone(kid(f, "blip")));
                 c.drawBitmap(b, crop(kid(f, "srcRect"), b), r, bp);
                 c.restore(); return;
             }
@@ -478,131 +490,105 @@ final class Slides {
             float t = pos[j]; pos[j] = pos[j - 1]; pos[j - 1] = t; int u = cols[j]; cols[j] = cols[j - 1]; cols[j - 1] = u;
         }
     }
-    /** Outlines path with line properties ln (theme line th for what ln leaves out). */
-    void line(Canvas c, Path path, Element ln, Element th, Part p, int ph, RectF r, Element geo) {
+    /** Outlines path with line properties ln (theme line th for what ln leaves out); arrowheads at an open line's ends (g). */
+    void line(Canvas c, Path path, Element ln, Element th, Part p, int ph, Geom g) {
         Element f = fillOf(ln); if (f == null && th != null) f = fillOf(th);
         if (f == null || f.getLocalName().equals("noFill")) return;
         Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG); pt.setStyle(Paint.Style.STROKE);
         pt.setColor(f.getLocalName().equals("solidFill") ? color(f, p, ph, 0xFF000000) : f.getLocalName().equals("gradFill") ? color(first(kid(f, "gsLst")), p, ph, 0xFF000000) : ph);
-        float wd = num(at(ln, "w"), th != null ? num(at(th, "w"), 9525) : 9525) / EMU;
-        pt.setStrokeWidth(Math.max(.25f, wd));
-        String dash = at(kid(ln, "prstDash"), "val");
-        if (dash != null && !dash.equals("solid")) {
-            float u = Math.max(1, wd);
-            float[] d = dash.contains("dot") || dash.equals("sysDot") ? new float[]{u, 2 * u} : dash.contains("lg") ? new float[]{8 * u, 3 * u} : new float[]{4 * u, 3 * u};
+        float wd = lineWidth(ln, th);
+        pt.setStrokeWidth(wd);
+        String cap = at(ln, "cap") != null ? at(ln, "cap") : at(th, "cap");
+        pt.setStrokeCap("rnd".equals(cap) ? Paint.Cap.ROUND : "sq".equals(cap) ? Paint.Cap.SQUARE : Paint.Cap.BUTT);
+        Element join = null; for (Element e : new Element[]{ln, th}) for (String k : new String[]{"round", "bevel", "miter"}) if (join == null) join = kid(e, k);
+        pt.setStrokeJoin(join == null || join.getLocalName().equals("round") ? Paint.Join.ROUND : join.getLocalName().equals("bevel") ? Paint.Join.BEVEL : Paint.Join.MITER);
+        String dash = at(kid(ln, "prstDash"), "val"); if (dash == null) dash = at(kid(th, "prstDash"), "val");
+        float[] d = dash(dash);
+        if (d != null) {
+            float u = Math.max(.5f, wd);
+            for (int i = 0; i < d.length; i++) d[i] *= u;
+            if (pt.getStrokeCap() != Paint.Cap.BUTT) for (int i = 0; i < d.length; i += 2) { d[i] = Math.max(.01f, d[i] - u); d[i + 1] += u; } // round and square ends reach past each dash
             pt.setPathEffect(new DashPathEffect(d, 0));
         }
         c.drawPath(path, pt);
-        String g = geo == null ? "rect" : String.valueOf(at(kid(geo, "prstGeom"), "prst"));
-        if (g.equals("line") || g.startsWith("straightConnector") || g.startsWith("bentConnector") || g.startsWith("curvedConnector")) { // arrowheads
-            Paint fp = new Paint(pt); fp.setStyle(Paint.Style.FILL); fp.setPathEffect(null);
-            if (arrow(kid(ln, "headEnd"))) head(c, r.right, r.bottom, r.left, r.top, wd, fp);
-            if (arrow(kid(ln, "tailEnd"))) head(c, r.left, r.top, r.right, r.bottom, wd, fp);
+        if (g == null || g.closed) return;
+        Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG); fp.setColor(pt.getColor()); fp.setStyle(Paint.Style.FILL);
+        Element he = kid(ln, "headEnd") != null ? kid(ln, "headEnd") : kid(th, "headEnd"), te = kid(ln, "tailEnd") != null ? kid(ln, "tailEnd") : kid(th, "tailEnd");
+        if (g.head != null) head(c, he, g.head, wd, fp, pt);
+        if (g.tail != null) head(c, te, g.tail, wd, fp, pt);
+    }
+    static float lineWidth(Element ln, Element th) { return Math.max(.25f, num(at(ln, "w"), th != null ? num(at(th, "w"), 9525) : 9525) / EMU); }
+    /** A preset dash pattern, in line widths (dash, gap...); null: solid. */
+    static float[] dash(String d) {
+        if (d == null) return null;
+        switch (d) {
+            case "dot": return new float[]{1, 3};
+            case "dash": return new float[]{4, 3};
+            case "lgDash": return new float[]{8, 3};
+            case "dashDot": return new float[]{4, 3, 1, 3};
+            case "lgDashDot": return new float[]{8, 3, 1, 3};
+            case "lgDashDotDot": return new float[]{8, 3, 1, 3, 1, 3};
+            case "sysDash": return new float[]{3, 1};
+            case "sysDot": return new float[]{1, 1};
+            case "sysDashDot": return new float[]{3, 1, 1, 1};
+            case "sysDashDotDot": return new float[]{3, 1, 1, 1, 1, 1};
+            default: return null;
         }
     }
-    static boolean arrow(Element e) { String t = at(e, "type"); return t != null && !t.equals("none"); }
-    static void head(Canvas c, float x0, float y0, float x1, float y1, float wd, Paint p) {
-        double a = Math.atan2(y1 - y0, x1 - x0); float s = Math.max(4, wd * 3);
-        Path t = new Path(); t.moveTo(x1, y1);
-        t.lineTo((float) (x1 - s * Math.cos(a - .45)), (float) (y1 - s * Math.sin(a - .45)));
-        t.lineTo((float) (x1 - s * Math.cos(a + .45)), (float) (y1 - s * Math.sin(a + .45))); t.close();
-        c.drawPath(t, p);
-    }
-
-    /** A shape's outline: preset shapes (the common ones; others as rectangles) or its own path. */
-    static Path geometry(Element pr, RectF r) {
-        Path p = new Path();
-        Element cust = kid(pr, "custGeom");
-        if (cust != null) { custom(cust, r, p); return p; }
-        Element pg = kid(pr, "prstGeom");
-        String g = pg == null ? "rect" : String.valueOf(at(pg, "prst"));
-        Map<String, Float> av = new HashMap<>();
-        for (Element gd : kids(kid(pg, "avLst"))) { String f = at(gd, "fmla"); if (f != null && f.startsWith("val ")) av.put(at(gd, "name"), num(f.substring(4), 0)); }
-        float l = r.left, t = r.top, wd = r.width(), ht = r.height(), ss = Math.min(wd, ht);
-        java.util.function.BiFunction<String, Float, Float> a = (k, d) -> (av.containsKey(k) ? av.get(k) : d) / 100000f;
-        switch (g) {
-            case "ellipse": case "flowChartConnector": case "cloud": p.addOval(r, Path.Direction.CW); break;
-            case "roundRect": case "flowChartAlternateProcess": { float q = ss * a.apply("adj", 16667f); p.addRoundRect(r, q, q, Path.Direction.CW); break; }
-            case "flowChartTerminator": p.addRoundRect(r, ss / 2, ss / 2, Path.Direction.CW); break;
-            case "triangle": case "flowChartExtract": poly(p, l + wd * a.apply("adj", 50000f), t, r.right, r.bottom, l, r.bottom); break;
-            case "rtTriangle": poly(p, l, t, r.right, r.bottom, l, r.bottom); break;
-            case "diamond": case "flowChartDecision": poly(p, r.centerX(), t, r.right, r.centerY(), r.centerX(), r.bottom, l, r.centerY()); break;
-            case "parallelogram": case "flowChartInputOutput": { float d = ss * a.apply("adj", 25000f); poly(p, l + d, t, r.right, t, r.right - d, r.bottom, l, r.bottom); break; }
-            case "trapezoid": { float d = ss * a.apply("adj", 25000f); poly(p, l + d, t, r.right - d, t, r.right, r.bottom, l, r.bottom); break; }
-            case "pentagon": poly(p, r.centerX(), t, r.right, t + ht * .38f, l + wd * .81f, r.bottom, l + wd * .19f, r.bottom, l, t + ht * .38f); break;
-            case "hexagon": { float d = ss * a.apply("adj", 25000f); poly(p, l + d, t, r.right - d, t, r.right, r.centerY(), r.right - d, r.bottom, l + d, r.bottom, l, r.centerY()); break; }
-            case "octagon": { float d = ss * a.apply("adj", 29289f); poly(p, l + d, t, r.right - d, t, r.right, t + d, r.right, r.bottom - d, r.right - d, r.bottom, l + d, r.bottom, l, r.bottom - d, l, t + d); break; }
-            case "homePlate": { float d = ss * a.apply("adj", 50000f); poly(p, l, t, r.right - d, t, r.right, r.centerY(), r.right - d, r.bottom, l, r.bottom); break; }
-            case "chevron": { float d = ss * a.apply("adj", 50000f); poly(p, l, t, r.right - d, t, r.right, r.centerY(), r.right - d, r.bottom, l, r.bottom, l + d, r.centerY()); break; }
-            case "rightArrow": case "leftArrow": {
-                float sh = ht * a.apply("adj1", 50000f) / 2, hd = ss * a.apply("adj2", 50000f), cy = r.centerY();
-                if (g.equals("rightArrow")) poly(p, l, cy - sh, r.right - hd, cy - sh, r.right - hd, t, r.right, cy, r.right - hd, r.bottom, r.right - hd, cy + sh, l, cy + sh);
-                else poly(p, r.right, cy - sh, l + hd, cy - sh, l + hd, t, l, cy, l + hd, r.bottom, l + hd, cy + sh, r.right, cy + sh);
-                break;
+    /** An arrowhead (triangle, stealth, diamond, oval or open arrow) at end {x, y, from x, from y}, sized by the line's width as PowerPoint sizes them. */
+    static void head(Canvas c, Element e, float[] end, float wd, Paint fill, Paint stroke) {
+        String type = at(e, "type");
+        if (type == null || type.equals("none") || Float.isNaN(end[2])) return;
+        float x = end[0], y = end[1], dx = x - end[2], dy = y - end[3], n = (float) Math.hypot(dx, dy);
+        if (n < 1e-4f) return;
+        float ux = dx / n, uy = dy / n, lw = Math.max(wd, 2); // a thin line's arrowhead is sized as a 2 pt line's
+        float len = lw * size(at(e, "len")), half = lw * size(at(e, "w")) / 2;
+        Path t = new Path();
+        switch (type) {
+            case "oval": c.save(); c.rotate((float) Math.toDegrees(Math.atan2(uy, ux)), x, y); c.drawOval(x - len / 2, y - half, x + len / 2, y + half, fill); c.restore(); return;
+            case "diamond": t.moveTo(x + ux * len / 2, y + uy * len / 2); t.lineTo(x - uy * half, y + ux * half); t.lineTo(x - ux * len / 2, y - uy * len / 2); t.lineTo(x + uy * half, y - ux * half); t.close(); break;
+            case "arrow": {
+                Paint o = new Paint(stroke); o.setPathEffect(null); o.setStrokeJoin(Paint.Join.MITER);
+                t.moveTo(x - ux * len - uy * half, y - uy * len + ux * half); t.lineTo(x, y); t.lineTo(x - ux * len + uy * half, y - uy * len - ux * half);
+                c.drawPath(t, o); return;
             }
-            case "upArrow": case "downArrow": {
-                float sh = wd * a.apply("adj1", 50000f) / 2, hd = ss * a.apply("adj2", 50000f), cx = r.centerX();
-                if (g.equals("downArrow")) poly(p, cx - sh, t, cx + sh, t, cx + sh, r.bottom - hd, r.right, r.bottom - hd, cx, r.bottom, l, r.bottom - hd, cx - sh, r.bottom - hd);
-                else poly(p, cx - sh, r.bottom, cx + sh, r.bottom, cx + sh, t + hd, r.right, t + hd, cx, t, l, t + hd, cx - sh, t + hd);
-                break;
-            }
-            case "plus": case "mathPlus": { float d = ss * a.apply("adj", 25000f);
-                poly(p, l + d, t, r.right - d, t, r.right - d, t + d, r.right, t + d, r.right, r.bottom - d, r.right - d, r.bottom - d, r.right - d, r.bottom, l + d, r.bottom, l + d, r.bottom - d, l, r.bottom - d, l, t + d, l + d, t + d); break; }
-            case "star5": {
-                float[] pts = new float[20];
-                for (int i = 0; i < 10; i++) { double an = Math.toRadians(-90 + i * 36); float rr = i % 2 == 0 ? 1 : .382f; pts[2 * i] = r.centerX() + (float) Math.cos(an) * wd / 2 * rr; pts[2 * i + 1] = r.centerY() + (float) Math.sin(an) * ht / 2 * rr; }
-                poly(p, pts); break;
-            }
-            case "snip1Rect": { float d = ss * a.apply("adj", 16667f); poly(p, l, t, r.right - d, t, r.right, t + d, r.right, r.bottom, l, r.bottom); break; }
-            case "round2SameRect": { float d = ss * a.apply("adj1", 16667f); p.addRoundRect(r, new float[]{d, d, d, d, 0, 0, 0, 0}, Path.Direction.CW); break; }
-            case "round1Rect": { float d = ss * a.apply("adj", 16667f); p.addRoundRect(r, new float[]{0, 0, d, d, 0, 0, 0, 0}, Path.Direction.CW); break; }
-            case "line": case "straightConnector1": case "bentConnector2": case "bentConnector3": case "bentConnector4": case "curvedConnector2": case "curvedConnector3":
-                p.moveTo(l, t); p.lineTo(r.right, r.bottom); break;
-            default: p.addRect(r, Path.Direction.CW);
+            case "stealth": t.moveTo(x, y); t.lineTo(x - ux * len - uy * half, y - uy * len + ux * half); t.lineTo(x - ux * len * .6f, y - uy * len * .6f); t.lineTo(x - ux * len + uy * half, y - uy * len - ux * half); t.close(); break;
+            default: t.moveTo(x, y); t.lineTo(x - ux * len - uy * half, y - uy * len + ux * half); t.lineTo(x - ux * len + uy * half, y - uy * len - ux * half); t.close(); // triangle
         }
-        return p;
+        c.drawPath(t, fill);
     }
-    /** Where a shape's text goes: inside the shape for ellipses, rounded rectangles, diamonds and triangles (as PowerPoint's shape definitions say); else its whole box. */
-    static RectF textRect(Element pr, RectF r) {
-        Element pg = kid(pr, "prstGeom");
-        String g = pg == null ? "rect" : String.valueOf(at(pg, "prst"));
-        float w = r.width(), h = r.height(), a = -1;
-        for (Element gd : kids(kid(pg, "avLst"))) { String fm = at(gd, "fmla"); if (fm != null && fm.startsWith("val ")) a = num(fm.substring(4), -1); }
-        switch (g) {
-            case "ellipse": case "flowChartConnector": { float dx = w * .14645f, dy = h * .14645f; return new RectF(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy); }
-            case "roundRect": { float d = Math.min(w, h) * (a < 0 ? 16667 : a) / 100000f * .29289f; return new RectF(r.left + d, r.top + d, r.right - d, r.bottom - d); }
-            case "diamond": case "flowChartDecision": return new RectF(r.left + w / 4, r.top + h / 4, r.right - w / 4, r.bottom - h / 4);
-            case "triangle": { float x1 = w * (a < 0 ? 50000 : a) / 200000f; return new RectF(r.left + x1, r.top + h / 2, r.left + x1 + w / 2, r.bottom); }
-            default: return r;
-        }
+    static float size(String s) { return "sm".equals(s) ? 2 : "lg".equals(s) ? 5 : 3; }
+    /** A lighter or darker part of a shape (a cube's sides, a folded corner): the shape's fill, with white or black over it. */
+    static void shade(Canvas c, Path path, int mode) {
+        Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        pt.setColor(mode == 2 ? 0x66FFFFFF : mode == 3 ? 0x33FFFFFF : mode == 4 ? 0x66000000 : 0x33000000);
+        c.drawPath(path, pt);
     }
-    static void poly(Path p, float... xy) { p.moveTo(xy[0], xy[1]); for (int i = 2; i + 1 < xy.length; i += 2) p.lineTo(xy[i], xy[i + 1]); p.close(); }
-    /** A custom shape's paths, each scaled from its own size to r; points that are not numbers count as 0. */
-    static void custom(Element cust, RectF r, Path out) {
-        for (Element pa : kids(kid(cust, "pathLst"))) {
-            float sx = r.width() / Math.max(1, num(at(pa, "w"), r.width() * EMU)), sy = r.height() / Math.max(1, num(at(pa, "h"), r.height() * EMU));
-            float cx = r.left, cy = r.top;
-            for (Element cmd : kids(pa)) {
-                List<Element> pts = kids(cmd); float[] q = new float[pts.size() * 2];
-                for (int i = 0; i < pts.size(); i++) { q[2 * i] = r.left + num(at(pts.get(i), "x"), 0) * sx; q[2 * i + 1] = r.top + num(at(pts.get(i), "y"), 0) * sy; }
-                switch (cmd.getLocalName()) {
-                    case "moveTo": if (q.length >= 2) { out.moveTo(q[0], q[1]); cx = q[0]; cy = q[1]; } break;
-                    case "lnTo": if (q.length >= 2) { out.lineTo(q[0], q[1]); cx = q[0]; cy = q[1]; } break;
-                    case "cubicBezTo": if (q.length >= 6) { out.cubicTo(q[0], q[1], q[2], q[3], q[4], q[5]); cx = q[4]; cy = q[5]; } break;
-                    case "quadBezTo": if (q.length >= 4) { out.quadTo(q[0], q[1], q[2], q[3]); cx = q[2]; cy = q[3]; } break;
-                    case "arcTo": {
-                        float wr = num(at(cmd, "wR"), 0) * sx, hr = num(at(cmd, "hR"), 0) * sy, st = num(at(cmd, "stAng"), 0) / 60000f, sw = num(at(cmd, "swAng"), 0) / 60000f;
-                        double s0 = Math.toRadians(st);
-                        float ox = cx - wr * (float) Math.cos(s0), oy = cy - hr * (float) Math.sin(s0);
-                        out.arcTo(new RectF(ox - wr, oy - hr, ox + wr, oy + hr), st, sw);
-                        double e = Math.toRadians(st + sw); cx = ox + wr * (float) Math.cos(e); cy = oy + hr * (float) Math.sin(e);
-                        break;
-                    }
-                    case "close": out.close(); break;
-                    default:
-                }
-            }
-        }
+    /** A shape's effects: its own (an empty list: none), else what it inherits, else the theme's effect style its style names. */
+    Element effects(Element pr, List<Element> inh, Element style, Part p) {
+        Element e = kid(pr, "effectLst");
+        for (int i = 0; e == null && i < inh.size(); i++) e = path(inh.get(i), "spPr", "effectLst");
+        if (e != null || kid(pr, "effectDag") != null) return e;
+        int idx = (int) num(at(kid(style, "effectRef"), "idx"), 0);
+        return idx > 0 ? kid(nth(kid(p.master().fmt, "effectStyleLst"), idx - 1), "effectLst") : null;
+    }
+    /**
+     * An outer shadow under a shape: its filled part (or else its outline), moved dist along dir and blurred. Unless
+     * it turns with the shape, the shadow keeps its direction on the slide (x: the shape's xfrm, which c is turned by).
+     */
+    void shadow(Canvas c, Path fill, Path outline, float lineW, Element sh, Part p, Element x) {
+        int col = color(sh, p, 0, 0x80000000);
+        if (col >>> 24 == 0) return;
+        float dist = num(at(sh, "dist"), 0) / EMU, blur = num(at(sh, "blurRad"), 0) / EMU;
+        double dir = Math.toRadians(num(at(sh, "dir"), 0) / 60000f);
+        if (!on(at(sh, "rotWithShape")) && x != null) dir -= Math.toRadians(num(at(x, "rot"), 0) / 60000f);
+        float dx = (float) (dist * Math.cos(dir)), dy = (float) (dist * Math.sin(dir));
+        if (x != null && !on(at(sh, "rotWithShape"))) { if (on(at(x, "flipH"))) dx = -dx; if (on(at(x, "flipV"))) dy = -dy; }
+        Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG); pt.setColor(col);
+        if (blur > .1f) pt.setMaskFilter(new BlurMaskFilter(blur * .8f, BlurMaskFilter.Blur.NORMAL));
+        c.save(); c.translate(dx, dy);
+        if (fill != null) c.drawPath(fill, pt); else { pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(lineW); c.drawPath(outline, pt); }
+        c.restore();
     }
 
     // ---------- pictures ----------
@@ -614,15 +600,34 @@ final class Slides {
         Element bf = kid(e, "blipFill");
         Bitmap b = picture(p, kid(bf, "blip"), r);
         c.save(); turn(c, x, r);
-        if (b != null) {
-            Element pg = kid(pr, "prstGeom");
-            if (pg != null && !"rect".equals(at(pg, "prst"))) c.clipPath(geometry(pr, r));
-            Paint bp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG); bp.setAlpha(alpha(kid(bf, "blip")));
-            c.drawBitmap(b, crop(kid(bf, "srcRect"), b), r, bp);
-        }
+        Geom g = Geom.of(pr, r);
+        Path outline = new Path(); for (Geom.Part q : g.parts) outline.addPath(q.path);
         Element ln = kid(pr, "ln");
-        if (ln != null) line(c, geometry(pr, r), ln, null, p, 0, r, pr);
+        Element sh = kid(effects(pr, Collections.emptyList(), kid(e, "style"), p), "outerShdw");
+        if (sh != null && b != null) shadow(c, outline, outline, 0, sh, p, x);
+        if (b != null) {
+            c.save();
+            Element pg = kid(pr, "prstGeom");
+            if (kid(pr, "custGeom") != null || pg != null && !"rect".equals(at(pg, "prst"))) c.clipPath(outline);
+            Paint bp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG); bp.setAlpha(alpha(kid(bf, "blip"))); bp.setColorFilter(tone(kid(bf, "blip")));
+            c.drawBitmap(b, crop(kid(bf, "srcRect"), b), r, bp);
+            c.restore();
+        }
+        if (ln != null) line(c, outline, ln, null, p, 0, g);
         c.restore();
+    }
+    /** A picture's colour effects: greyscale, brightness and contrast. */
+    static ColorFilter tone(Element blip) {
+        ColorMatrix m = null;
+        if (kid(blip, "grayscl") != null) { m = new ColorMatrix(); m.setSaturation(0); }
+        Element lum = kid(blip, "lum");
+        if (lum != null) {
+            float br = num(at(lum, "bright"), 0) / 100000f, ct = num(at(lum, "contrast"), 0) / 100000f;
+            float k = ct >= 0 ? 1 / Math.max(.01f, 1 - ct) : 1 + ct, t = 127.5f * (1 - k) + br * 255;
+            ColorMatrix l = new ColorMatrix(new float[]{k, 0, 0, 0, t, 0, k, 0, 0, t, 0, 0, k, 0, t, 0, 0, 0, 1, 0});
+            if (m == null) m = l; else m.postConcat(l);
+        }
+        return m == null ? null : new ColorMatrixColorFilter(m);
     }
     static int alpha(Element blip) { Element a = kid(blip, "alphaModFix"); return a == null ? 255 : Math.round(255 * num(at(a, "amt"), 100000) / 100000f); }
     static Rect crop(Element s, Bitmap b) {
@@ -825,7 +830,7 @@ final class Slides {
         if (tx == null || wd <= 0) return 0;
         ArrayList<Element> lists = new ArrayList<>(); lists.add(kid(tx, "lstStyle")); lists.add(defStyle); lists.add(txStyle(p, "other"));
         StaticLayout l = layout(tx, wd, p, slide, lists, 0, 1, 0, false);
-        return l == null ? 0 : l.getHeight();
+        return l == null ? 0 : l.getHeight() / K;
     }
 
     // ---------- text ----------
@@ -839,8 +844,10 @@ final class Slides {
         float lI = body(bodies, "lIns", 91440), rI = body(bodies, "rIns", 91440), tI = body(bodies, "tIns", 45720), bI = body(bodies, "bIns", 45720);
         if (cell != null) lI = rI = tI = bI = 0;
         String anchor = cell != null ? cell[0] : bodyAttr(bodies, "anchor"), vert = bodyAttr(bodies, "vert");
-        Element fit = kid(bp, "normAutofit");
-        float scale = fit == null ? 1 : num(at(fit, "fontScale"), 100000) / 100000f, less = fit == null ? 0 : num(at(fit, "lnSpcReduction"), 0) / 100000f;
+        Element fit = null; // shrink text on overflow: the shape's own setting, else the one it inherits
+        for (Element q : bodies) { if (q == null) continue; if ((fit = kid(q, "normAutofit")) != null || kid(q, "noAutofit") != null || kid(q, "spAutoFit") != null) break; }
+        boolean own = fit != null && fit.getParentNode() == bp;
+        float scale = own ? num(at(fit, "fontScale"), 100000) / 100000f : 1, less = own ? num(at(fit, "lnSpcReduction"), 0) / 100000f : 0;
         RectF box = new RectF(r);
         c.save();
         boolean side = vert != null && (vert.equals("vert") || vert.equals("eaVert") || vert.equals("vert270") || vert.equals("wordArtVert"));
@@ -848,22 +855,39 @@ final class Slides {
         float wd = box.width() - (lI + rI) / EMU;
         boolean wrap = !"none".equals(bodyAttr(bodies, "wrap"));
         StaticLayout l = layout(tx, wrap ? Math.max(1, wd) : 100000, p, slide, lists, color, scale, less, cell != null && "b".equals(cell[1]));
+        float avail = box.height() - (tI + bI) / EMU;
+        // as PowerPoint shrinks text that doesn't fit: lines closer (by 10%, then 20%), then the text smaller in steps of 7.5% (to 25%)
+        for (int k = 0; fit != null && wrap && l != null && l.getHeight() / K > avail + .5f && scale > .25f && k < 16; k++) {
+            if (less < .2f) less = Math.min(.2f, less + .1f); else scale = Math.max(.25f, scale - .075f);
+            l = layout(tx, Math.max(1, wd), p, slide, lists, color, scale, less, cell != null && "b".equals(cell[1]));
+        }
         if (l != null) {
-            float avail = box.height() - (tI + bI) / EMU, y = box.top + tI / EMU, x = box.left + lI / EMU;
-            if ("ctr".equals(anchor)) y += (avail - l.getHeight()) / 2; else if ("b".equals(anchor)) y += avail - l.getHeight();
+            float y = box.top + tI / EMU, x = box.left + lI / EMU;
+            float lh = l.getHeight() / K;
+            if ("ctr".equals(anchor)) y += (avail - lh) / 2; else if ("b".equals(anchor)) y += avail - lh;
             if (!wrap) { // as wide as the text, placed by its alignment
-                float lw = 0; for (int i = 0; i < l.getLineCount(); i++) lw = Math.max(lw, l.getLineWidth(i));
+                float lw = 0; for (int i = 0; i < l.getLineCount(); i++) lw = Math.max(lw, l.getLineWidth(i) / K);
                 Layout.Alignment al = l.getParagraphAlignment(0);
                 x += al == Layout.Alignment.ALIGN_CENTER ? (wd - lw) / 2 - (100000 - lw) / 2 : al == Layout.Alignment.ALIGN_OPPOSITE ? wd - 100000 : 0;
             }
-            c.translate(x, y); l.draw(c);
+            c.translate(x, y); c.scale(1 / K, 1 / K); l.draw(c);
         }
         c.restore();
     }
     static float body(List<Element> bodies, String k, float def) { String v = bodyAttr(bodies, k); return v == null ? def : num(v, def); }
     static String bodyAttr(List<Element> bodies, String k) { for (Element b : bodies) { String v = at(b, k); if (v != null) return v; } return null; }
 
-    /** The text as one layout: its paragraphs with their levels' looks. */
+    /** Layout units to a point: text is laid out this much bigger, so whole-unit sizes and line heights stay within a quarter point. */
+    static final float K = 4;
+    /** Text paint for laying out: glyph widths unrounded, as PowerPoint measures them. */
+    static TextPaint textPaint() { return new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG | Paint.LINEAR_TEXT_FLAG); }
+    /** A text size in fractions of a unit (AbsoluteSizeSpan takes whole ones). */
+    static final class Size extends android.text.style.MetricAffectingSpan {
+        final float px; Size(float px) { this.px = px; }
+        @Override public void updateMeasureState(TextPaint t) { t.setTextSize(px); }
+        @Override public void updateDrawState(TextPaint t) { t.setTextSize(px); }
+    }
+    /** The text as one layout, in layout units (K to a point): its paragraphs with their levels' looks. */
     StaticLayout layout(Element tx, float width, Part p, int slide, List<Element> lists, int color, float scale, float less, boolean bold) {
         SpannableStringBuilder b = new SpannableStringBuilder();
         // paragraph looks are set once all the text is in: a paragraph span ending where text is appended would grow over it
@@ -887,36 +911,36 @@ final class Slides {
                 if ("all".equals(attr(runs, "cap"))) t = t.toUpperCase(Locale.getDefault());
                 if (t.isEmpty()) continue;
                 int s0 = b.length(); b.append(t); int s1 = b.length();
-                float sz = num(attr(runs, "sz"), 1800) / 100f * scale;
+                float sz = num(attr(runs, "sz"), 1800) / 100f * scale * K;
                 String base = attr(runs, "baseline");
                 if (base != null && num(base, 0) != 0) { sz *= .65f; b.setSpan(num(base, 0) > 0 ? new android.text.style.SuperscriptSpan() : new android.text.style.SubscriptSpan(), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); }
-                b.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(sz))), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                b.setSpan(new Size(sz), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 Element fill = null;
                 for (int q = 0; q < runs.size() && fill == null; q++) { if (q == 2 && color != 0) break; fill = fillOf(runs.get(q)); } // a style's colour comes before the defaults
                 int col = fill != null && fill.getLocalName().equals("solidFill") ? color(fill, p, color != 0 ? color : 0xFF000000, 0xFF000000) : color != 0 ? color : scheme("tx1", p, 0);
                 b.setSpan(new ForegroundColorSpan(col), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 String font = font(runs, p, lists);
                 int st = (on(attr(runs, "b")) || bold ? Typeface.BOLD : 0) | (on(attr(runs, "i")) ? Typeface.ITALIC : 0);
-                Typeface face = Typeface.create(family(font), st);
+                Typeface face = face(font, st);
                 b.setSpan(new TypefaceSpan(face), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (narrow(font)) b.setSpan(new ScaleXSpan(.9f), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (narrow(font) && !bundled(font)) b.setSpan(new ScaleXSpan(.9f), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 String u = attr(runs, "u"); if (u != null && !u.equals("none")) b.setSpan(new UnderlineSpan(), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 String sk = attr(runs, "strike"); if (sk != null && !sk.equals("noStrike")) b.setSpan(new StrikethroughSpan(), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (firstSize == 0) { firstSize = sz; firstColor = col; firstFace = face; }
             }
             boolean empty = b.length() == start;
             ArrayList<Element> endRun = new ArrayList<>(runs); endRun.set(0, kid(para, "endParaRPr"));
-            float endSize = num(attr(endRun, "sz"), 1800) / 100f * scale;
+            float endSize = num(attr(endRun, "sz"), 1800) / 100f * scale * K;
             if (pi < ps.size() - 1 || empty) b.append(pi < ps.size() - 1 ? "\n" : "\u200B");
             int end = b.length();
-            if (empty) b.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(endSize))), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (empty) b.setSpan(new Size(endSize), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (end == start) continue;
             any |= !empty;
             String al = pattr(chain, "algn");
             Layout.Alignment a = "ctr".equals(al) ? Layout.Alignment.ALIGN_CENTER : "r".equals(al) ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
             paraSpans.add(new Object[]{new AlignmentSpan.Standard(a), start, end});
             Para ps2 = new Para();
-            float marL = num(pattr(chain, "marL"), 0) / EMU, ind = num(pattr(chain, "indent"), 0) / EMU;
+            float marL = num(pattr(chain, "marL"), 0) / EMU * K, ind = num(pattr(chain, "indent"), 0) / EMU * K;
             float size = firstSize > 0 ? firstSize : endSize;
             // bullets
             Element bu = null; for (Element q : chain) { if (q == null) continue; for (String k : new String[]{"buNone", "buChar", "buAutoNum", "buBlip"}) if (bu == null) bu = kid(q, k); if (bu != null) break; }
@@ -927,14 +951,14 @@ final class Slides {
                 else if (bu.getLocalName().equals("buAutoNum")) { int n = (int) num(at(bu, "startAt"), 1) + auto[lvl]++; sym = autonum(at(bu, "type"), n); }
                 else sym = "\u2022";
                 if (sym != null) {
-                    TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                    TextPaint tp = textPaint();
                     Element bc = null; for (Element q : chain) { if (kid(q, "buClrTx") != null) break; if ((bc = kid(q, "buClr")) != null) break; } // buClrTx: as the text
                     tp.setColor(bc != null ? color(bc, p, 0, firstColor) : firstColor);
                     float bsz = size;
                     for (Element q : chain) {
                         if (kid(q, "buSzTx") != null) break;
                         if (kid(q, "buSzPct") != null) { bsz = size * num(at(kid(q, "buSzPct"), "val"), 100000) / 100000f; break; }
-                        if (kid(q, "buSzPts") != null) { bsz = num(at(kid(q, "buSzPts"), "val"), 1800) / 100f * scale; break; }
+                        if (kid(q, "buSzPts") != null) { bsz = num(at(kid(q, "buSzPts"), "val"), 1800) / 100f * scale * K; break; }
                     }
                     tp.setTextSize(bsz);
                     tp.setTypeface(bu.getLocalName().equals("buAutoNum") && firstFace != null ? firstFace : Typeface.DEFAULT);
@@ -945,15 +969,15 @@ final class Slides {
             // spacing
             Element ln = null; for (Element q : chain) if ((ln = kid(q, "lnSpc")) != null) break;
             ps2.line = ln == null ? 1 : kid(ln, "spcPct") != null ? num(at(kid(ln, "spcPct"), "val"), 100000) / 100000f : 0;
-            if (ln != null && kid(ln, "spcPts") != null) ps2.pts = num(at(kid(ln, "spcPts"), "val"), 0) / 100f;
+            if (ln != null && kid(ln, "spcPts") != null) ps2.pts = num(at(kid(ln, "spcPts"), "val"), 0) / 100f * K;
             if (ps2.line > 0) ps2.line = Math.max(.5f, ps2.line - less);
             ps2.before = spacing(chain, "spcBef", size); ps2.after = spacing(chain, "spcAft", size);
             paraSpans.add(new Object[]{ps2, start, end});
         }
         if (!any) return null;
         for (Object[] o : paraSpans) b.setSpan(o[0], (int) o[1], (int) o[2], Spanned.SPAN_PARAGRAPH);
-        TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG); tp.setTextSize(18 * scale); tp.setColor(color != 0 ? color : scheme("tx1", p, 0));
-        return StaticLayout.Builder.obtain(b, 0, b.length(), tp, Math.max(1, Math.round(width))).setIncludePad(false).build();
+        TextPaint tp = textPaint(); tp.setTextSize(18 * scale * K); tp.setColor(color != 0 ? color : scheme("tx1", p, 0));
+        return StaticLayout.Builder.obtain(b, 0, b.length(), tp, Math.max(1, Math.round(width * K))).setIncludePad(false).build();
     }
     static String text(Element t) { return t == null ? null : t.getTextContent(); }
     /** The first value of a run attribute along the chain (the run's own properties, then its levels' defaults). */
@@ -963,7 +987,7 @@ final class Slides {
     static float spacing(List<Element> chain, String k, float size) {
         for (Element q : chain) {
             Element s = kid(q, k); if (s == null) continue;
-            if (kid(s, "spcPts") != null) return num(at(kid(s, "spcPts"), "val"), 0) / 100f;
+            if (kid(s, "spcPts") != null) return num(at(kid(s, "spcPts"), "val"), 0) / 100f * K;
             if (kid(s, "spcPct") != null) return num(at(kid(s, "spcPct"), "val"), 0) / 100000f * size * 1.2f;
         }
         return 0;
@@ -976,6 +1000,39 @@ final class Slides {
         if (f == null || f.startsWith("+mn")) return f == null ? m.minor : m.minor;
         if (f.startsWith("+mj")) return m.major;
         return f;
+    }
+    /** The app's assets (set by the slides screen): the fonts are read from them when first needed. */
+    static volatile android.content.res.AssetManager assets;
+    private static final Map<String, Typeface[]> FONTS = new HashMap<>();
+    /** The bundled font with an Office font's widths: Calibri: Carlito; Cambria: Caladea; Arial, Helvetica: Liberation Sans; Times New Roman: Liberation Serif. */
+    static String metric(String font) {
+        String s = String.valueOf(font).toLowerCase(Locale.ROOT).trim();
+        if (s.startsWith("calibri") || s.equals("carlito")) return "Carlito";
+        if (s.startsWith("cambria") || s.equals("caladea")) return "Caladea";
+        if (s.equals("arial") || s.equals("arial mt") || s.equals("helvetica") || s.equals("liberation sans") || s.equals("arimo")) return "LiberationSans";
+        if (s.equals("times new roman") || s.equals("times") || s.equals("liberation serif") || s.equals("tinos")) return "LiberationSerif";
+        return null;
+    }
+    /** The bundled font's four styles (regular, bold, italic, bold italic: as Typeface numbers them; null where there is none), or null. */
+    static synchronized Typeface[] bundle(String name) {
+        if (name == null || assets == null) return null;
+        Typeface[] t = FONTS.get(name);
+        if (t == null) {
+            t = new Typeface[4];
+            String[] st = {"Regular", "Bold", "Italic", "BoldItalic"};
+            for (int i = 0; i < 4; i++) try { t[i] = Typeface.createFromAsset(assets, "fonts/" + name + "-" + st[i] + ".ttf"); } catch (RuntimeException e) { t[i] = null; }
+            FONTS.put(name, t);
+        }
+        return t[0] != null ? t : null;
+    }
+    static boolean bundled(String font) { return bundle(metric(font)) != null; }
+    /** The face to draw a font in: the bundled one of the same widths, else Android's nearest (style: Typeface.BOLD, ITALIC...). */
+    static Typeface face(String font, int style) {
+        Typeface[] t = bundle(metric(font));
+        if (t == null) return Typeface.create(family(font), style);
+        if (t[style] != null) return t[style];
+        Typeface b = t[style & Typeface.BOLD]; // no italic: the upright one slanted (the bold file asked for bold again would be made bolder still)
+        return b != null ? Typeface.create(b, style & ~Typeface.BOLD) : Typeface.create(t[0], style);
     }
     /** Android's nearest family to a font name. */
     static Typeface family(String f) {

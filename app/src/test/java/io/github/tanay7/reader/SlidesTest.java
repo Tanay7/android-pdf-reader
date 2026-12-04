@@ -156,6 +156,35 @@ public class SlidesTest {
         Slides s = Slides.open(Slides.parts(parts));
         assertEquals(4, s.count()); assertEquals("Welcome", s.title(0)); assertEquals("Thank the audience.", s.notes(3));
     }
+    @Test public void shapeGuideFormulas() throws Exception {
+        java.util.Map<String, Double> v = new java.util.HashMap<>();
+        double w = 200, h = 100;
+        assertEquals(50, Geom.eval("*/ w 1 4", v, w, h), 1e-9);
+        assertEquals(250, Geom.eval("+- w h hc", v, w, h) + 50, 1e-9); // 200 + 100 - 100
+        assertEquals(150, Geom.eval("+/ w h 2", v, w, h), 1e-9);
+        assertEquals(7, Geom.eval("?: 0 3 7", v, w, h), 0); assertEquals(3, Geom.eval("?: 1 3 7", v, w, h), 0);
+        assertEquals(5400000, Geom.eval("at2 0 5", v, w, h), 1e-3); // straight down: 90 degrees
+        assertEquals(50, Geom.eval("cos 100 3600000", v, w, h), 1e-9); // 100 cos 60 degrees
+        assertEquals(50, Geom.eval("sin 100 1800000", v, w, h), 1e-9);
+        assertEquals(13, Geom.eval("mod 3 4 12", v, w, h), 1e-9);
+        assertEquals(10, Geom.eval("pin 10 5 20", v, w, h), 0); assertEquals(20, Geom.eval("pin 10 25 20", v, w, h), 0); assertEquals(15, Geom.eval("pin 10 15 20", v, w, h), 0);
+        assertEquals(Math.sqrt(2) * 50, Geom.eval("cat2 100 1 1", v, w, h), 1e-9);
+        assertEquals(25, Geom.value("wd8", v, w, h), 0); assertEquals(100.0 / 3, Geom.value("hd3", v, w, h), 1e-9); assertEquals(50, Geom.value("ssd2", v, w, h), 0);
+        assertEquals(16200000, Geom.value("3cd4", v, w, h), 0); assertEquals(100, Geom.value("vc", v, w, h) * 2, 0);
+        // a preset's adjust values, the shape's own over them, then its guides
+        Element def = Geom.preset("roundRect");
+        assertNotNull(def);
+        java.util.Map<String, Double> g = Geom.guides(def, null, 2000, 1000);
+        assertEquals(16667, g.get("adj"), 0); assertEquals(1000 * 16667 / 100000.0, g.get("x1"), 1e-6);
+        Element own = color("<a:avLst><a:gd name=\"adj\" fmla=\"val 50000\"/></a:avLst>");
+        assertEquals(500, Geom.guides(def, own, 2000, 1000).get("x1"), 1e-9);
+        for (String n : new String[]{"rect", "ellipse", "cloud", "wedgeRoundRectCallout", "curvedRightArrow", "flowChartMagneticDisk", "gear9", "leftRightRibbon"}) assertNotNull(n, Geom.preset(n));
+        assertEquals(null, Geom.preset("noSuchShape"));
+        // DrawingML arc angles are as seen on the ellipse: 45 degrees on a 2:1 ellipse is atan(2) on its circle
+        assertEquals(Math.atan(2), Geom.param(45, 200, 100), 1e-9);
+        assertEquals(Math.toRadians(270), Geom.param(270, 200, 100), 1e-9);
+        assertEquals(Math.toRadians(-90), Geom.param(-90, 200, 100), 1e-9);
+    }
     static void zip(File f, String text) throws IOException {
         try (ZipOutputStream z = new ZipOutputStream(new FileOutputStream(f))) {
             z.putNextEntry(new ZipEntry("ppt/slides/slide1.xml")); z.write(text.getBytes(StandardCharsets.UTF_8)); z.closeEntry();

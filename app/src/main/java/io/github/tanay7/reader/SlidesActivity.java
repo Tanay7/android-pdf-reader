@@ -108,6 +108,7 @@ public class SlidesActivity extends Activity {
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         th = Ui.colors(this);
+        Slides.assets = getApplicationContext().getAssets(); // the fonts slides are drawn with
         boolean recent = "file".equals(uri.getScheme()); // from the built-in browser
         if (!recent) for (int f : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION})
             try { getContentResolver().takePersistableUriPermission(uri, f); recent = true; break; } catch (Exception ignored) { }

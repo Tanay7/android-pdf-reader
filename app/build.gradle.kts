@@ -72,6 +72,7 @@ dependencies {
 if (providers.gradleProperty("slideShots").isPresent) {
     dependencies { testImplementation("org.robolectric:robolectric:4.18.1") }
     android.sourceSets.getByName("test").java.directories.add("src/slideshots/java")
+    android.testOptions.unitTests.isIncludeAndroidResources = true // the bundled fonts
 }
 
 /**
