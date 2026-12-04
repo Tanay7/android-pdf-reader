@@ -54,34 +54,51 @@ import java.util.zip.ZipFile;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 /**
- * PowerPoint (.pptx) slides drawn as they look, for the PDF view: backgrounds, pictures, shapes, lines, text with its
- * sizes, colours, alignment and bullets, tables and SmartArt, with what each slide's layout and master give it.
- * Not drawn: charts (a labelled box shows where), shadows and other effects, animations, video and audio (their
- * poster picture is drawn), EMF/WMF pictures. Fonts are Android's: the nearest of sans-serif, serif and monospace.
+ * PowerPoint (.pptx) slides drawn as they look: backgrounds, pictures, shapes, lines, text with its sizes, colours,
+ * alignment and bullets, tables and SmartArt, with what each slide's layout and master give it; and what a slide
+ * show and a search need: titles, speaker notes, text, hidden slides, how each slide comes on. The parts are read
+ * from a .pptx file (a zip) or from parts made from an old .ppt file (Src). One thread at a time (synchronized).
+ * Not drawn: animations, video and audio (their poster picture is drawn), EMF/WMF pictures.
  */
 final class Slides {
     static final Set<String> TYPES = Set.of("pptx", "pptm", "ppsx", "ppsm", "potx", "potm");
     static final String R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     static final float EMU = 12700f; // per point
 
-    private final ZipFile z;
+    /** Where the parts are read from: a .pptx file, or parts made from an old .ppt file. size: -1 if there is no such part. */
+    interface Src { long size(String part); InputStream open(String part) throws IOException; }
+    static Src zip(ZipFile z) {
+        return new Src() {
+            public long size(String part) { ZipEntry e = z.getEntry(part); return e == null ? -1 : e.getSize(); }
+            public InputStream open(String part) throws IOException { ZipEntry e = z.getEntry(part); if (e == null) throw new IOException("no " + part); return z.getInputStream(e); }
+        };
+    }
+    static Src parts(Map<String, byte[]> m) {
+        return new Src() {
+            public long size(String part) { byte[] b = m.get(part); return b == null ? -1 : b.length; }
+            public InputStream open(String part) throws IOException { byte[] b = m.get(part); if (b == null) throw new IOException("no " + part); return new ByteArrayInputStream(b); }
+        };
+    }
+    private final Src z;
     /** Slide size in points. */
     final float w, h;
     /** The slides' parts, in show order. */
     final List<String> slides = new ArrayList<>();
     private final Element defStyle;
-    private final Map<String, Part> parts = new HashMap<>();
+    private final Map<String, Part> parts = new HashMap<>(); // layouts and masters, kept
+    private final Map<String, Part> recent = new LinkedHashMap<>(16, .75f, true); // slides: the few drawn last
     private final Map<String, Bitmap> pics = new LinkedHashMap<>(16, .75f, true);
     private long picBytes;
 
-    Slides(ZipFile z) throws IOException {
+    Slides(ZipFile z) throws IOException { this(zip(z)); }
+    Slides(Src z) throws IOException {
         this.z = z;
         Element p = xml("ppt/presentation.xml");
         if (p == null) throw new IOException("not a valid PowerPoint file");
         Element sz = kid(p, "sldSz");
         w = num(at(sz, "cx"), 9144000) / EMU; h = num(at(sz, "cy"), 6858000) / EMU;
         Map<String, String> rels = rels("ppt/presentation.xml");
-        for (Element id : kids(kid(p, "sldIdLst"))) { String t = rels.get(id.getAttributeNS(R, "id")); if (t != null && z.getEntry(t) != null) slides.add(t); }
+        for (Element id : kids(kid(p, "sldIdLst"))) { String t = rels.get(id.getAttributeNS(R, "id")); if (t != null && z.size(t) >= 0) slides.add(t); }
         defStyle = kid(p, "defaultTextStyle");
     }
 
@@ -95,11 +112,15 @@ final class Slides {
         Part master() { Part p = this; while (p.up != null) p = p.up; return p; }
     }
     Part part(String name) {
-        Part p = parts.get(name);
-        if (p != null || name == null) return p;
+        if (name == null) return null;
+        boolean slide = slides.contains(name);
+        Part p = slide ? recent.get(name) : parts.get(name);
+        if (p != null) return p;
         Element root = xml(name);
         if (root == null) return null;
-        p = new Part(name, root); parts.put(name, p);
+        p = new Part(name, root);
+        if (!slide) parts.put(name, p);
+        else { recent.put(name, p); if (recent.size() > 8) recent.remove(recent.keySet().iterator().next()); }
         // up: a slide's layout, a layout's master (a master links to its layouts too: those are not followed)
         String up = name.contains("/slideMasters/") ? null : rel(p, name.contains("/slideLayouts/") ? "/slideMaster" : "/slideLayout");
         if (up != null && !up.equals(name)) p.up = part(up);
@@ -118,9 +139,10 @@ final class Slides {
         return p;
     }
     /** The first relationship of p whose type ends with one of these. */
-    String rel(Part p, String... types) {
-        Element x = xml(rp(p.name));
-        for (Element r : kids(x)) for (String t : types) if (String.valueOf(at(r, "Type")).endsWith(t) && !"External".equals(at(r, "TargetMode"))) return resolve(p.name, at(r, "Target"));
+    String rel(Part p, String... types) { return rel(p.name, types); }
+    String rel(String part, String... types) {
+        Element x = xml(rp(part));
+        for (Element r : kids(x)) for (String t : types) if (String.valueOf(at(r, "Type")).endsWith(t) && !"External".equals(at(r, "TargetMode")) && at(r, "Target") != null) return resolve(part, at(r, "Target"));
         return null;
     }
     static String rp(String part) { int s = part.lastIndexOf('/'); return part.substring(0, s + 1) + "_rels/" + part.substring(s + 1) + ".rels"; }
@@ -138,9 +160,9 @@ final class Slides {
     }
     Element xml(String part) {
         if (part == null) return null;
-        ZipEntry e = z.getEntry(part);
-        if (e == null || e.getSize() > 64L << 20) return null;
-        try (InputStream in = z.getInputStream(e)) { return parse(in); } catch (Exception ex) { return null; }
+        long n = z.size(part);
+        if (n < 0 || n > 64L << 20) return null;
+        try (InputStream in = z.open(part)) { return parse(in); } catch (Exception ex) { return null; }
     }
     static Element parse(InputStream in) throws Exception {
         DocumentBuilderFactory f = DocumentBuilderFactory.newInstance(); f.setNamespaceAware(true);
@@ -257,7 +279,7 @@ final class Slides {
     int count() { return slides.size(); }
 
     /** Slide i on c, in points (c is scaled for anything else). */
-    void draw(int i, Canvas c) {
+    synchronized void draw(int i, Canvas c) {
         Part s = part(slides.get(i)), l = s == null ? null : s.up, m = l == null ? null : l.up;
         if (s == null) return;
         c.save(); c.clipRect(0, 0, w, h);
@@ -614,10 +636,10 @@ final class Slides {
     Bitmap picture(Part p, Element blip, RectF r) {
         String part = blip == null ? null : p.rels.get(blip.getAttributeNS(R, "embed"));
         if (part == null) return null;
-        ZipEntry e = z.getEntry(part);
-        if (e == null || e.getSize() > 256L << 20) return null;
+        long size = z.size(part);
+        if (size < 0 || size > 256L << 20) return null;
         try {
-            byte[] data; try (InputStream in = z.getInputStream(e)) { data = in.readAllBytes(); }
+            byte[] data; try (InputStream in = z.open(part)) { data = in.readAllBytes(); }
             BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (o.outWidth <= 0 || o.outHeight <= 0) return null;
@@ -647,9 +669,7 @@ final class Slides {
         if (tbl != null) { table(c, tbl, r, p, slide); return; }
         String uri = String.valueOf(at(gd, "uri"));
         if (uri.endsWith("/diagram")) { // SmartArt: the drawing PowerPoint saved with it
-            Element ids = kid(gd, "relIds"), data = xml(ids == null ? null : p.rels.get(ids.getAttributeNS(R, "dm")));
-            Element ext = find(data, "dataModelExt");
-            String dr = ext == null ? null : p.rels.get(at(ext, "relId"));
+            String dr = diagram(gd, p.rels);
             Element d = xml(dr);
             if (d != null) {
                 Part dp = new Part(dr, d); dp.up = p;
@@ -665,6 +685,12 @@ final class Slides {
             TextPaint t = new TextPaint(Paint.ANTI_ALIAS_FLAG); t.setColor(0xFF888888); t.setTextSize(Math.max(8, Math.min(14, r.height() / 8)));
             c.drawText("Chart (not shown here)", r.left + 6, r.top + t.getTextSize() + 4, t);
         }
+    }
+    /** A SmartArt graphic's drawing part (PowerPoint saves one with it), from its data part. */
+    String diagram(Element gd, Map<String, String> rels) {
+        Element ids = kid(gd, "relIds"), data = xml(ids == null ? null : rels.get(ids.getAttributeNS(R, "dm")));
+        Element ext = find(data, "dataModelExt");
+        return ext == null ? null : rels.get(at(ext, "relId"));
     }
     /** PowerPoint's built-in table styles a file may name without including them (Medium Style 2 is its default). */
     static final String A = "<a:tblStyle xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" styleId=\"",
@@ -1015,23 +1041,93 @@ final class Slides {
                 progress.accept(i + 1);
             }
             d.writeTo(out);
-        } finally { d.close(); for (Bitmap b : pics.values()) b.recycle(); pics.clear(); picBytes = 0; }
+        } finally { d.close(); }
     }
-    /** Changes when slides would be drawn differently: PDFs drawn before are drawn again. */
-    static final int VERSION = 1;
-    /** A name for this file's drawing: from every part's name, size and checksum (the zip's directory: nothing else is read). */
-    static String key(ZipFile z) {
-        try {
-            java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
-            d.update(("slides" + VERSION).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            for (java.util.Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
-                ZipEntry e = en.nextElement();
-                d.update((e.getName() + "/" + e.getSize() + "/" + e.getCrc() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    /** Lets go of the pictures kept for drawing. */
+    synchronized void release() { pics.clear(); picBytes = 0; recent.clear(); }
+    static Slides open(ZipFile z) throws IOException { return open(zip(z)); }
+    static Slides open(Src z) throws IOException { Slides s = new Slides(z); if (s.slides.isEmpty()) throw new IOException("this presentation has no slides"); return s; }
+
+    // ---------- what a slide says: titles, notes, text; hidden slides; how a slide comes on in a show ----------
+    /** A text body's text, a line per paragraph. */
+    static String paras(Element tx) {
+        StringBuilder b = new StringBuilder();
+        for (Element p : kids(tx)) {
+            if (!p.getLocalName().equals("p")) continue;
+            if (b.length() > 0) b.append('\n');
+            for (Element r : kids(p)) {
+                String n = r.getLocalName();
+                if (n.equals("r") || n.equals("fld")) b.append(Objects.toString(text(kid(r, "t")), "")); else if (n.equals("br")) b.append(' ');
             }
-            StringBuilder b = new StringBuilder();
-            for (byte x : d.digest()) b.append(String.format(Locale.ROOT, "%02x", x));
-            return b.substring(0, 32);
-        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        }
+        return b.toString();
     }
-    static Slides open(ZipFile z) throws IOException { Slides s = new Slides(z); if (s.slides.isEmpty()) throw new IOException("this presentation has no slides"); return s; }
+    /** The first shape (groups looked into) that is a placeholder of one of these types (no type: "obj"). */
+    static Element placeholder(Element tree, String... types) {
+        for (Element k : kids(tree)) {
+            if (k.getLocalName().equals("grpSp")) { Element f = placeholder(k, types); if (f != null) return f; continue; }
+            Element ph = path(first(k), "nvPr", "ph");
+            if (ph != null) for (String t : types) if (t.equals(at(ph, "type") == null ? "obj" : at(ph, "type"))) return k;
+        }
+        return null;
+    }
+    /** Slide i's title (its title placeholder's text on one line), or null. */
+    synchronized String title(int i) {
+        Element t = placeholder(path(xml(slides.get(i)), "cSld", "spTree"), "title", "ctrTitle");
+        String s = t == null ? "" : paras(kid(t, "txBody")).replaceAll("\\s+", " ").trim();
+        return s.isEmpty() ? null : s;
+    }
+    /** The text of slide i's shapes, tables and SmartArt, in the order they are drawn. */
+    synchronized String text(int i) {
+        String name = slides.get(i);
+        StringBuilder b = new StringBuilder();
+        texts(path(xml(name), "cSld", "spTree"), rels(name), b);
+        return b.toString().trim();
+    }
+    void texts(Element e, Map<String, String> rels, StringBuilder b) {
+        for (Element k : kids(e)) {
+            String n = k.getLocalName();
+            if (n.equals("txBody")) { String t = paras(k).trim(); if (!t.isEmpty()) b.append(t).append('\n'); }
+            else if (n.equals("graphicData") && String.valueOf(at(k, "uri")).endsWith("/diagram")) { Element d = xml(diagram(k, rels)); if (d != null) texts(d, rels, b); }
+            else texts(k, rels, b);
+        }
+    }
+    /** Slide i's speaker notes ("" if it has none). */
+    synchronized String notes(int i) {
+        Element body = placeholder(path(xml(rel(slides.get(i), "/notesSlide")), "cSld", "spTree"), "body");
+        return body == null ? "" : paras(kid(body, "txBody")).trim();
+    }
+    /** Whether slide i is hidden: a slide show leaves it out. */
+    synchronized boolean hidden(int i) { Part p = part(slides.get(i)); String v = p == null ? null : at(p.root, "show"); return "0".equals(v) || "false".equals(v); }
+    /** How a slide comes on in a slide show: kind none, fade, push, cover, uncover or wipe (others shown as fade), its direction, how long it takes, and after how long the show goes on by itself (-1: on a tap). */
+    static final class Move { String kind = "none", dir = "l"; int ms, after = -1; }
+    synchronized Move move(int i) {
+        Move m = new Move();
+        Part p = part(slides.get(i));
+        Element t = p == null ? null : kid(p.root, "transition");
+        if (p != null && t == null) for (Element ac : kids(p.root)) { // PowerPoint 2010 and later: in a choice of their own, with an older one as the fallback
+            if (!ac.getLocalName().equals("AlternateContent")) continue;
+            for (Element ch : kids(ac)) if ((t = kid(ch, "transition")) != null) break;
+            if (t != null) break;
+        }
+        if (t == null) return m;
+        String dur = null, spd = at(t, "spd");
+        org.w3c.dom.NamedNodeMap as = t.getAttributes();
+        for (int k = 0; k < as.getLength(); k++) if ("dur".equals(as.item(k).getLocalName())) dur = as.item(k).getNodeValue();
+        m.ms = dur != null ? (int) Math.max(0, Math.min(10000, num(dur, 500))) : "slow".equals(spd) ? 1000 : "med".equals(spd) ? 750 : 500;
+        if (at(t, "advTm") != null) m.after = (int) Math.max(0, num(at(t, "advTm"), 0));
+        Element fx = null;
+        for (Element e : kids(t)) { String n = e.getLocalName(); if (!n.equals("sndAc") && !n.equals("extLst")) { fx = e; break; } }
+        if (fx == null) return m;
+        switch (fx.getLocalName()) {
+            case "cut": m.kind = "none"; break;
+            case "push": case "pan": case "conveyor": case "gallery": case "ferris": m.kind = "push"; break;
+            case "cover": m.kind = "cover"; break;
+            case "pull": m.kind = "uncover"; break;
+            case "wipe": m.kind = "wipe"; break;
+            default: m.kind = "fade";
+        }
+        if (at(fx, "dir") != null) m.dir = at(fx, "dir");
+        return m;
+    }
 }

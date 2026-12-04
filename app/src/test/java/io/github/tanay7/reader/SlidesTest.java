@@ -1,7 +1,6 @@
 package io.github.tanay7.reader;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -127,15 +126,35 @@ public class SlidesTest {
         }
     }
 
-    @Test public void theDrawingIsNamedByTheFilesContent() throws IOException {
-        File a = File.createTempFile("deck", ".pptx"), b = File.createTempFile("deck", ".pptx"); a.deleteOnExit(); b.deleteOnExit();
-        zip(a, "slide one"); zip(b, "slide one");
-        String ka, kb;
-        try (ZipFile z = new ZipFile(a)) { ka = Slides.key(z); }
-        try (ZipFile z = new ZipFile(b)) { kb = Slides.key(z); }
-        assertEquals(ka, kb); assertEquals(32, ka.length());
-        zip(b, "slide 1");
-        try (ZipFile z = new ZipFile(b)) { assertNotEquals(ka, Slides.key(z)); }
+    @Test public void titlesNotesTextHiddenSlidesAndTransitions() throws IOException {
+        try (ZipFile z = new ZipFile(testdata("show.pptx"))) {
+            Slides s = Slides.open(z);
+            assertEquals(4, s.count());
+            assertEquals("Welcome", s.title(0)); assertEquals("Hidden slide", s.title(1)); assertEquals("Fruit table", s.title(2)); assertEquals(null, s.title(3));
+            assertEquals("Say hello to everyone.\nSecond line of notes.", s.notes(0));
+            assertEquals("", s.notes(2)); assertEquals("Thank the audience.", s.notes(3));
+            assertEquals("Welcome\nA slide show test", s.text(0));
+            assertEquals("Fruit table\nFruit\nCount\nApples\n12", s.text(2)); // a table's cells
+            assertEquals("Closing thoughts\ngrouped text", s.text(3)); // in a group
+            assertTrue(s.hidden(1)); assertTrue(!s.hidden(0)); assertTrue(!s.hidden(2));
+            Slides.Move m = s.move(0); // PowerPoint 2010's own transition (in a choice), with its duration
+            assertEquals("fade", m.kind); assertEquals("r", m.dir); assertEquals(1200, m.ms); assertEquals(-1, m.after);
+            m = s.move(2);
+            assertEquals("push", m.kind); assertEquals("u", m.dir); assertEquals(750, m.ms); assertEquals(3000, m.after);
+            m = s.move(1);
+            assertEquals("none", m.kind); assertEquals(0, m.ms);
+        }
+    }
+    @Test public void partsMadeInMemory() throws IOException {
+        java.util.HashMap<String, byte[]> parts = new java.util.HashMap<>();
+        try (ZipFile z = new ZipFile(testdata("show.pptx"))) {
+            for (java.util.Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+                ZipEntry e = en.nextElement();
+                try (java.io.InputStream in = z.getInputStream(e)) { parts.put(e.getName(), in.readAllBytes()); }
+            }
+        }
+        Slides s = Slides.open(Slides.parts(parts));
+        assertEquals(4, s.count()); assertEquals("Welcome", s.title(0)); assertEquals("Thank the audience.", s.notes(3));
     }
     static void zip(File f, String text) throws IOException {
         try (ZipOutputStream z = new ZipOutputStream(new FileOutputStream(f))) {

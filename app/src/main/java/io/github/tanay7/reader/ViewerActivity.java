@@ -226,7 +226,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     long[] hugeOld; boolean hugeMoved, hugeShown; long hugeT0;
     int hugeN; // the huge file's chunks its list shows: changed only on this thread, with the list told (the index grows on another)
     // a file another app could only stream to us, copied into the cache to be read at any place; a huge workbook's sheets as text
-    volatile File slidesPdf; // a PowerPoint file's slides, drawn as a PDF in the cache
     volatile File streamCopy, sheetText; // places earlier versions saved as char offsets {place, bookmarks...}, to convert; the reader has scrolled
     volatile int hugeJob; // a newer search, count or close stops the running one
     final java.util.concurrent.ExecutorService hugeTasks = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -267,16 +266,19 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 finish();
                 return;
             }
+            if (!pdf && !in.getBooleanExtra("astext", false) && SlidesActivity.TYPES.contains(ext())) { // a presentation: its slides (their "View as text" comes back here)
+                startActivity(new Intent(this, SlidesActivity.class).setData(uri).putExtra("temp", in.getBooleanExtra("temp", false)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                finish();
+                return;
+            }
         }
         editNew = in.getBooleanExtra("edit", false); // a new, empty text file: start in editing mode
         // highlights, bookmarks and the place are text offsets: a document shown converted (a formatted web page, an e-mail
         // earlier versions showed as source...) keeps them apart from its source view. Types converted since v3.1 keep theirs.
-        boolean slides = uri != null && !pdf && !in.getBooleanExtra("astext", false) && Slides.TYPES.contains(ext()); // PowerPoint: the slides, as a PDF
-        side = new File(getFilesDir(), slides ? sideName(uri + "#slides", false, ext())
-                : sideName(uri != null ? uri.toString() : sharedText, uri != null && !pdf && converts(ext()), ext()));
+        side = new File(getFilesDir(), sideName(uri != null ? uri.toString() : sharedText, uri != null && !pdf && converts(ext()), ext()));
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
         if (Ui.prefs(this).getBoolean("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (slides) openSlides(); else if (pdf) openPdf(null); else openText();
+        if (pdf) openPdf(null); else openText();
     }
 
     void fail(Exception e) { Ui.toast(this, "Can't open: " + e.getMessage()); finish(); }
@@ -291,64 +293,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, title), rq);
     }
 
-    // ---------- PowerPoint ----------
-    /**
-     * A PowerPoint file shown as its slides: drawn into a PDF in the cache (drawn again only when the file changes; the
-     * few drawn last are kept), then shown, searched, annotated, saved and printed as any PDF.
-     */
-    void openSlides() {
-        TextView msg = new TextView(this);
-        msg.setGravity(Gravity.CENTER); msg.setTextColor(th[2]); msg.setBackgroundColor(th[1]); msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        msg.setText("Drawing slides\u2026");
-        Ui.content(this, msg);
-        new Thread(() -> {
-            long t0 = SystemClock.uptimeMillis();
-            File out = null; String err = null; int drawn = -1;
-            ParcelFileDescriptor[] keep = {null};
-            try {
-                File src = "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath()) : Ui.inPlace(this, uri, keep);
-                if (src == null) try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) src = streamCopy = copyStream(null, in); }
-                if (src == null) throw new IOException("this file could not be read");
-                try (ZipFile z = new ZipFile(src)) {
-                    File dir = new File(getCacheDir(), "slides");
-                    if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no space left");
-                    out = new File(dir, Slides.key(z) + ".pdf");
-                    if (out.length() > 0) out.setLastModified(System.currentTimeMillis()); // drawn before
-                    else {
-                        Slides s = Slides.open(z);
-                        File part = new File(dir, out.getName() + ".part");
-                        try (OutputStream o = new java.io.BufferedOutputStream(new FileOutputStream(part), 1 << 16)) {
-                            int n = s.count();
-                            s.pdf(o, i -> runOnUiThread(() -> msg.setText("Drawing slides\u2026 " + i + " of " + n)), () -> Ui.gone(this));
-                        } catch (IOException | RuntimeException | OutOfMemoryError e) { part.delete(); throw e; }
-                        if (!part.renameTo(out)) { part.delete(); throw new IOException("no space left"); }
-                        drawn = s.count();
-                        File[] old = dir.listFiles((d, nm) -> nm.endsWith(".pdf"));
-                        if (old != null && old.length > 4) { // the 4 shown last stay
-                            java.util.Arrays.sort(old, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-                            for (int i = 4; i < old.length; i++) old[i].delete();
-                        }
-                    }
-                }
-            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); out = null; }
-            finally { if (keep[0] != null) try { keep[0].close(); } catch (IOException ignored) { } }
-            if (drawn >= 0) android.util.Log.i(PdfView.TAG, "slides: " + drawn + " slides drawn as PDF in " + (SystemClock.uptimeMillis() - t0) + " ms");
-            File f = out; String m = err;
-            runOnUiThread(() -> {
-                if (Ui.gone(this)) return;
-                if (f == null) { // not a presentation this can draw: its text, as before
-                    Ui.toast(this, "Can't draw the slides (" + m + "): showing the text");
-                    side = new File(getFilesDir(), sideName(uri.toString(), converts(ext()), ext()));
-                    openText(); return;
-                }
-                slidesPdf = f; openPdf(null);
-            });
-        }, "slides").start();
-    }
-    /** A presentation as its slides or as its text: the file opened again the other way. */
-    void slidesOrText() {
-        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                .putExtra("astext", tv == null).putExtra("temp", getIntent().getBooleanExtra("temp", false))); // the slides (or their drawing): the text
+    /** A presentation shown as its text: its slides again (the slides screen). */
+    void asSlides() {
+        startActivity(new Intent(this, SlidesActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
         finish();
     }
 
@@ -356,7 +303,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     void openPdf(String pass) {
         if (pv == null) {
             pv = new PdfView(this);
-            pv.host = this; pv.src = slidesPdf != null ? Uri.fromFile(slidesPdf) : uri;
+            pv.host = this; pv.src = uri;
             ArrayList<FormEditRecord> fe = state == null ? null : state.getParcelableArrayList("forms", FormEditRecord.class);
             if (fe != null) { pv.edits.addAll(fe); pv.formsDirty = state.getBoolean("formsDirty"); }
             String oe = state == null ? null : state.getString("objEdits");
@@ -376,9 +323,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             Ui.content(this, frame);
         }
         ParcelFileDescriptor fd;
-        File own = slidesPdf != null ? slidesPdf : streamCopy;
-        try { fd = own != null ? ParcelFileDescriptor.open(own, ParcelFileDescriptor.MODE_READ_ONLY) : getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { fail(e); return; }
-        if (fd != null && own == null && fd.getStatSize() < 0) { // an app that only streams it: Android's renderer needs a file it can read at any place
+        try { fd = streamCopy != null ? ParcelFileDescriptor.open(streamCopy, ParcelFileDescriptor.MODE_READ_ONLY) : getContentResolver().openFileDescriptor(uri, "r"); } catch (Exception e) { fail(e); return; }
+        if (fd != null && streamCopy == null && fd.getStatSize() < 0) { // an app that only streams it: Android's renderer needs a file it can read at any place
             try { fd.close(); } catch (IOException ignored) { }
             new Thread(() -> {
                 File f = null;
@@ -1520,7 +1466,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     static void check(Menu m, int id, String title, boolean on) { m.add(0, id, 0, title).setCheckable(true).setChecked(on); }
     boolean pref(String k, boolean def) { return Ui.prefs(this).getBoolean(k, def); }
     @Override public boolean onCreateOptionsMenu(Menu m) {
-        if (pv == null && tv == null) { item(m, SLIDES, "View as text", false); return true; } // slides being drawn: nothing to act on yet
         boolean pdf = pv != null;
         if (pdf && reflow) { // text-only view: back to the pages, text size, read aloud
             bar(m, REFLOW, "Page view", "▤"); bar(m, SMALLER, "Smaller text", "A−"); bar(m, BIGGER, "Larger text", "A+");
@@ -1540,13 +1485,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pdf) {
             if (!pv.back.isEmpty()) item(m, BACK, "Back to page " + ((int) (float) pv.back.peek() + 1), false);
             item(m, PAGES, "Pages (thumbnails, rotate, delete, merge…)", false); item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false);
-            if (slidesPdf != null) item(m, SLIDES, "View as text", false);
         } else if (huge != null) { item(m, GOTO, "Go to line…", false); item(m, SAVEAS, "Save as…", false); }
         else if (converted) { // e-books, office files, e-mail: Save as copies the file itself (a Word file being edited: with the changes)
             if (big == null && WORDX.contains(ext())) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); if (word != null) item(m, SAVE, "Save", false); }
             item(m, SAVEAS, "Save as…", false);
             if (!attach.isEmpty()) item(m, ATTACH, "Attachments (" + attach.size() + ")…", false);
-            if (Slides.TYPES.contains(ext())) item(m, SLIDES, "View as slides", false);
+            if (SlidesActivity.TYPES.contains(ext())) item(m, SLIDES, "View as slides", false);
         }
         else if (big == null) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); item(m, SAVE, "Save", false); item(m, SAVEAS, "Save as…", false); item(m, REPLACE, "Find and replace…", false); }
         else if (!truncated) item(m, SAVEAS, "Save as…", false);
@@ -1594,7 +1538,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void toggle(String k, boolean def) { Ui.prefs(this).edit().putBoolean(k, !pref(k, def)).apply(); invalidateOptionsMenu(); }
     void act(int id) {
-        if (pv == null && tv == null && id != SLIDES) return; // slides being drawn
         switch (id) {
             case UNDO: if (pv != null) pv.undo(); else if (editing) tv.onTextContextMenuItem(android.R.id.undo); break;
             case REDO: if (pv != null) pv.redo(); else if (editing) tv.onTextContextMenuItem(android.R.id.redo); break;
@@ -1648,7 +1591,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case REPLACE: replace(); break;
             case COUNT: count(); break;
             case ATTACH: attachments(); break;
-            case SLIDES: slidesOrText(); break;
+            case SLIDES: asSlides(); break;
             case WEBVIEW:
                 if (dirty) { Ui.toast(this, "Save your changes first"); break; }
                 Ui.prefs(this).edit().putBoolean("web", !pref("web", true)).apply(); recreate(); break;
@@ -1671,7 +1614,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
     }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
-        if (pv == null && tv == null) return super.onKeyDown(k, e); // slides being drawn
         if (e.isCtrlPressed()) {
             int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_Z ? (e.isShiftPressed() ? REDO : UNDO)
                     : k == KeyEvent.KEYCODE_Y ? REDO : k == KeyEvent.KEYCODE_S ? (e.isShiftPressed() ? SAVEAS : SAVE) : k == KeyEvent.KEYCODE_P ? PRINT : k == KeyEvent.KEYCODE_B ? BMARK : 0;

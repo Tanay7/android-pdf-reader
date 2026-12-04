@@ -108,6 +108,11 @@
             android:name=".SheetActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:exported="false" />
+        <!-- presentations as slides, with a slide show; opened by the file browser, Recent, and the document viewer -->
+        <activity
+            android:name=".SlidesActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:exported="false" />
         <activity
             android:name=".ImageActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"

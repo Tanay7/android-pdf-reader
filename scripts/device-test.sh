@@ -117,10 +117,20 @@ fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 for f in sample.docx sample.epub; do view $f 5; shot "$f" 0; done                          # office files and e-books open as text
-# PowerPoint (v3.12): drawn as slides into a PDF, shown in the PDF view; View as text, and back. The log says how long the drawing took.
-for f in slides.pptx shapes.pptx; do view $f 8; shot "$f" 0; done
-echo "slides: $(grep -o "slides: [0-9]* slides drawn as PDF in [0-9]* ms" logcat.txt | tr '\n' ' ')"
-for n in 2 6; do grep -q "slides: $n slides drawn as PDF" logcat.txt || { echo "FAIL: a $n-slide presentation was not drawn as slides"; exit 1; }; done
+# PowerPoint (v3.13): the slides screen (slides drawn as they come into view), notes, a slide show, all slides; View as text and back.
+for f in slides.pptx shapes.pptx show.pptx; do view $f 6; shot "$f" 0; done
+echo "slides: $(grep -o "slides: [0-9]* slides opened in [0-9]* ms\|slides: slide [0-9]* drawn in [0-9]* ms, [0-9]* ms after opening" logcat.txt | tr '\n' ' ')"
+for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || { echo "FAIL: a $n-slide presentation was not opened as slides"; exit 1; }; done
+[ "$(grep -c "slides: slide [0-9]* drawn in" logcat.txt)" -ge 3 ] || { echo "FAIL: the slides were not drawn"; exit 1; }
+view show.pptx 5
+tap_text "More options"; tap_menu "Speaker notes"; shot slides-notes 3
+tap_text "More options"; tap_menu "Play from the start"; shot show-1 3
+adb shell input keyevent KEYCODE_PAGE_DOWN; shot show-next 3                                   # slide 2 is hidden: the show goes on to slide 3
+adb shell input keyevent KEYCODE_PAGE_DOWN; shot show-next 2
+adb shell input keyevent KEYCODE_PAGE_DOWN; shot show-end 2
+adb shell input keyevent KEYCODE_BACK; sleep 2
+grep -q "slides: show from slide 1" logcat.txt && echo "slides: the slide show ran" || { echo "FAIL: the slide show did not start"; exit 1; }
+tap_text "All slides"; shot slides-grid 3; adb shell input keyevent KEYCODE_BACK; sleep 1
 view slides.pptx 4; tap_text "More options"; tap_menu "View as text"; sleep 3
 ui | grep -q "point two" && echo "slides: View as text shows the text" || echo "slides: View as text NOT showing the text"
 tap_text "More options"; tap_menu "View as slides"; shot slides-again 4

@@ -70,13 +70,15 @@ public class MainActivity extends Activity {
     /** Whether the browser shows a file: a type the app opens, or no extension at all (README, LICENSE...). Hidden files never. */
     static boolean listed(String n) { return !n.startsWith(".") && (DOCS.matcher(n).matches() || n.indexOf('.') < 0); }
     static boolean known(String n) { return n != null && DOCS.matcher(n).matches(); }
-    /** The viewer for a file name: pictures and comic books, audio and video, archives, spreadsheets, or the document viewer (PDFs, office files, e-books, text and anything else). */
+    /** The viewer for a file name: pictures and comic books, audio and video, archives, spreadsheets, presentations, or the document viewer (PDFs, office files, e-books, text and anything else). */
     static Class<?> viewerClass(String name) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (PICS.matcher(n).matches() || n.endsWith(".cbz")) return ImageActivity.class;
         if (MEDIA.matcher(n).matches()) return MediaActivity.class;
         if (n.matches(".+\\.(zip|tar|tgz|gz)$") && !n.endsWith(".fb2.zip")) return ArchiveActivity.class;
-        if (SheetActivity.TYPES.contains(n.substring(n.lastIndexOf('.') + 1)) && n.lastIndexOf('.') > 0) return SheetActivity.class;
+        String e = n.lastIndexOf('.') > 0 ? n.substring(n.lastIndexOf('.') + 1) : "";
+        if (SheetActivity.TYPES.contains(e)) return SheetActivity.class;
+        if (SlidesActivity.TYPES.contains(e)) return SlidesActivity.class;
         return ViewerActivity.class;
     }
     /** The viewer for what a file's first bytes say it is (see Docs.sniff); null: the document viewer. */
