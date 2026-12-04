@@ -117,11 +117,12 @@ fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 for f in sample.docx sample.epub; do view $f 5; shot "$f" 0; done                          # office files and e-books open as text
-# PowerPoint (v3.13): the slides screen (slides drawn as they come into view), notes, a slide show, all slides; View as text and back.
-for f in slides.pptx shapes.pptx show.pptx; do view $f 6; shot "$f" 0; done
+# PowerPoint (v3.13): the slides screen (slides drawn as they come into view; charts of every kind), notes, a slide show, all slides; View as text and back.
+for f in slides.pptx shapes.pptx show.pptx charts.pptx; do view $f 6; shot "$f" 0; done
 echo "slides: $(grep -o "slides: [0-9]* slides opened in [0-9]* ms\|slides: slide [0-9]* drawn in [0-9]* ms, [0-9]* ms after opening" logcat.txt | tr '\n' ' ')"
 for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || { echo "FAIL: a $n-slide presentation was not opened as slides"; exit 1; }; done
 [ "$(grep -c "slides: slide [0-9]* drawn in" logcat.txt)" -ge 3 ] || { echo "FAIL: the slides were not drawn"; exit 1; }
+grep "LeanReader: chart: " logcat.txt && { echo "FAIL: a chart could not be drawn"; exit 1; }
 view show.pptx 5
 tap_text "More options"; tap_menu "Speaker notes"; shot slides-notes 3
 tap_text "More options"; tap_menu "Play from the start"; shot show-1 3

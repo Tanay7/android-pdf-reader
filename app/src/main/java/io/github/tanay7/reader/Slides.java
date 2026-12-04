@@ -684,6 +684,12 @@ final class Slides {
         }
         Element pic = find(gd, "pic"); // an embedded object's picture
         if (pic != null) { pic(c, pic, p, null); return; }
+        if (uri.endsWith("/chart")) { // drawn from the values saved with it
+            Element ch = kid(gd, "chart");
+            Element space = ch == null ? null : xml(p.rels.get(ch.getAttributeNS(R, "id")));
+            if (space != null) try { c.save(); Charts.draw(this, c, r, space, p); c.restore(); return; }
+            catch (RuntimeException ex) { c.restore(); android.util.Log.w(PdfView.TAG, "chart: " + ex); }
+        }
         if (uri.endsWith("/chart") || uri.endsWith("/chartex")) {
             Paint b = new Paint(Paint.ANTI_ALIAS_FLAG); b.setStyle(Paint.Style.STROKE); b.setColor(0xFFBBBBBB); b.setStrokeWidth(.75f);
             c.drawRect(r, b);

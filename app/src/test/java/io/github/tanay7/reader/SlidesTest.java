@@ -191,6 +191,35 @@ public class SlidesTest {
         }
     }
 
+    @Test public void chartAxesNumbersAndPoints() throws Exception {
+        // bounds as Excel picks them: from zero, a twentieth of the span past the data, a unit of 1, 2 or 5 times a power of ten
+        double[] r = Charts.auto(2.5, 4.5); assertEquals(0, r[0], 1e-9); assertEquals(5, r[1], 1e-9); assertEquals(1, r[2], 1e-9);
+        r = Charts.auto(980, 1540); assertEquals(0, r[0], 1e-9); assertEquals(1800, r[1], 1e-9); assertEquals(200, r[2], 1e-9);
+        r = Charts.auto(-2, 11); assertEquals(-4, r[0], 1e-9); assertEquals(12, r[1], 1e-9); assertEquals(2, r[2], 1e-9);
+        r = Charts.auto(95, 100); assertTrue("bunched data doesn't start at zero", r[0] > 0);
+        assertEquals(1, Charts.nice(.945), 1e-12); assertEquals(200, Charts.nice(323.4), 1e-9); assertEquals(2, Charts.nice(2.52), 1e-12);
+        assertEquals(2, Charts.next(1), 1e-12); assertEquals(5, Charts.next(2), 1e-12); assertEquals(10, Charts.next(5), 1e-12); assertEquals(.5, Charts.next(.2), 1e-12);
+        // labels: number formats, General without float noise, dates
+        assertEquals("1,200", Charts.number(1200, "#,##0"));
+        assertEquals("40%", Charts.number(.4, "0%"));
+        assertEquals("0.3", Charts.number(.1 + .2, "General"));
+        assertEquals("-350", Charts.number(-350, null));
+        String jan = java.time.Month.JANUARY.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault());
+        assertEquals(jan + "-26", Charts.number(46023, "mmm-yy"));
+        assertEquals("1/1/2026", Charts.number(46023, "m/d/yyyy"));
+        assertEquals(jan, Charts.number(46023, "[$-409]mmm"));
+        // points cached with a chart: by index, missing ones null, as many as ptCount says
+        Element c = Slides.parse("<c:numCache xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart'><c:formatCode>General</c:formatCode>"
+                + "<c:ptCount val='4'/><c:pt idx='0'><c:v>1.5</c:v></c:pt><c:pt idx='2'><c:v>-3</c:v></c:pt></c:numCache>");
+        String[] t = Charts.texts(c);
+        assertEquals(4, t.length); assertEquals("1.5", t[0]); assertEquals(null, t[1]); assertEquals("-3", t[2]); assertEquals(null, t[3]);
+        double[] v = Charts.numbers(t); assertEquals(1.5, v[0], 0); assertTrue(Double.isNaN(v[1])); assertEquals(-3, v[2], 0);
+        Element ref = Slides.parse("<c:cat xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart'><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val='2'/>"
+                + "<c:lvl><c:pt idx='0'><c:v>Jan</c:v></c:pt><c:pt idx='1'><c:v>Feb</c:v></c:pt></c:lvl><c:lvl><c:pt idx='0'><c:v>2026</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>");
+        t = Charts.texts(Charts.cache(ref));
+        assertEquals(2, t.length); assertEquals("Jan", t[0]); assertEquals("Feb", t[1]);
+    }
+
     @Test public void notAPresentation() throws IOException {
         File f = File.createTempFile("deck", ".pptx"); f.deleteOnExit();
         zip(f, "x");
