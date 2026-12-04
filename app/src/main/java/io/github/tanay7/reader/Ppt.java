@@ -826,7 +826,7 @@ final class Ppt implements Slides.Src {
             case 1: solid(o, mix(c1, c2), a1); return; // a pattern: its two colours mixed, as it looks from afar
             case 2: case 3: {
                 String m = media(op.get(0x186, 0));
-                if (m != null) { o.append("<a:blipFill><a:blip r:embed=\"").append(cx.rel("image", "../media/" + name(m))).append("\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"); return; }
+                if (m != null) { o.append("<a:blipFill><a:blip r:embed=\"").append(cx.rel("image", "../media/" + name(m))).append(ft == 2 ? "\"/><a:tile tx=\"0\" ty=\"0\" sx=\"100000\" sy=\"100000\" flip=\"none\" algn=\"tl\"/></a:blipFill>" : "\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"); return; } // a texture is tiled
                 solid(o, c1, a1); return;
             }
             case 4: case 5: case 6: case 7: case 8: gradient(o, op, ft, c1, a1, c2, a2); return;

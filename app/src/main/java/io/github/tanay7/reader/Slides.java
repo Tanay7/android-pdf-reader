@@ -2,6 +2,7 @@ package io.github.tanay7.reader;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.BlurMaskFilter;
 import android.graphics.ColorFilter;
 import android.graphics.ColorMatrix;
@@ -9,6 +10,7 @@ import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -94,6 +96,7 @@ final class Slides {
     private final Map<String, Part> parts = new HashMap<>(); // layouts and masters, kept
     private final Map<String, Part> recent = new LinkedHashMap<>(16, .75f, true); // slides: the few drawn last
     private final Map<String, Bitmap> pics = new LinkedHashMap<>(16, .75f, true);
+    private final Map<String, int[]> dims = new HashMap<>(); // a picture's own size in pixels
     private long picBytes;
 
     Slides(ZipFile z) throws IOException { this(zip(z)); }
@@ -476,8 +479,17 @@ final class Slides {
             case "blipFill": {
                 Bitmap b = picture(p, kid(f, "blip"), r);
                 if (b == null) return;
-                c.save(); c.clipPath(path);
                 Paint bp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG); bp.setAlpha(alpha(kid(f, "blip"))); bp.setColorFilter(tone(kid(f, "blip")));
+                Element tile = kid(f, "tile");
+                int[] d = tile == null ? null : dims.get(p.rels.get(kid(f, "blip").getAttributeNS(R, "embed")));
+                if (d != null) { // a texture: the picture at its own size (96 dots an inch), scaled as it says, over and over from the shape's corner
+                    Matrix mx = new Matrix();
+                    mx.setScale(d[0] * .75f * num(at(tile, "sx"), 100000) / 100000f / b.getWidth(), d[1] * .75f * num(at(tile, "sy"), 100000) / 100000f / b.getHeight());
+                    mx.postTranslate(r.left + num(at(tile, "tx"), 0) / EMU, r.top + num(at(tile, "ty"), 0) / EMU);
+                    BitmapShader sh = new BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT); sh.setLocalMatrix(mx);
+                    bp.setShader(sh); c.drawPath(path, bp); return;
+                }
+                c.save(); c.clipPath(path);
                 c.drawBitmap(b, crop(kid(f, "srcRect"), b), r, bp);
                 c.restore(); return;
             }
@@ -648,6 +660,7 @@ final class Slides {
             BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+            dims.put(part, new int[]{o.outWidth, o.outHeight});
             int want = Math.max(64, Math.min(2400, Math.round(Math.max(r.width(), r.height()) * 2.5f)));
             int sample = 1; while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= want) sample *= 2;
             String key = part + "@" + sample;
