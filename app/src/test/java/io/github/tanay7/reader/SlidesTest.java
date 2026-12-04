@@ -181,6 +181,20 @@ public class SlidesTest {
         try { Ppt.open(java.util.Map.of("Current User", new byte[4])); fail(); } catch (IOException e) { assertEquals("not a PowerPoint 97-2003 file", e.getMessage()); }
         try { Ppt.open(java.util.Map.of("PowerPoint Document", new byte[64], "Current User", new byte[15])); fail(); } catch (IOException e) { assertEquals("a PowerPoint 95 or older file", e.getMessage()); }
     }
+    @Test public void oldPowerPointSlideNumbersInTheMastersPlace() throws IOException {
+        java.util.Map<String, byte[]> st;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(testdata("show.ppt"))) { st = new java.util.HashMap<>(Docs.cfb(PdfLite.Buf.map(in.getChannel()))); }
+        byte[] d = st.get("PowerPoint Document").clone();
+        assertEquals(0, part(Ppt.open(st), "ppt/slides/slide1.xml").split("type=\"slidenum\"", -1).length - 1); // LibreOffice saved it with no slide numbers
+        int n = 0; // every HeadersFootersAtom (the document's, and each slide's own, which come first): fHasSlideNumber only
+        for (int i = 0; i + 12 <= d.length; i++) if (d[i] == 0 && d[i + 1] == 0 && (d[i + 2] & 255) == 0xDA && d[i + 3] == 0x0F && d[i + 4] == 4 && d[i + 5] == 0 && d[i + 6] == 0 && d[i + 7] == 0) { d[i + 10] = 8; d[i + 11] = 0; n++; }
+        assertTrue(n >= 2);
+        st.put("PowerPoint Document", d);
+        Slides.Src p = Ppt.open(st);
+        String s3 = part(p, "ppt/slides/slide3.xml");
+        assertEquals(1, s3.split("type=\"slidenum\"", -1).length - 1); // in the master's slide number place, with its looks
+        assertTrue(s3.contains("type=\"slidenum\">") && s3.contains("<a:t>3</a:t></a:fld>"));
+    }
     @Test public void partsMadeInMemory() throws IOException {
         java.util.HashMap<String, byte[]> parts = new java.util.HashMap<>();
         try (ZipFile z = new ZipFile(testdata("show.pptx"))) {

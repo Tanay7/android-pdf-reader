@@ -70,6 +70,7 @@ final class Ppt implements Slides.Src {
     private final byte[] p;
     private final ByteBuffer b;
     private final HashMap<Integer, Integer> persist = new HashMap<>();
+    private int docHf = -1; // the document's headers and footers for slides
     private final HashMap<String, byte[]> parts = new HashMap<>();
     private final HashMap<String, int[]> later = new HashMap<>(); // slides and notes, made when read: {0 a slide / 1 its notes, index}
     private final LinkedHashMap<String, byte[]> made = new LinkedHashMap<>(16, .75f, true); // those made last
@@ -118,7 +119,7 @@ final class Ppt implements Slides.Src {
     /** A level of a master's text style. */
     static final class Lv { final Pf pf = new Pf(); final Cf cf = new Cf(); }
     /** A text: its kind (0 title, 1 body, 2 notes, 4 other, 5 subtitle, 6 centred title, 7 half body, 8 quarter body), characters, style and ruler records, slide number fields. */
-    static final class Txt { int type = 4, style = -1, ruler = -1; String s = ""; final HashSet<Integer> fields = new HashSet<>(); }
+    static final class Txt { int type = 4, style = -1, ruler = -1, len = -1; String s = ""; final HashSet<Integer> fields = new HashSet<>(); } // len: the text its style records were written for, when s replaced it
     /** An entry of a slide list (SlideListWithText): the record it names, its id, and the texts after it. */
     static final class Entry { int ref, id; final ArrayList<Txt> texts = new ArrayList<>(); }
     /** A master: a main one, or a title master (shown as a layout over its main master). */
@@ -134,6 +135,7 @@ final class Ppt implements Slides.Src {
         final StringBuilder rels = new StringBuilder(); final HashMap<String, String> ids = new HashMap<>();
         int id = 2, slide; boolean master; int[] scheme = SCHEME; Master m; List<Txt> texts = new ArrayList<>();
         int[][] num; // the numbered lists of the shape being written (pp9)
+        String[] hf; // writing a master's date, slide number and footer onto a slide: what it shows in them
         String rel(String type, String target) {
             String k = type + " " + target, r = ids.get(k);
             if (r == null) { r = "rId" + (ids.size() + 1); ids.put(k, r); rels.append("<Relationship Id=\"").append(r).append("\" Type=\"").append(REL).append(type).append("\" Target=\"").append(target).append("\"/>"); }
@@ -230,6 +232,7 @@ final class Ppt implements Slides.Src {
 
     // ---------- the document ----------
     private void read(int d) {
+        docHf = kid(d, 0x0FD9, 3);
         int da = kid(d, 0x03E9);
         if (da >= 0 && end(da) - da >= 16) { long x = b.getInt(da + 8), y = b.getInt(da + 12); if (x > 0 && y > 0 && x < 1 << 20 && y < 1 << 20) { w = x; h = y; } }
         int env = kid(d, 0x03F2), k = 0;
@@ -491,6 +494,11 @@ final class Ppt implements Slides.Src {
             if (m.title) { cx.texts = m.texts; shapes(o, m.at, cx); }
             cx.master = false; cx.texts = s.texts;
         }
+        String[] hf = (s.flags & 1) != 0 ? footers(s) : null; // with the master's other shapes, as LibreOffice shows them
+        if (hf != null) { // the date, slide number and footer, in the master's places for them
+            Master q = m.title && m.at >= 0 ? m : m.main();
+            if (q.at >= 0) { cx.hf = hf; cx.texts = q.texts; shapes(o, q.at, cx); cx.hf = null; cx.texts = s.texts; }
+        }
         shapes(o, s.at, cx);
         o.append("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>").append(ssi >= 0 ? transition(ssi) : "").append("</p:sld>");
         if (s.notes >= 0) cx.rel("notesSlide", "../notesSlides/notesSlide" + (i + 1) + ".xml");
@@ -614,14 +622,19 @@ final class Ppt implements Slides.Src {
         if (op.bit(0x3BF, 1, false)) return; // hidden
         double[] r = anchor(sp, tf, child);
         if (r == null) return;
-        String ph = placeholder(sp);
-        if (ph != null && cx.master) return; // a master's placeholders are prompts
+        String ph = placeholder(sp), put = null;
+        if (cx.hf != null) { // only the master's date, slide number and footer, for a slide that shows them
+            put = "dt".equals(ph) ? cx.hf[0] : "sldNum".equals(ph) ? cx.hf[1] : "ftr".equals(ph) ? cx.hf[2] : null;
+            if (put == null) return;
+            ph = null;
+        } else if (ph != null && cx.master) return; // a master's placeholders are prompts
         double rot = rot(op);
         r = turned(r, rot);
         boolean fh = (flags & 0x40) != 0, fv = (flags & 0x80) != 0;
         int pib = op.get(0x104, 0);
         if (pib > 0) { picture(o, op, pib, r, rot, fh, fv, cx, (flags & 0x10) != 0); return; }
         Txt t = text(sp, cx.texts);
+        if (put != null) t = swap(t, put);
         String word = kind >= 24 && kind <= 31 || kind >= 136 && kind <= 175 ? gtext(op) : null; // WordArt: its text, in its fill colour
         o.append("<p:sp><p:nvSpPr><p:cNvPr id=\"").append(cx.id++).append("\" name=\"Shape\"/><p:cNvSpPr/><p:nvPr>");
         if (ph != null) o.append(ph.equals("obj") ? "<p:ph/>" : "<p:ph type=\"" + ph + "\"/>");
@@ -664,6 +677,35 @@ final class Ppt implements Slides.Src {
             return l.toArray(new int[0][]);
         }
         return null;
+    }
+    /** What a slide shows in its master's date, slide number and footer places (its own HeadersFooters, else the document's): {date, "" for the number, footer}, null where it shows none. */
+    private String[] footers(Sl s) {
+        int hf = kid(s.at, 0x0FD9);
+        if (hf < 0) hf = docHf;
+        int a = kid(hf, 0x0FDA);
+        if (a < 0 || end(a) - a < 12) return null;
+        int fmt = (short) u16(a + 8), fl = u16(a + 10);
+        String date = (fl & 1) == 0 ? null : (fl & 4) != 0 ? cstr(hf, 0) : (fl & 2) != 0 ? today(fmt) : null, foot = (fl & 0x20) != 0 ? cstr(hf, 2) : null, num = (fl & 8) != 0 ? "" : null;
+        if (date != null && date.trim().isEmpty()) date = null;
+        if (foot != null && foot.trim().isEmpty()) foot = null;
+        return date == null && num == null && foot == null ? null : new String[]{date, num, foot};
+    }
+    private String cstr(int c, int inst) { int r = kid(c, 0x0FBA, inst); return r < 0 ? null : str16(r + 8, end(r) - r - 8, true); }
+    /** Today, for a date that is always the day's: as the format number asks, roughly (date, date and time, time), in the phone's language. */
+    private static String today(int fmt) {
+        java.text.DateFormat f = fmt >= 10 ? java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+            : fmt >= 8 ? java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            : java.text.DateFormat.getDateInstance(fmt <= 0 ? java.text.DateFormat.SHORT : java.text.DateFormat.LONG);
+        return f.format(new java.util.Date());
+    }
+    /** A master placeholder's text replaced by s (for the slide number, "": its own number field, or one), keeping its looks. */
+    private static Txt swap(Txt t, String s) {
+        Txt u = new Txt();
+        if (t != null) { u.type = t.type; u.style = t.style; u.ruler = t.ruler; u.len = t.s.length(); }
+        if (!s.isEmpty()) u.s = s;
+        else if (t != null && !t.fields.isEmpty()) { u.s = t.s; u.fields.addAll(t.fields); }
+        else { u.s = "*"; u.fields.add(0); }
+        return u;
     }
     /** A placeholder's type (OEPlaceholderAtom in its client data), or null. */
     private String placeholder(int sp) {
@@ -935,7 +977,7 @@ final class Ppt implements Slides.Src {
     private void paras(StringBuilder o, Txt t, Ctx cx) {
         String s = t.s; int n = s.length();
         ArrayList<int[]> pr = new ArrayList<>(), cr = new ArrayList<>(); ArrayList<Pf> pfs = new ArrayList<>(); ArrayList<Cf> cfs = new ArrayList<>();
-        if (t.style >= 0) runs(t.style, n, pr, pfs, cr, cfs);
+        if (t.style >= 0) runs(t.style, t.len >= 0 ? t.len : n, pr, pfs, cr, cfs);
         int[][] ru = t.ruler >= 0 ? ruler(t.ruler) : null;
         for (int ps = 0; ; ) {
             int pe = s.indexOf('\r', ps);
@@ -952,7 +994,7 @@ final class Ppt implements Slides.Src {
             if (fi >= 0) for (int k = 10; k < 14; k++) rt |= cfs.get(fi).get(k, 0) << k - 10;
             ppr(o, f, lvl, cx, cx.num != null && rt < cx.num.length ? cx.num[rt] : null);
             for (int i = ps; i < pe; ) {
-                int ci = run(cr, i), ce = ci >= 0 ? cr.get(ci)[1] : n + 1;
+                int ci = run(cr, i), ce = ci >= 0 && ci < cr.size() - 1 ? cr.get(ci)[1] : n + 1; // the last run goes on to the end
                 Cf c = cf(ci >= 0 ? cfs.get(ci) : null, chain);
                 char ch = s.charAt(i);
                 if (ch == 11) { o.append("<a:br>"); rpr(o, "a:rPr", c, cx); o.append("</a:br>"); i++; continue; } // a line break
