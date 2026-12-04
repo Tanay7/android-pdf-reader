@@ -67,7 +67,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * Not drawn: animations, video and audio (their poster picture is drawn), EMF/WMF pictures, 3-D effects, glow.
  */
 final class Slides {
-    static final Set<String> TYPES = Set.of("pptx", "pptm", "ppsx", "ppsm", "potx", "potm");
+    static final Set<String> TYPES = Set.of("pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot");
     static final String R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     static final float EMU = 12700f; // per point
 

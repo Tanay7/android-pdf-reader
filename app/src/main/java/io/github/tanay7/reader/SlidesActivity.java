@@ -182,14 +182,21 @@ public class SlidesActivity extends Activity {
                 }
                 f = copy;
             }
-            zip = new ZipFile(f);
-            Slides s = Slides.open(zip);
+            Slides s;
+            if (ole(f)) { // an old PowerPoint file (.ppt): its slides made into the parts of a .pptx
+                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { s = Slides.open(Ppt.open(Docs.cfb(PdfLite.Buf.map(in.getChannel())))); }
+            } else { zip = new ZipFile(f); s = Slides.open(zip); }
             Log.i(TAG, "slides: " + s.count() + " slides opened in " + (SystemClock.uptimeMillis() - t0) + " ms");
             runOnUiThread(() -> opened(s));
         } catch (Exception | OutOfMemoryError e) {
             String m = Ui.why(e);
             runOnUiThread(() -> failed(m));
         }
+    }
+    /** Whether f is an old Office file (a compound file) rather than a zip. */
+    static boolean ole(File f) throws IOException {
+        byte[] h = new byte[8];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { return in.read(h) == 8 && java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong() == Docs.OLE; }
     }
     void opened(Slides s) {
         if (Ui.gone(this)) return;

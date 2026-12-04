@@ -145,6 +145,42 @@ public class SlidesTest {
             assertEquals("none", m.kind); assertEquals(0, m.ms);
         }
     }
+    /** An old PowerPoint file's slides, made into the parts of a .pptx. */
+    static Slides.Src ppt(String n) throws IOException {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(testdata(n))) { return Ppt.open(Docs.cfb(PdfLite.Buf.map(in.getChannel()))); }
+    }
+    static String part(Slides.Src s, String name) throws IOException { try (java.io.InputStream in = s.open(name)) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); } }
+    @Test public void oldPowerPointSlidesNotesHiddenSlidesAndTransitions() throws IOException {
+        assertTrue(SlidesActivity.ole(testdata("show.ppt"))); assertTrue(!SlidesActivity.ole(testdata("show.pptx")));
+        Slides s = Slides.open(ppt("show.ppt")); // show.pptx as LibreOffice saves it in the PowerPoint 97-2003 format
+        assertEquals(4, s.count());
+        assertEquals(720f, s.w, 0); assertEquals(540f, s.h, 0);
+        assertEquals("Welcome", s.title(0)); assertEquals("Hidden slide", s.title(1)); assertEquals("Fruit table", s.title(2)); assertEquals(null, s.title(3));
+        assertEquals("Say hello to everyone.\nSecond line of notes.", s.notes(0));
+        assertEquals("", s.notes(2)); assertEquals("Thank the audience.", s.notes(3));
+        assertEquals("Welcome\nA slide show test", s.text(0));
+        assertEquals("Fruit table\nFruit\nCount\nApples\n12", s.text(2)); // a table's cells
+        assertEquals("Closing thoughts\ngrouped text", s.text(3)); // in a group
+        assertTrue(s.hidden(1)); assertTrue(!s.hidden(0)); assertTrue(!s.hidden(2));
+        Slides.Move m = s.move(2);
+        assertEquals("push", m.kind); assertEquals("u", m.dir); assertEquals(750, m.ms);
+        assertEquals(3072, m.after); // what the file says: LibreOffice writes its 3 seconds as 3 x 1024 ms
+        assertEquals("none", s.move(0).kind); // the first slide's vortex has no PowerPoint 97 kind, and LibreOffice wrote none
+    }
+    @Test public void oldPowerPointNumberedListsPicturesAndTextStyles() throws IOException {
+        Slides.Src p = ppt("shapes.ppt"); // shapes.pptx as LibreOffice saves it in the PowerPoint 97-2003 format
+        Slides s = Slides.open(p);
+        assertEquals(6, s.count()); assertEquals(960f, s.w, 0); assertEquals(540f, s.h, 0);
+        assertEquals("Bullets and levels", s.title(1)); assertEquals("Numbered list", s.title(5));
+        String list = part(p, "ppt/slides/slide6.xml"); // numbered by the PowerPoint 2000 records (StyleTextProp9Atom)
+        assertEquals(4, list.split("<a:buAutoNum type=\"arabicPeriod\" startAt=\"1\"/>", -1).length - 1);
+        assertTrue(part(p, "ppt/slides/_rels/slide4.xml.rels").contains("Target=\"../media/image1.png\""));
+        byte[] png; try (java.io.InputStream in = p.open("ppt/media/image1.png")) { png = in.readAllBytes(); }
+        assertEquals(p.size("ppt/media/image1.png"), png.length);
+        assertEquals("\u0089PNG", new String(png, 0, 4, StandardCharsets.ISO_8859_1));
+        try { Ppt.open(java.util.Map.of("Current User", new byte[4])); fail(); } catch (IOException e) { assertEquals("not a PowerPoint 97-2003 file", e.getMessage()); }
+        try { Ppt.open(java.util.Map.of("PowerPoint Document", new byte[64], "Current User", new byte[15])); fail(); } catch (IOException e) { assertEquals("a PowerPoint 95 or older file", e.getMessage()); }
+    }
     @Test public void partsMadeInMemory() throws IOException {
         java.util.HashMap<String, byte[]> parts = new java.util.HashMap<>();
         try (ZipFile z = new ZipFile(testdata("show.pptx"))) {
