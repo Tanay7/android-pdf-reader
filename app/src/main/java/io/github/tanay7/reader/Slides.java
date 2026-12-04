@@ -402,8 +402,8 @@ final class Slides {
         if (ph != null) { String t = at(ph, "type"); for (Element q : inh) if (at(path(first(q), "nvPr", "ph"), "type") != null) t = at(path(first(q), "nvPr", "ph"), "type"); lists.add(txStyle(p, t == null ? "obj" : t)); }
         else { lists.add(defStyle); lists.add(txStyle(p, "other")); }
         Element tx2 = kid(sp, "txXfrm"); // a SmartArt shape's text box
-        RectF tr = tx2 != null ? rect(tx2) : r;
-        c.save(); float rot = num(at(tx2 != null ? tx2 : x, "rot"), 0) / 60000f; if (rot != 0) c.rotate(rot, tr.centerX(), tr.centerY());
+        RectF tr = tx2 != null ? rect(tx2) : textRect(geo, r);
+        c.save(); float rot = num(at(tx2 != null ? tx2 : x, "rot"), 0) / 60000f; RectF pv = tx2 != null ? tr : r; if (rot != 0) c.rotate(rot, pv.centerX(), pv.centerY()); // round the shape's centre
         if (tx2 == null && on(at(x, "flipV"))) c.rotate(180, r.centerX(), r.centerY());
         text(c, tx, tr, p, slide, lists, bodies, fc, null);
         c.restore();
@@ -539,6 +539,20 @@ final class Slides {
             default: p.addRect(r, Path.Direction.CW);
         }
         return p;
+    }
+    /** Where a shape's text goes: inside the shape for ellipses, rounded rectangles, diamonds and triangles (as PowerPoint's shape definitions say); else its whole box. */
+    static RectF textRect(Element pr, RectF r) {
+        Element pg = kid(pr, "prstGeom");
+        String g = pg == null ? "rect" : String.valueOf(at(pg, "prst"));
+        float w = r.width(), h = r.height(), a = -1;
+        for (Element gd : kids(kid(pg, "avLst"))) { String fm = at(gd, "fmla"); if (fm != null && fm.startsWith("val ")) a = num(fm.substring(4), -1); }
+        switch (g) {
+            case "ellipse": case "flowChartConnector": { float dx = w * .14645f, dy = h * .14645f; return new RectF(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy); }
+            case "roundRect": { float d = Math.min(w, h) * (a < 0 ? 16667 : a) / 100000f * .29289f; return new RectF(r.left + d, r.top + d, r.right - d, r.bottom - d); }
+            case "diamond": case "flowChartDecision": return new RectF(r.left + w / 4, r.top + h / 4, r.right - w / 4, r.bottom - h / 4);
+            case "triangle": { float x1 = w * (a < 0 ? 50000 : a) / 200000f; return new RectF(r.left + x1, r.top + h / 2, r.left + x1 + w / 2, r.bottom); }
+            default: return r;
+        }
     }
     static void poly(Path p, float... xy) { p.moveTo(xy[0], xy[1]); for (int i = 2; i + 1 < xy.length; i += 2) p.lineTo(xy[i], xy[i + 1]); p.close(); }
     /** A custom shape's paths, each scaled from its own size to r; points that are not numbers count as 0. */
@@ -826,6 +840,8 @@ final class Slides {
     /** The text as one layout: its paragraphs with their levels' looks. */
     StaticLayout layout(Element tx, float width, Part p, int slide, List<Element> lists, int color, float scale, float less, boolean bold) {
         SpannableStringBuilder b = new SpannableStringBuilder();
+        // paragraph looks are set once all the text is in: a paragraph span ending where text is appended would grow over it
+        ArrayList<Object[]> paraSpans = new ArrayList<>();
         int[] auto = new int[9]; int lastLvl = -1; boolean any = false;
         List<Element> ps = new ArrayList<>(); for (Element k : kids(tx)) if (k.getLocalName().equals("p")) ps.add(k);
         for (int pi = 0; pi < ps.size(); pi++) {
@@ -849,7 +865,8 @@ final class Slides {
                 String base = attr(runs, "baseline");
                 if (base != null && num(base, 0) != 0) { sz *= .65f; b.setSpan(num(base, 0) > 0 ? new android.text.style.SuperscriptSpan() : new android.text.style.SubscriptSpan(), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); }
                 b.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(sz))), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                Element fill = null; for (Element q : runs) if ((fill = fillOf(q)) != null) break;
+                Element fill = null;
+                for (int q = 0; q < runs.size() && fill == null; q++) { if (q == 2 && color != 0) break; fill = fillOf(runs.get(q)); } // a style's colour comes before the defaults
                 int col = fill != null && fill.getLocalName().equals("solidFill") ? color(fill, p, color != 0 ? color : 0xFF000000, 0xFF000000) : color != 0 ? color : scheme("tx1", p, 0);
                 b.setSpan(new ForegroundColorSpan(col), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 String font = font(runs, p, lists);
@@ -871,7 +888,7 @@ final class Slides {
             any |= !empty;
             String al = pattr(chain, "algn");
             Layout.Alignment a = "ctr".equals(al) ? Layout.Alignment.ALIGN_CENTER : "r".equals(al) ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
-            b.setSpan(new AlignmentSpan.Standard(a), start, end, Spanned.SPAN_PARAGRAPH);
+            paraSpans.add(new Object[]{new AlignmentSpan.Standard(a), start, end});
             Para ps2 = new Para();
             float marL = num(pattr(chain, "marL"), 0) / EMU, ind = num(pattr(chain, "indent"), 0) / EMU;
             float size = firstSize > 0 ? firstSize : endSize;
@@ -905,9 +922,10 @@ final class Slides {
             if (ln != null && kid(ln, "spcPts") != null) ps2.pts = num(at(kid(ln, "spcPts"), "val"), 0) / 100f;
             if (ps2.line > 0) ps2.line = Math.max(.5f, ps2.line - less);
             ps2.before = spacing(chain, "spcBef", size); ps2.after = spacing(chain, "spcAft", size);
-            b.setSpan(ps2, start, end, Spanned.SPAN_PARAGRAPH);
+            paraSpans.add(new Object[]{ps2, start, end});
         }
         if (!any) return null;
+        for (Object[] o : paraSpans) b.setSpan(o[0], (int) o[1], (int) o[2], Spanned.SPAN_PARAGRAPH);
         TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG); tp.setTextSize(18 * scale); tp.setColor(color != 0 ? color : scheme("tx1", p, 0));
         return StaticLayout.Builder.obtain(b, 0, b.length(), tp, Math.max(1, Math.round(width))).setIncludePad(false).build();
     }

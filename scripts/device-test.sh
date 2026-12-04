@@ -116,7 +116,14 @@ if [ "$DL" = /sdcard/Download ]; then
 fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
-for f in sample.docx slides.pptx sample.epub; do view $f 5; shot "$f" 0; done               # office files and e-books open as text
+for f in sample.docx sample.epub; do view $f 5; shot "$f" 0; done                          # office files and e-books open as text
+# PowerPoint (v3.12): drawn as slides into a PDF, shown in the PDF view; View as text, and back. The log says how long the drawing took.
+for f in slides.pptx shapes.pptx; do view $f 8; shot "$f" 0; done
+echo "slides: $(grep -o "slides: [0-9]* slides drawn as PDF in [0-9]* ms" logcat.txt | tr '\n' ' ')"
+for n in 2 6; do grep -q "slides: $n slides drawn as PDF" logcat.txt || { echo "FAIL: a $n-slide presentation was not drawn as slides"; exit 1; }; done
+view slides.pptx 4; tap_text "More options"; tap_menu "View as text"; sleep 3
+ui | grep -q "point two" && echo "slides: View as text shows the text" || echo "slides: View as text NOT showing the text"
+tap_text "More options"; tap_menu "View as slides"; shot slides-again 4
 for f in sheet.xlsx prices.csv; do view $f 5; shot "$f" 0; done                             # spreadsheets open in the grid (the viewer passes them on)
 adb shell cp "$DL/prices.csv" "$DL/edit.csv" >/dev/null 2>&1                                  # change a cell of a copy and save it (evidence: the first row printed)
 view edit.csv 5; tap_text "More options"; tap_menu "Change cell…"; adb shell input text "Edited"; shot sheet-edit 1; tap_text OK
