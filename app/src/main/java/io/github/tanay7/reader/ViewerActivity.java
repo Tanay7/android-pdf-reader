@@ -348,7 +348,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** A presentation as its slides or as its text: the file opened again the other way. */
     void slidesOrText() {
         startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                .putExtra("astext", slidesPdf != null).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
+                .putExtra("astext", tv == null).putExtra("temp", getIntent().getBooleanExtra("temp", false))); // the slides (or their drawing): the text
         finish();
     }
 
@@ -1520,6 +1520,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     static void check(Menu m, int id, String title, boolean on) { m.add(0, id, 0, title).setCheckable(true).setChecked(on); }
     boolean pref(String k, boolean def) { return Ui.prefs(this).getBoolean(k, def); }
     @Override public boolean onCreateOptionsMenu(Menu m) {
+        if (pv == null && tv == null) { item(m, SLIDES, "View as text", false); return true; } // slides being drawn: nothing to act on yet
         boolean pdf = pv != null;
         if (pdf && reflow) { // text-only view: back to the pages, text size, read aloud
             bar(m, REFLOW, "Page view", "▤"); bar(m, SMALLER, "Smaller text", "A−"); bar(m, BIGGER, "Larger text", "A+");
@@ -1593,6 +1594,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void toggle(String k, boolean def) { Ui.prefs(this).edit().putBoolean(k, !pref(k, def)).apply(); invalidateOptionsMenu(); }
     void act(int id) {
+        if (pv == null && tv == null && id != SLIDES) return; // slides being drawn
         switch (id) {
             case UNDO: if (pv != null) pv.undo(); else if (editing) tv.onTextContextMenuItem(android.R.id.undo); break;
             case REDO: if (pv != null) pv.redo(); else if (editing) tv.onTextContextMenuItem(android.R.id.redo); break;
@@ -1669,6 +1671,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
     }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
+        if (pv == null && tv == null) return super.onKeyDown(k, e); // slides being drawn
         if (e.isCtrlPressed()) {
             int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_Z ? (e.isShiftPressed() ? REDO : UNDO)
                     : k == KeyEvent.KEYCODE_Y ? REDO : k == KeyEvent.KEYCODE_S ? (e.isShiftPressed() ? SAVEAS : SAVE) : k == KeyEvent.KEYCODE_P ? PRINT : k == KeyEvent.KEYCODE_B ? BMARK : 0;

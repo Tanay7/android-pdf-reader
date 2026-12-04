@@ -44,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
@@ -99,8 +100,10 @@ final class Slides {
         Element root = xml(name);
         if (root == null) return null;
         p = new Part(name, root); parts.put(name, p);
-        String up = rel(p, "/slideLayout", "/slideMaster");
+        // up: a slide's layout, a layout's master (a master links to its layouts too: those are not followed)
+        String up = name.contains("/slideMasters/") ? null : rel(p, name.contains("/slideLayouts/") ? "/slideMaster" : "/slideLayout");
         if (up != null && !up.equals(name)) p.up = part(up);
+        for (Part q = p.up; q != null; q = q.up) if (q == p) { p.up = null; break; } // a damaged file's loop
         Part m = p.master();
         if (m == p) { // a master: its theme and colour map
             Element t = xml(rel(p, "/theme"));
@@ -198,7 +201,10 @@ final class Slides {
         return v != null ? v : 0xFF000000;
     }
     static int hex(String s) { try { return Integer.parseInt(s, 16) & 0xFFFFFF; } catch (Exception e) { return 0; } }
-    static int lin(String s) { return Math.max(0, Math.min(255, Math.round((float) Math.pow(num(s, 0) / 100000f, 1 / 2.2) * 255))); }
+    static int lin(String s) { return srgb(num(s, 0) / 100000f); }
+    /** A colour channel 0-255 in linear light 0-1, and back. */
+    static float linear(int c) { float v = c / 255f; return v <= .04045f ? v / 12.92f : (float) Math.pow((v + .055) / 1.055, 2.4); }
+    static int srgb(float l) { l = Math.max(0, Math.min(1, l)); return clamp(Math.round(255 * (l <= .0031308f ? 12.92f * l : (float) (1.055 * Math.pow(l, 1 / 2.4) - .055)))); }
     static int preset(String s) {
         switch (String.valueOf(s)) {
             case "white": return 0xFFFFFFFF; case "red": return 0xFFFF0000; case "green": return 0xFF008000; case "blue": return 0xFF0000FF;
@@ -219,8 +225,8 @@ final class Slides {
                     hl[1] = Math.max(0, Math.min(1, hl[1])); hl[2] = Math.max(0, Math.min(1, hl[2]));
                     v = hsl(hl[0], hl[1], hl[2], 255); break;
                 }
-                case "tint": hl = null; v = each(v, ch -> Math.round(ch * x + 255 * (1 - x))); break;
-                case "shade": hl = null; v = each(v, ch -> Math.round(ch * x)); break;
+                case "tint": hl = null; v = each(v, ch -> srgb(linear(ch) * x + 1 - x)); break; // as PowerPoint: in linear light
+                case "shade": hl = null; v = each(v, ch -> srgb(linear(ch) * x)); break;
                 default:
             }
         }
@@ -833,7 +839,7 @@ final class Slides {
             for (Element k : kids(para)) {
                 String n = k.getLocalName();
                 if (!n.equals("r") && !n.equals("fld") && !n.equals("br")) continue;
-                String t = n.equals("br") ? "\n" : String.valueOf(text(kid(k, "t")));
+                String t = n.equals("br") ? "\n" : Objects.toString(text(kid(k, "t")), "");
                 if (n.equals("fld") && "slidenum".equals(at(k, "type"))) t = String.valueOf(slide + 1);
                 runs.set(0, kid(k, "rPr"));
                 if ("all".equals(attr(runs, "cap"))) t = t.toUpperCase(Locale.getDefault());

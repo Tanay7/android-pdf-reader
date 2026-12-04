@@ -67,6 +67,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2") // JVM unit tests only, not in the APK
 }
+// With -PslideShots: slides drawn to pictures on the computer (Robolectric's Android graphics), to compare with
+// PowerPoint or LibreOffice. Only for that check: not in normal builds, the tests CI runs, or the APK.
+if (providers.gradleProperty("slideShots").isPresent) {
+    dependencies { testImplementation("org.robolectric:robolectric:4.18.1") }
+    android.sourceSets.getByName("test").java.directories.add("src/slideshots/java")
+}
 
 /**
  * Puts the app's ART profile where Android reads it while it installs the APK: assets/art-profile/baseline.prof
