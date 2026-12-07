@@ -93,6 +93,7 @@ public class SlidesTest {
         assertEquals("7", Slides.autonum("arabicPlain", 7));
         assertEquals("▪", Slides.symbol("§", "Wingdings"));
         assertEquals("✔", Slides.symbol("ü", "Wingdings"));
+        assertEquals("\u25C6", Slides.symbol("w", "Wingdings")); assertEquals("\u25C6", Slides.symbol("u", "Wingdings")); assertEquals("\u2605", Slides.symbol("\u00AB", "Wingdings"));
         assertEquals("•", Slides.symbol("·", "Symbol"));
         assertEquals("–", Slides.symbol("–", "Arial"));
         assertEquals("•", Slides.symbol(null, null));

@@ -1070,6 +1070,9 @@ final class Slides {
         if (f.startsWith("wingdings")) switch (c) {
             case '\u00A7': return "\u25AA"; case 'l': return "\u25CF"; case 'n': return "\u25A0"; case 'q': return "\u274F"; case 'v': return "\u2756";
             case '\u00D8': return "\u27A2"; case '\u00FC': return "\u2714"; case 'o': return "\u25A1"; case '\u00E0': return "\u2794"; case '\u00A8': return "\u25FB";
+            case 'u': case 'w': case 's': case 't': return "\u25C6"; // the diamond, and the medium diamond and lozenges drawn as it
+            case 'm': return "\u274D"; case 'r': return "\u2752"; case '\u00AA': return "\u2726"; case '\u00AB': return "\u2605";
+            case '\u00F0': return "\u21E8"; case '\u00FD': return "\u2612"; case '\u00FE': return "\u2611";
             default: return "\u25AA";
         }
         if (f.startsWith("symbol") && c == '\u00B7') return "\u2022";
