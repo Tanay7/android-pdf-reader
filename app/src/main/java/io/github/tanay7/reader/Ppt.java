@@ -71,6 +71,8 @@ final class Ppt implements Slides.Src {
     private final ByteBuffer b;
     private final HashMap<Integer, Integer> persist = new HashMap<>();
     private int docHf = -1; // the document's headers and footers for slides
+    private final ArrayList<String> bulletPics = new ArrayList<>(); // the document's picture bullets ("___PPT9" tag), as parts, by the number paragraphs name them with
+    private final HashMap<String, int[][]> outline9 = new HashMap<>(); // the slides' outline texts' picture bullets and numbering, by slide id and text kind
     private final HashMap<String, byte[]> parts = new HashMap<>();
     private final HashMap<String, int[]> later = new HashMap<>(); // slides and notes, made when read: {0 a slide / 1 its notes, index}
     private final LinkedHashMap<String, byte[]> made = new LinkedHashMap<>(16, .75f, true); // those made last
@@ -119,12 +121,13 @@ final class Ppt implements Slides.Src {
     /** A level of a master's text style. */
     static final class Lv { final Pf pf = new Pf(); final Cf cf = new Cf(); }
     /** A text: its kind (0 title, 1 body, 2 notes, 4 other, 5 subtitle, 6 centred title, 7 half body, 8 quarter body), characters, style and ruler records, slide number fields. */
-    static final class Txt { int type = 4, style = -1, ruler = -1, len = -1; String s = ""; final HashSet<Integer> fields = new HashSet<>(); } // len: the text its style records were written for, when s replaced it
+    static final class Txt { int type = 4, style = -1, ruler = -1, len = -1; String s = ""; final HashSet<Integer> fields = new HashSet<>(); int[][] pp9; } // len: the text its style records were written for, when s replaced it; pp9: an outline text's picture bullets and numbering
     /** An entry of a slide list (SlideListWithText): the record it names, its id, and the texts after it. */
     static final class Entry { int ref, id; final ArrayList<Txt> texts = new ArrayList<>(); }
     /** A master: a main one, or a title master (shown as a layout over its main master). */
     static final class Master {
         int at = -1, id, flags, ref; boolean title; Master main; int[] scheme; final Lv[][] styles = new Lv[9][]; List<Txt> texts = new ArrayList<>(); String part, layout;
+        int[][][] ext = new int[9][][]; // its picture bullets and numbering by text kind and level (pf9)
         Master main() { return title && main != null ? main : this; }
         int[] colors() { return title && main != null && ((flags & 2) != 0 || scheme == null) ? main.colors() : scheme != null ? scheme : SCHEME; }
     }
@@ -233,6 +236,17 @@ final class Ppt implements Slides.Src {
     // ---------- the document ----------
     private void read(int d) {
         docHf = kid(d, 0x0FD9, 3);
+        for (int c : recs(ppt9(kid(kid(d, 0x07D0), 0x1388)))) if (type(c) == 0x0FAE) { // OutlineTextProps9: for a slide and text kind (OutlineTextPropsHeaderExAtom), its StyleTextProp9Atom
+            int head = -1;
+            for (int e : kids(c)) if (type(e) == 0x0FAF) head = end(e) - e >= 16 ? e : -1; else if (type(e) == 0x0FAC && head >= 0) { outline9.putIfAbsent(b.getInt(head + 8) + "/" + b.getInt(head + 12), entries9(e)); head = -1; }
+        } else if (type(c) == 0x07F8) for (int e : kids(c)) if (type(e) == 0x07F9) { // BlipCollection9: BlipEntity9Atoms
+            String n = null;
+            try {
+                long[] w = end(e) - e >= 18 ? blip(p, e + 10, 0) : null; // past the two picture kinds, a picture record
+                if (w != null) { n = "ppt/media/bullet" + bulletPics.size() + (w[3] != 0 ? ".bmp" : w[4] == 0xF01E ? ".png" : ".jpeg"); media.put(n, w); }
+            } catch (RuntimeException ex) { n = null; }
+            bulletPics.add(n);
+        }
         int da = kid(d, 0x03E9);
         if (da >= 0 && end(da) - da >= 16) { long x = b.getInt(da + 8), y = b.getInt(da + 12); if (x > 0 && y > 0 && x < 1 << 20 && y < 1 << 20) { w = x; h = y; } }
         int env = kid(d, 0x03F2), k = 0;
@@ -264,6 +278,7 @@ final class Ppt implements Slides.Src {
             if (sa >= 0 && end(sa) - sa >= 30) { m.ref = b.getInt(sa + 20); m.flags = u16(sa + 28); }
             m.scheme = scheme(o);
             for (int r : kids(o)) if (type(r) == 0x0FA3 && inst(r) < 9) m.styles[inst(r)] = levels(r);
+            m.ext = ext9(ppt9(kid(o, 0x1388)));
             masters.add(m);
         }
         Master first = null;
@@ -274,6 +289,8 @@ final class Ppt implements Slides.Src {
             Integer o = persist.get(e.ref);
             if (o == null || !ok(o) || type(o) != 0x03EE) continue;
             Sl s = new Sl(); s.at = o; s.texts = e.texts; s.m = first; s.flags = 7;
+            HashSet<Integer> kinds = new HashSet<>();
+            for (Txt t : e.texts) if (kinds.add(t.type)) t.pp9 = outline9.get(e.id + "/" + t.type);
             int sa = kid(o, 0x03EF);
             if (sa >= 0 && end(sa) - sa >= 30) {
                 int mr = b.getInt(sa + 20), nr = b.getInt(sa + 24);
@@ -645,38 +662,78 @@ final class Ppt implements Slides.Src {
         else { fill(o, op, cx); line(o, op, cx, op.bit(0x1FF, 3, true)); shadow(o, op, cx); }
         o.append("</p:spPr>");
         if (word != null) wordArt(o, op, word, cx);
-        else if (t != null) { cx.num = pp9(sp); body(o, t, op, cx); cx.num = null; }
+        else if (t != null) { cx.num = pp9(sp); if (cx.num == null) cx.num = t.pp9; body(o, t, op, cx); cx.num = null; }
         o.append("</p:sp>");
     }
-    /** A shape's numbered lists (the StyleTextProp9Atom of the "___PPT9" tag in its client data), by the number its text runs name: {scheme, first number}, or null for none. */
+    /** A shape's picture bullets and numbered lists (the StyleTextProp9Atom of the "___PPT9" tag in its client data), by the number its text runs name (pf9), or null for none. */
     private int[][] pp9(int sp) {
-        for (int tags : kids(kid(sp, 0xF011))) if (type(tags) == 0x1388) for (int tag : kids(tags)) {
-            int name = kid(tag, 0x0FBA), data = kid(tag, 0x138B), a = -1;
-            if (type(tag) != 0x138A || name < 0 || data < 0 || !"___PPT9".equals(str16(name + 8, end(name) - name - 8, true))) continue;
-            for (int q = data + 8, e = end(data); a < 0 && q + 8 <= e; q = end(q)) if (type(q) == 0x0FAC) a = q; // the blob holds records, but is no container
-            ArrayList<int[]> l = new ArrayList<>();
-            int q = a + 8, e = end(a);
+        for (int tags : kids(kid(sp, 0xF011))) if (type(tags) == 0x1388) for (int q : recs(ppt9(tags))) if (type(q) == 0x0FAC) return entries9(q);
+        return null;
+    }
+    /** A StyleTextProp9Atom's entries (pf9), by the number text runs name them with. */
+    private int[][] entries9(int a) {
+        ArrayList<int[]> l = new ArrayList<>();
+        int q = a + 8, e = end(a);
+        try {
+            while (q + 12 <= e) {
+                int[] x = pf9(q, e); q = x[5];
+                int c = i32(q, e); q += 4; // TextCFException9
+                if ((c & ~0x100000) != 0) break;
+                if (c != 0) q += 4;
+                int si = i32(q, e); q += 4; // TextSIException
+                if ((si & ~0x267) != 0) break;
+                for (int k : new int[]{1, 2, 4, 0x40}) if ((si & k) != 0) q += 2;
+                if ((si & 0x20) != 0) q += 4;
+                if ((si & 0x200) != 0) q += 4 + 4 * Math.max(0, i32(q, e));
+                if (q > e) break;
+                l.add(x);
+            }
+        } catch (IndexOutOfBoundsException ex) { }
+        return l.toArray(new int[0][]);
+    }
+    /** A master's picture bullets and numbering (its TextMasterStyle9Atoms): by text kind, the levels' pf9, as LibreOffice reads them. */
+    private int[][][] ext9(int data) {
+        int[][][] out = new int[9][][];
+        for (int r : recs(data)) if (type(r) == 0x0FAD && inst(r) < 9) {
+            int q = r + 8, e = end(r);
+            int[][] lv = new int[5][];
             try {
-                while (q + 12 <= e) {
-                    int m = i32(q, e), auto = 0, scheme = 3, start = 1; q += 4; // TextPFException9: as Apache POI and LibreOffice read it
-                    if ((m & 0x800000) != 0) q += 2; // a picture bullet
-                    if ((m & 0x2000000) != 0) { auto = u16(q, e); q += 2; }
-                    if ((m & 0x1000000) != 0) { scheme = u16(q, e); start = (short) u16(q + 2, e); q += 4; }
+                int n = Math.min(5, u16(q, e)); q += 2;
+                for (int i = 0; i < n; i++) {
+                    int[] x = pf9(q, e); q = x[5];
+                    if ((x[0] & ~0x3800000) != 0) break; // not one this reads
                     int c = i32(q, e); q += 4; // TextCFException9
                     if ((c & ~0x100000) != 0) break;
                     if (c != 0) q += 4;
-                    int si = i32(q, e); q += 4; // TextSIException
-                    if ((si & ~0x267) != 0) break;
-                    for (int k : new int[]{1, 2, 4, 0x40}) if ((si & k) != 0) q += 2;
-                    if ((si & 0x20) != 0) q += 4;
-                    if ((si & 0x200) != 0) q += 4 + 4 * Math.max(0, i32(q, e));
                     if (q > e) break;
-                    l.add(auto != 0 ? new int[]{scheme, start} : null);
+                    lv[i] = x;
                 }
             } catch (IndexOutOfBoundsException ex) { }
-            return l.toArray(new int[0][]);
+            out[inst(r)] = lv;
         }
-        return null;
+        return out;
+    }
+    /** A TextPFException9 at q, as Apache POI and LibreOffice read it: {mask, picture bullet (-1: none), numbered, scheme, first number, where it ends}. */
+    private int[] pf9(int q, int e) {
+        int m = i32(q, e), pic = -1, auto = 0, scheme = 3, start = 1; q += 4;
+        if ((m & 0x800000) != 0) { pic = (short) u16(q, e); q += 2; }
+        if ((m & 0x2000000) != 0) { auto = u16(q, e); q += 2; }
+        if ((m & 0x1000000) != 0) { scheme = u16(q, e); start = (short) u16(q + 2, e); q += 4; }
+        return new int[]{m, pic, auto, scheme, start, q};
+    }
+    /** The data of a ProgTags container's "___PPT9" tag (what PowerPoint 2000 added), or -1. */
+    private int ppt9(int tags) {
+        for (int tag : kids(tags)) {
+            int name = kid(tag, 0x0FBA), data = kid(tag, 0x138B);
+            if (type(tag) == 0x138A && name >= 0 && data >= 0 && "___PPT9".equals(str16(name + 8, end(name) - name - 8, true))) return data;
+        }
+        return -1;
+    }
+    /** The records in a tag's data, which holds records but is no container. */
+    private List<Integer> recs(int data) {
+        ArrayList<Integer> out = new ArrayList<>();
+        if (data >= 0) for (int q = data + 8, e = end(data); q + 8 <= e; q = end(q)) out.add(q);
+        return out;
     }
     /** What a slide shows in its master's date, slide number and footer places (its own HeadersFooters, else the document's): {date, "" for the number, footer}, null where it shows none. */
     private String[] footers(Sl s) {
@@ -992,7 +1049,9 @@ final class Ppt implements Slides.Src {
             o.append("<a:p>");
             int fi = run(cr, ps), rt = 0;
             if (fi >= 0) for (int k = 10; k < 14; k++) rt |= cfs.get(fi).get(k, 0) << k - 10;
-            ppr(o, f, lvl, cx, cx.num != null && rt < cx.num.length ? cx.num[rt] : null);
+            Master em = cx.m == null ? null : cx.m.ext[t.type >= 0 && t.type < 9 ? t.type : 4] != null ? cx.m : cx.m.main();
+            int[][] ml = em == null || t.type < 0 || t.type >= 9 ? null : em.ext[t.type];
+            ppr(o, f, lvl, cx, cx.num != null && rt < cx.num.length ? cx.num[rt] : null, ml != null && lvl < ml.length ? ml[lvl] : null);
             for (int i = ps; i < pe; ) {
                 int ci = run(cr, i), ce = ci >= 0 && ci < cr.size() - 1 ? cr.get(ci)[1] : n + 1; // the last run goes on to the end
                 Cf c = cf(ci >= 0 ? cfs.get(ci) : null, chain);
@@ -1063,7 +1122,8 @@ final class Ppt implements Slides.Src {
         } catch (IndexOutOfBoundsException ex) { }
         return r;
     }
-    private void ppr(StringBuilder o, Pf f, int lvl, Ctx cx, int[] num) {
+    /** A paragraph's looks; x and y: its own and its master level's picture bullet and numbering (pf9), either null. */
+    private void ppr(StringBuilder o, Pf f, int lvl, Ctx cx, int[] x, int[] y) {
         int marL = Math.max(0, f.get(8, 0)), bu = Math.max(0, f.get(10, 0)), al = f.get(11, 0);
         o.append("<a:pPr marL=\"").append(Math.round(marL * MU)).append("\" indent=\"").append(Math.round((bu - marL) * MU)).append('"');
         if (lvl > 0) o.append(" lvl=\"").append(lvl).append('"');
@@ -1074,7 +1134,16 @@ final class Ppt implements Slides.Src {
             int sz = f.get(3, 0) != 0 ? f.get(6, 0) : 0;
             if (sz > 0) o.append("<a:buSzPct val=\"").append(Math.max(25, Math.min(400, sz)) * 1000).append("\"/>");
             else if (sz < 0) o.append("<a:buSzPts val=\"").append(Math.min(4000, -sz) * 100).append("\"/>");
-            if (num != null) { o.append("<a:buAutoNum type=\"").append(num[0] >= 0 && num[0] < ANM.length ? ANM[num[0]] : "arabicPeriod").append("\" startAt=\"").append(Math.max(1, num[1])).append("\"/></a:pPr>"); return; }
+            // as LibreOffice merges them: the paragraph's own, else its master level's (but no master picture once the paragraph says whether it is numbered)
+            int xm = x != null ? x[0] : 0, pic = (xm & 0x800000) != 0 ? x[1] : -1, auto = (xm & 0x2000000) != 0 ? x[2] : 0, scheme = (xm & 0x1000000) != 0 ? x[3] : 3, start = (xm & 0x1000000) != 0 ? x[4] : 1;
+            if (y != null) {
+                if ((xm & 0x2800000) == 0 && (y[0] & 0x800000) != 0) pic = y[1];
+                if ((xm & 0x2000000) == 0 && (y[0] & 0x2000000) != 0) auto = y[2];
+                if ((xm & 0x1000000) == 0 && (y[0] & 0x1000000) != 0) { scheme = y[3]; start = y[4]; }
+            }
+            String pp = pic >= 0 && pic < bulletPics.size() ? bulletPics.get(pic) : null;
+            if (pp != null) { o.append("<a:buBlip><a:blip r:embed=\"").append(cx.rel("image", "../media/" + name(pp))).append("\"/></a:buBlip></a:pPr>"); return; }
+            if (auto != 0) { o.append("<a:buAutoNum type=\"").append(scheme >= 0 && scheme < ANM.length ? ANM[scheme] : "arabicPeriod").append("\" startAt=\"").append(Math.max(1, start)).append("\"/></a:pPr>"); return; }
             String font = f.get(1, 0) != 0 && f.has(4) ? fonts.get(f.v[4]) : null;
             if (font != null && !font.isEmpty()) { o.append("<a:buFont typeface=\""); esc(o, font); o.append("\"/>"); }
             int ch = f.get(7, 0x2022);

@@ -965,9 +965,10 @@ final class Slides {
             Element bu = null; for (Element q : chain) { if (q == null) continue; for (String k : new String[]{"buNone", "buChar", "buAutoNum", "buBlip"}) if (bu == null) bu = kid(q, k); if (bu != null) break; }
             if (lvl != lastLvl) { if (lvl > lastLvl) for (int i = lvl; i < 9; i++) auto[i] = 0; lastLvl = lvl; }
             if (bu != null && !empty && !bu.getLocalName().equals("buNone")) {
-                String sym = null;
+                String sym = null; Bitmap pic = null;
                 if (bu.getLocalName().equals("buChar")) sym = symbol(at(bu, "char"), pattrEl(chain, "buFont", "typeface"));
                 else if (bu.getLocalName().equals("buAutoNum")) { int n = (int) num(at(bu, "startAt"), 1) + auto[lvl]++; sym = autonum(at(bu, "type"), n); }
+                else if (bu.getLocalName().equals("buBlip") && (pic = picture(p, kid(bu, "blip"), new RectF(0, 0, size, size))) != null) sym = "";
                 else sym = "\u2022";
                 if (sym != null) {
                     TextPaint tp = textPaint();
@@ -982,7 +983,10 @@ final class Slides {
                     tp.setTextSize(bsz);
                     tp.setTypeface(bu.getLocalName().equals("buAutoNum") && firstFace != null ? firstFace : Typeface.DEFAULT);
                     ps2.bullet = sym; ps2.paint = tp; ps2.at = Math.max(0, marL + ind);
-                    ps2.first = Math.max(marL, ps2.at + tp.measureText(sym) + size * .25f); ps2.rest = marL;
+                    if (pic != null) { // a picture bullet: as high as LibreOffice draws them (0.72 of the bullet size), centred on the capitals
+                        ps2.pic = pic; ps2.ph = bsz * .72f; ps2.pw = ps2.ph * pic.getWidth() / Math.max(1, pic.getHeight()); ps2.mid = size * .35f; tp.setFilterBitmap(true);
+                    }
+                    ps2.first = Math.max(marL, ps2.at + (pic != null ? ps2.pw : tp.measureText(sym)) + size * .25f); ps2.rest = marL;
                 }
             } else { ps2.first = Math.max(0, marL + ind); ps2.rest = marL; }
             // spacing
@@ -1089,10 +1093,11 @@ final class Slides {
     }
     /** A paragraph's margins, bullet and spacing. */
     static final class Para implements LeadingMarginSpan, LineHeightSpan {
-        String bullet; TextPaint paint; float at, first, rest, line = 1, pts, before, after;
+        String bullet; TextPaint paint; Bitmap pic; float at, first, rest, line = 1, pts, before, after, pw, ph, mid; // pic: a picture bullet, pw by ph, its middle mid above the baseline
         @Override public int getLeadingMargin(boolean f) { return Math.round(f ? first : rest); }
         @Override public void drawLeadingMargin(Canvas c, Paint p, int x, int dir, int top, int baseline, int bottom, CharSequence text, int start, int end, boolean f, Layout l) {
             if (bullet == null || !f || !(text instanceof Spanned) || ((Spanned) text).getSpanStart(this) != start) return;
+            if (pic != null) { float px = x + dir * at - (dir < 0 ? pw : 0), py = baseline - mid - ph / 2; c.drawBitmap(pic, null, new RectF(px, py, px + pw, py + ph), paint); return; }
             c.drawText(bullet, x + dir * at, baseline, paint);
         }
         @Override public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lh, Paint.FontMetricsInt fm) {

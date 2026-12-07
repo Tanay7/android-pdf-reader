@@ -182,6 +182,18 @@ public class SlidesTest {
         try { Ppt.open(java.util.Map.of("Current User", new byte[4])); fail(); } catch (IOException e) { assertEquals("not a PowerPoint 97-2003 file", e.getMessage()); }
         try { Ppt.open(java.util.Map.of("PowerPoint Document", new byte[64], "Current User", new byte[15])); fail(); } catch (IOException e) { assertEquals("a PowerPoint 95 or older file", e.getMessage()); }
     }
+    @Test public void oldPowerPointPictureBullets() throws IOException {
+        Slides.Src p = ppt("bullets.ppt"); // our own deck with picture bullets, as LibreOffice saves it in the PowerPoint 97-2003 format
+        assertEquals("Picture bullets", Slides.open(p).title(0));
+        String x = part(p, "ppt/slides/slide1.xml"), rels = part(p, "ppt/slides/_rels/slide1.xml.rels");
+        assertEquals(2, x.split("<a:buBlip><a:blip r:embed=\"", -1).length - 1); // the pictures the shape's StyleTextProp9Atom names
+        assertEquals(1, x.split("<a:buChar ", -1).length - 1);
+        String id = x.substring(x.indexOf("<a:buBlip><a:blip r:embed=\"") + 27, x.indexOf("\"/></a:buBlip>"));
+        assertTrue(rels.contains("Id=\"" + id + "\"") && rels.contains("Target=\"../media/bullet0.png\""));
+        byte[] png; try (java.io.InputStream in = p.open("ppt/media/bullet0.png")) { png = in.readAllBytes(); } // from the document's BlipCollection9
+        assertEquals(p.size("ppt/media/bullet0.png"), png.length);
+        assertEquals("\u0089PNG", new String(png, 0, 4, StandardCharsets.ISO_8859_1));
+    }
     @Test public void oldPowerPointSlideNumbersInTheMastersPlace() throws IOException {
         java.util.Map<String, byte[]> st;
         try (java.io.FileInputStream in = new java.io.FileInputStream(testdata("show.ppt"))) { st = new java.util.HashMap<>(Docs.cfb(PdfLite.Buf.map(in.getChannel()))); }
