@@ -103,9 +103,8 @@ final class Rich {
             case Docs.INDENT: { int[] v = (int[]) m.data; return new Indent(doc, v[0] / 20f, v[1] / 20f); }
             case Docs.PICTURE: {
                 Docs.Pic p = (Docs.Pic) m.data; byte[] d = r.parts.get(p.part);
-                if (d == null || budget[0] <= 0) return null;
-                Bitmap bm = picture(p, d, r.parts.get("theme"), screen);
-                if (bm == null) return null;
+                Bitmap bm = d == null || budget[0] <= 0 ? null : picture(p, d, r.parts.get("theme"), screen);
+                if (bm == null) return new Gone(); // its U+FFFC stays, unseen: the text after it keeps its place
                 budget[0] -= bm.getAllocationByteCount();
                 return new Pic(doc, bm, p.w, p.h);
             }
@@ -165,9 +164,14 @@ final class Rich {
         }
         @Override public void drawLeadingMargin(Canvas c, Paint p, int x, int dir, int top, int baseline, int bottom, CharSequence text, int start, int end, boolean first, Layout l) { }
     }
-    /** A picture or chart on its U+FFFC: its size in the document, at most the view's width. */
+    /** A picture that can't be shown: nothing, in place of its U+FFFC. */
+    static final class Gone extends ReplacementSpan {
+        @Override public int getSize(Paint p, CharSequence text, int start, int end, Paint.FontMetricsInt fm) { return 0; }
+        @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint p) { }
+    }
+    /** A picture or chart on its U+FFFC: its size in the document, at most the view's width (or its table cell's). */
     static final class Pic extends ReplacementSpan implements Bound {
-        final Doc doc; final Bitmap bm; final float w, h; final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Doc doc; final Bitmap bm; final float w, h; final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG); int max;
         Pic(Doc doc, Bitmap bm, float w, float h) {
             this.doc = doc; this.bm = bm;
             if (!(w > 0 && h > 0)) { w = bm.getWidth() * .75f; h = bm.getHeight() * .75f; } // as at 96 dots an inch
@@ -175,7 +179,7 @@ final class Rich {
         }
         @Override public Doc doc() { return doc; }
         float[] size() {
-            float pw = Math.max(1, doc.px(w)), ph = Math.max(1, doc.px(h)), max = doc.width();
+            float pw = Math.max(1, doc.px(w)), ph = Math.max(1, doc.px(h)), max = this.max > 0 ? Math.min(this.max, doc.width()) : doc.width();
             if (pw > max) { ph *= max / pw; pw = max; }
             return new float[]{pw, ph};
         }
@@ -198,7 +202,8 @@ final class Rich {
         StaticLayout[] lay; float[] x, w; float width, pad; int height; String key;
         Row(Doc doc, Docs.Row row, int at, List<Object[]> spans) { this.doc = doc; this.row = row; this.at = at; this.spans = spans; }
         @Override public Doc doc() { return doc; }
-        void layout(CharSequence text, Paint paint) {
+        /** The cells laid out, for the row's text starting at from (where the span is now). */
+        void layout(CharSequence text, int from0, Paint paint) {
             int n = row.cells.size(), cols = 0; for (Docs.Cell c : row.cells) cols += c.span;
             int[] g = row.grid.length >= cols ? row.grid : new int[0];
             float total = 0; for (int i = 0; i < cols && i < g.length; i++) total += Math.max(0, g[i]);
@@ -212,7 +217,8 @@ final class Rich {
                 if (total > 0) { for (int k = col; k < col + c.span && k < g.length; k++) cw += Math.max(0, g[k]); cw = cw / total * width; }
                 else cw = width * c.span / Math.max(1, cols);
                 col += c.span; x[i] = cx; w[i] = cw; cx += cw;
-                SpannableStringBuilder t = new SpannableStringBuilder(text, Math.min(c.start, text.length()), Math.min(c.end, text.length()));
+                int cs = Math.min(from0 + c.start - at, text.length()), ce = Math.min(from0 + c.end - at, text.length());
+                SpannableStringBuilder t = new SpannableStringBuilder(text, cs, Math.max(cs, ce));
                 for (Row o : t.getSpans(0, t.length(), Row.class)) t.removeSpan(o); // this row's own span, copied with the text
                 int from = c.start - at;
                 for (Object[] s : spans) {
@@ -223,6 +229,7 @@ final class Rich {
                 TextPaint tp = new TextPaint(paint);
                 if (c.fill != 0 && contrast(tp.getColor(), c.fill) < 3) tp.setColor(on(c.fill));
                 int lw = Math.max(1, Math.round(cw - 2 * pad));
+                for (Pic q : t.getSpans(0, t.length(), Pic.class)) q.max = lw;
                 lay[i] = StaticLayout.Builder.obtain(t, 0, t.length(), tp, lw).setIncludePad(false).build();
                 if (!c.merged) height = Math.max(height, lay[i].getHeight());
             }
@@ -231,12 +238,12 @@ final class Rich {
         }
         String key(Paint p) { return doc.width() + "/" + p.getTextSize() + "/" + p.getColor(); }
         @Override public int getSize(Paint p, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
-            layout(text, p);
+            layout(text, start, p);
             if (fm != null) { Paint.FontMetricsInt f = p.getFontMetricsInt(); fm.descent = fm.bottom = f.descent; fm.ascent = fm.top = -(height - f.descent); }
             return Math.round(width);
         }
         @Override public void draw(Canvas c, CharSequence text, int start, int end, float x0, int top, int y, int bottom, Paint p) {
-            if (lay == null || !key(p).equals(key)) layout(text, p); // the view's text colour is set only for drawing
+            if (lay == null || !key(p).equals(key)) layout(text, start, p); // the view's text colour is set only for drawing
             Paint f = new Paint(); Paint line = new Paint(); line.setStyle(Paint.Style.STROKE); line.setStrokeWidth(Math.max(1, p.getTextSize() / 24));
             line.setColor(row.border != 0 ? row.border : 0);
             for (int i = 0; i < lay.length; i++) {
