@@ -129,31 +129,34 @@ for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || { echo "FAIL
 grep "LeanReader: chart: " logcat.txt && { echo "FAIL: a chart could not be drawn"; exit 1; }
 c=$(python3 scripts/colours.py "$(ls shots/*-charts.ppt.png | tail -1)" 4F81BD C0504D 9BBB59 2>&1); echo "charts.ppt colours: $c" # its charts are EMF pictures
 python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['C0504D']) > 100 and int(d['9BBB59']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: charts.ppt's charts (EMF pictures) were not drawn"; exit 1; }
-# v3.13: slide text editing: the first slide's title tapped, " edited" typed, saved; the saved file is checked
-adb shell cp "$DL/slides.pptx" "$DL/edit.pptx"
-view edit.pptx 6; tap_text "More options"; tap_menu "Edit text"; sleep 1
-read -r X0 Y0 X1 Y1 <<< "$(ui | python3 scripts/uinode.py --view)"
-DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
-if [ -n "$X1" ] && [ -n "$DEN" ]; then
-  XY=$(python3 -c "
+# v3.13: slide text editing: a copy of slides.pptx and one of the old show.ppt; the first slide's title tapped, " edited" typed, saved; the saved file checked
+# slide_tap SLIDES HEIGHT/WIDTH FRACTION_DOWN: a tap in the middle of the first slide, so far down it (the slides view's layout: 10 dp margins and gaps)
+slide_tap() {
+  read -r X0 Y0 X1 Y1 <<< "$(ui | python3 scripts/uinode.py --view)"
+  DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
+  [ -n "$X1" ] && [ -n "$DEN" ] || { echo "slide-edit: the slides view was not found"; return 1; }
+  adb shell input tap $(python3 -c "
+n, ar, fy = $1, $2, $3
 vw, vh, d = $X1 - $X0, $Y1 - $Y0, $DEN
-m = round(10 * d / 160); ar = 405 / 720
+m = round(10 * d / 160)
 fw = min(vw - 2 * m, (vh - 2 * m) / ar); fh = fw * ar
-oy = max(0, (vh - (2 * m + 2 * fh + m)) / 2); ox = max(0, (vw - (fw + 2 * m)) / 2)
-print(round($X0 + ox + m + fw / 2), round($Y0 + oy + m + fh * .12))")  # the middle of the title box (4-21% down the slide)
-  adb shell input tap $XY; sleep 2; shot slide-edit-dialog 0
+oy = max(0, (vh - (2 * m + n * fh + (n - 1) * m)) / 2); ox = max(0, (vw - (fw + 2 * m)) / 2)
+print(round($X0 + ox + m + fw / 2), round($Y0 + oy + m + fh * fy))")
+}
+slide_edit() { # FILE COPY SLIDES HEIGHT/WIDTH FRACTION_DOWN TITLE PART_TEXT
+  adb shell cp "$DL/$1" "$DL/$2"
+  view "$2" 6; tap_text "More options"; tap_menu "Edit text"; sleep 1
+  slide_tap "$3" "$4" "$5" || return 0
+  sleep 2; shot "edit-$2-dialog" 0
   adb shell input keyevent KEYCODE_MOVE_END; adb shell input text "%sedited"; tap_menu OK; sleep 2
-  tap_text "More options"; tap_menu Save; sleep 4; shot slide-edit-saved 0
-  rm -f edit-saved.pptx; adb pull "$DL/edit.pptx" edit-saved.pptx >/dev/null 2>&1
-  if [ -s edit-saved.pptx ]; then
-    python3 -c "
-import sys, zipfile
-x = zipfile.ZipFile(sys.argv[1]).read('ppt/slides/slide1.xml').decode()
-ok = '<a:t>First slide edited</a:t>' in x
-print('slide-edit: the title saved as \"First slide edited\"' if ok else 'slide-edit: the edited title NOT in the saved file')
-sys.exit(0 if ok else 1)" edit-saved.pptx || { echo "FAIL: the slide's edited text was not saved"; exit 1; }
-  else echo "slide-edit: the saved file could not be copied from the device to check"; fi
-else echo "slide-edit: the slides view was not found"; fi
+  tap_text "More options"; tap_menu Save; sleep 5; shot "edit-$2-saved" 0
+  rm -f "saved-$2"; adb pull "$DL/$2" "saved-$2" >/dev/null 2>&1
+  if [ -s "saved-$2" ]; then
+    python3 scripts/slidetext.py "saved-$2" "$6 edited" && echo "slide-edit: $2 saved with \"$6 edited\"" || { echo "FAIL: $2's edited title was not in the saved file"; exit 1; }
+  else echo "slide-edit: $2 could not be copied from the device to check"; fi
+}
+slide_edit slides.pptx edit.pptx 2 0.5625 0.12 "First slide"
+slide_edit show.ppt edit.ppt 4 0.75 0.42 "Welcome"
 view show.pptx 5
 tap_text "More options"; tap_menu "Speaker notes"; shot slides-notes 3
 tap_text "More options"; tap_menu "Play from the start"; shot show-1 3

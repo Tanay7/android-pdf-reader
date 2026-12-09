@@ -359,4 +359,42 @@ public class SlidesTest {
         assertEquals("<p:txBody><a:bodyPr/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody>", SlideText.apply("<p:txBody><a:bodyPr/></p:txBody>", "x"));
         for (String e : new String[]{"", "a\nb", "Hello big world & you", BR + "\n\n" + BR}) Word.wellFormedOrThrow(SlideText.apply(TX, e).replace("<p:txBody>", "<p:txBody xmlns:p=\"p\" xmlns:a=\"a\">"));
     }
+
+    static Ppt pptOf(File f) throws IOException { try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { return (Ppt) Ppt.open(Docs.cfb(PdfLite.Buf.map(in.getChannel()))); } }
+    /** Text box k of slide part in f changed to text, saved into f as the app saves it. */
+    static void pptEdit(File f, String part, int k, String text) throws IOException {
+        Ppt p = pptOf(f); String x = part(p, part), tx = Ppt.txBodies(x).get(k);
+        byte[][] st = p.save(java.util.Map.of(part, x.replace(tx, SlideText.apply(tx, text)).getBytes(StandardCharsets.UTF_8)));
+        Cfb.replace(f, java.util.Map.of("PowerPoint Document", st[0], "Current User", st[1]));
+    }
+    @Test public void oldPowerPointTextSavedInPlace() throws IOException {
+        File f = File.createTempFile("edit", ".ppt"); f.deleteOnExit();
+        java.nio.file.Files.copy(testdata("show.ppt").toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        long before = f.length();
+        pptEdit(f, "ppt/slides/slide1.xml", 0, "Welcome back");                    // the title: text of the slide list
+        pptEdit(f, "ppt/slides/slide1.xml", 1, "A slide show test, saved twice"); // a second save, after the first
+        pptEdit(f, "ppt/slides/slide3.xml", 3, "Pears");                           // a table cell: a shape's own text
+        Ppt p = pptOf(f);
+        List<String> b = Ppt.txBodies(part(p, "ppt/slides/slide1.xml")), c = Ppt.txBodies(part(p, "ppt/slides/slide3.xml"));
+        assertEquals("Welcome back", SlideText.lines(b.get(0))); assertEquals("A slide show test, saved twice", SlideText.lines(b.get(1)));
+        assertEquals("Fruit table", SlideText.lines(c.get(0))); assertEquals("Pears", SlideText.lines(c.get(3))); assertEquals("12", SlideText.lines(c.get(4)));
+        assertTrue(f.length() - before + " bytes added", f.length() - before < 16384); // only the changes were added
+        assertEquals(4, p.count());
+    }
+    @Test public void oldPowerPointTextKeepsItsLooks() throws IOException {
+        File f = File.createTempFile("edit", ".ppt"); f.deleteOnExit();
+        java.nio.file.Files.copy(testdata("shapes.ppt").toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Ppt p0 = pptOf(f); String was = Ppt.txBodies(part(p0, "ppt/slides/slide2.xml")).get(1);
+        String l = SlideText.lines(was);
+        pptEdit(f, "ppt/slides/slide2.xml", 1, l.replace("Second level detail", "Second level detail, changed").replace("Back to the first level\n", "Back to the first level\nA new line here\n"));
+        String now = Ppt.txBodies(part(pptOf(f), "ppt/slides/slide2.xml")).get(1);
+        assertEquals(l.replace("Second level detail", "Second level detail, changed").replace("Back to the first level\n", "Back to the first level\nA new line here\n"), SlideText.lines(now));
+        // each paragraph as it was: the changed one still at the second level, the run after the new line still bold and red
+        List<int[]> ps = SlideText.paras(now), qs = SlideText.paras(was);
+        assertEquals(qs.size() + 1, ps.size());
+        assertEquals(pPr(was, qs.get(1)), pPr(now, ps.get(1)));
+        assertEquals(pPr(was, qs.get(qs.size() - 1)), pPr(now, ps.get(ps.size() - 1)));
+        assertEquals(was.substring(qs.get(qs.size() - 1)[0], qs.get(qs.size() - 1)[1]), now.substring(ps.get(ps.size() - 1)[0], ps.get(ps.size() - 1)[1]));
+    }
+    static String pPr(String tx, int[] para) { return SlideText.parse(tx.substring(para[0], para[1])).ppr; }
 }

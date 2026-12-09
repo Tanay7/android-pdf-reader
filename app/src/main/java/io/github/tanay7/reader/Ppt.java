@@ -76,6 +76,8 @@ final class Ppt implements Slides.Src {
     private final HashMap<String, byte[]> parts = new HashMap<>();
     private final HashMap<String, int[]> later = new HashMap<>(); // slides and notes, made when read: {0 a slide / 1 its notes, index}
     private final LinkedHashMap<String, byte[]> made = new LinkedHashMap<>(16, .75f, true); // those made last
+    private final HashMap<String, List<Txt>> bodies = new HashMap<>(); // a slide part's texts, as its Ctx.bodies
+    private int docAt = -1, lastEdit = -1; // the document record; the newest edit (UserEditAtom), -1 if the edit history is damaged
     private final HashMap<String, long[]> media = new HashMap<>(); // {1: in the Pictures stream / 0: in this one, offset, length, 1: a DIB}
     private final HashMap<Integer, String> pics = new HashMap<>(); // a picture's number: its part (null: none Android can draw)
     private final ArrayList<Integer> bstore = new ArrayList<>();
@@ -121,7 +123,10 @@ final class Ppt implements Slides.Src {
     /** A level of a master's text style. */
     static final class Lv { final Pf pf = new Pf(); final Cf cf = new Cf(); }
     /** A text: its kind (0 title, 1 body, 2 notes, 4 other, 5 subtitle, 6 centred title, 7 half body, 8 quarter body), characters, style and ruler records, slide number fields. */
-    static final class Txt { int type = 4, style = -1, ruler = -1, len = -1; String s = ""; final HashSet<Integer> fields = new HashSet<>(); int[][] pp9; } // len: the text its style records were written for, when s replaced it; pp9: an outline text's picture bullets and numbering
+    static final class Txt {
+        int type = 4, style = -1, ruler = -1, len = -1; String s = ""; final HashSet<Integer> fields = new HashSet<>(); int[][] pp9;
+        int head = -1, chars = -1, owner = -1; final ArrayList<Integer> recs = new ArrayList<>(); // its records, and the slide or document record holding them (for saving)
+    } // len: the text its style records were written for, when s replaced it; pp9: an outline text's picture bullets and numbering
     /** An entry of a slide list (SlideListWithText): the record it names, its id, and the texts after it. */
     static final class Entry { int ref, id; final ArrayList<Txt> texts = new ArrayList<>(); }
     /** A master: a main one, or a title master (shown as a layout over its main master). */
@@ -138,6 +143,7 @@ final class Ppt implements Slides.Src {
         final StringBuilder rels = new StringBuilder(); final HashMap<String, String> ids = new HashMap<>();
         int id = 2, slide; boolean master; int[] scheme = SCHEME; Master m; List<Txt> texts = new ArrayList<>();
         int[][] num; // the numbered lists of the shape being written (pp9)
+        final ArrayList<Txt> bodies = new ArrayList<>(); // the text each text body written shows, in order (null: none that can be saved back)
         String[] hf; // writing a master's date, slide number and footer onto a slide: what it shows in them
         String rel(String type, String target) {
             String k = type + " " + target, r = ids.get(k);
@@ -159,6 +165,7 @@ final class Ppt implements Slides.Src {
         if (whole) { // Current User -> the newest edit -> the persist directory (newer entries win)
             ByteBuffer c = ByteBuffer.wrap(cu).order(ByteOrder.LITTLE_ENDIAN);
             if (c.getInt(12) == 0xF3D1C4DF) throw new IOException("this file is password-protected");
+            lastEdit = c.getInt(16);
             for (int e = c.getInt(16), guard = 0; e != 0; guard++) {
                 if (e < 0 || e > p.length - 28 || type(e) != 0x0FF5 || guard >= 1000) { whole = false; break; }
                 if (docRef < 0) docRef = b.getInt(e + 24);
@@ -169,6 +176,7 @@ final class Ppt implements Slides.Src {
                 e = prev;
             }
         }
+        if (!whole) lastEdit = -1;
         if (!whole) { // a damaged edit history: every persist directory in the file, in order, for what the history does not give
             HashMap<Integer, Integer> all = new HashMap<>(); int last = -1;
             for (int q = 0; q + 8 <= p.length; ) {
@@ -189,6 +197,7 @@ final class Ppt implements Slides.Src {
             q += 8 + (int) l;
         }
         if (d == null) throw new IOException(cu != null && cu.length < 28 ? "a PowerPoint 95 or older file" : "not a valid PowerPoint file"); // as Apache POI tells them apart
+        docAt = d;
         read(d);
         if (slides.isEmpty()) throw new IOException("this presentation has no slides");
     }
@@ -338,11 +347,12 @@ final class Ppt implements Slides.Src {
     /** A record of a text: a header starts a new text in list, the rest belong to the text being read (returned). */
     private Txt text(int r, List<Txt> list, Txt t) {
         int ty = type(r), n = end(r) - r - 8;
-        if (ty == 0x0F9F) { t = new Txt(); if (n >= 4) t.type = b.getInt(r + 8); list.add(t); return t; }
+        if (ty == 0x0F9F) { t = new Txt(); t.head = r; t.recs.add(r); if (n >= 4) t.type = b.getInt(r + 8); list.add(t); return t; }
         if (t == null) return null;
+        t.recs.add(r);
         switch (ty) {
-            case 0x0FA0: t.s = str16(r + 8, n, false); break;
-            case 0x0FA8: t.s = new String(p, r + 8, Math.max(0, n), StandardCharsets.ISO_8859_1).replace("\u0000", ""); break;
+            case 0x0FA0: t.s = str16(r + 8, n, false); t.chars = r; break;
+            case 0x0FA8: t.s = new String(p, r + 8, Math.max(0, n), StandardCharsets.ISO_8859_1).replace("\u0000", ""); t.chars = r; break;
             case 0x0FA1: t.style = r; break;
             case 0x0FA6: t.ruler = r; break;
             case 0x0FD8: if (n >= 4) t.fields.add(b.getInt(r + 8)); break; // a slide number
@@ -520,6 +530,7 @@ final class Ppt implements Slides.Src {
         o.append("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>").append(ssi >= 0 ? transition(ssi) : "").append("</p:sld>");
         if (s.notes >= 0) cx.rel("notesSlide", "../notesSlides/notesSlide" + (i + 1) + ".xml");
         keep("ppt/slides/slide" + (i + 1) + ".xml", o); keep("ppt/slides/_rels/slide" + (i + 1) + ".xml.rels", rels(cx.rels));
+        bodies.put("ppt/slides/slide" + (i + 1) + ".xml", cx.bodies);
     }
     /** How a slide comes on in a show (SSSlideInfoAtom): the effect, its speed, after how long the show goes on. */
     private String transition(int a) {
@@ -825,6 +836,7 @@ final class Ppt implements Slides.Src {
     private static long pct(int v) { return Math.round(v * 100000.0 / 65536); }
     /** An embedded object whose picture can't be drawn here: a box that says so. */
     private static void object(StringBuilder o, double[] r, Ctx cx) {
+        cx.bodies.add(null);
         o.append("<p:sp><p:nvSpPr><p:cNvPr id=\"").append(cx.id++).append("\" name=\"Object\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>");
         xfrm(o, r, 0, false, false, false);
         o.append("<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"BBBBBB\"/></a:solidFill></a:ln></p:spPr>")
@@ -1020,6 +1032,9 @@ final class Ppt implements Slides.Src {
 
     // ---------- text ----------
     private void body(StringBuilder o, Txt t, Opt op, Ctx cx) {
+        boolean own = t != null && t.head >= 0 && t.chars >= 0 && !cx.master && cx.hf == null && cx.slide >= 0 && cx.slide < slides.size();
+        if (own && t.owner < 0) t.owner = slides.get(cx.slide).texts.contains(t) ? docAt : slides.get(cx.slide).at; // the slide list's text, or the shape's own
+        cx.bodies.add(own ? t : null);
         o.append("<p:txBody><a:bodyPr lIns=\"").append(op.get(0x81, 91440)).append("\" tIns=\"").append(op.get(0x82, 45720)).append("\" rIns=\"").append(op.get(0x83, 91440)).append("\" bIns=\"").append(op.get(0x84, 45720)).append('"');
         int an = op.get(0x87, 0), flow = op.get(0x88, 0);
         o.append(" anchor=\"").append(an == 1 || an == 4 ? "ctr" : an == 2 || an == 5 || an == 7 || an == 9 ? "b" : "t").append('"');
@@ -1178,6 +1193,7 @@ final class Ppt implements Slides.Src {
         String font = fc == null ? "" : str16(fc[0], fc[1], true);
         int sz = Math.max(1, Math.min(4000, op.get(0xC3, 36 << 16) >> 16));
         int col = op.bit(0x1BF, 4, true) ? color(op.get(0x181, 0xFFFFFF), op, cx, 0) : color(op.get(0x1C0, 0), op, cx, 0);
+        cx.bodies.add(null);
         o.append("<p:txBody><a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" anchor=\"ctr\" wrap=\"square\"><a:normAutofit/></a:bodyPr><a:lstStyle/>");
         for (String line : s.split("\\r\\n|[\\r\\n\\x0B]", -1)) {
             o.append("<a:p><a:pPr algn=\"ctr\"><a:buNone/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"").append(sz * 100).append('"').append(op.bit(0xFF, 5, false) ? " b=\"1\"" : "").append(op.bit(0xFF, 4, false) ? " i=\"1\"" : "").append('>');
@@ -1298,6 +1314,154 @@ final class Ppt implements Slides.Src {
         o.put(0, (byte) 'B').put(1, (byte) 'M').putInt(2, out.length).putInt(10, pix);
         System.arraycopy(src, off, out, 14, len);
         return out;
+    }
+
+    // ---------- saving edited text ----------
+    /**
+     * The file's "PowerPoint Document" and "Current User" streams with the slides' text changed to what edits holds (a
+     * slide part's XML now, as Slides.edits keeps it), or null if no text changed. Each changed text's records are
+     * written again (its characters, and its paragraph and character runs, so each character keeps the look of the one
+     * it came from); the slide or document records holding them are written after the rest of the stream, followed
+     * by a persist directory and an edit (UserEditAtom) pointing to them, as PowerPoint's quick save writes a change.
+     */
+    synchronized byte[][] save(Map<String, byte[]> edits) throws IOException {
+        if (lastEdit < 0 || !ok(lastEdit) || type(lastEdit) != 0x0FF5) throw new IOException("its edit history is damaged, so changes can't be added to it");
+        java.util.TreeMap<Integer, Object[]> repl = new java.util.TreeMap<>(); java.util.LinkedHashSet<Integer> owners = new java.util.LinkedHashSet<>();
+        for (Map.Entry<String, byte[]> e : edits.entrySet()) {
+            int[] k = later.get(e.getKey());
+            if (k == null || k[0] != 0) continue;
+            slide(k[1]); // made again: the text bodies as the file has them, and the texts they show
+            List<Txt> bs = bodies.get(e.getKey());
+            List<String> was = txBodies(new String(made.get(e.getKey()), StandardCharsets.UTF_8)), now = txBodies(new String(e.getValue(), StandardCharsets.UTF_8));
+            if (bs == null || was.size() != now.size()) throw new IOException("slide " + (k[1] + 1) + " could not be matched with the file");
+            for (int i = 0; i < was.size(); i++) {
+                String l0 = SlideText.lines(was.get(i)), l1 = SlideText.lines(now.get(i));
+                if (l0.equals(l1)) continue;
+                Txt t = i < bs.size() ? bs.get(i) : null;
+                if (t == null || t.owner < 0) throw new IOException("slide " + (k[1] + 1) + ": a text there comes from its master or is not text of the file's own, so it can't be saved into a .ppt file");
+                String raw = raw(t);
+                if (!t.fields.isEmpty() || !shown(raw).equals(l0)) throw new IOException("slide " + (k[1] + 1) + ": a text there holds a field or characters that can't be written back into a .ppt file");
+                String stored = Word.clean(l1).replace('\n', '\r').replace(SlideText.BREAK, (char) 11);
+                int last = t.recs.get(t.recs.size() - 1);
+                repl.put(t.head, new Object[]{end(last), group(t, raw, stored)});
+                owners.add(t.owner);
+            }
+        }
+        if (repl.isEmpty()) return null;
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(p.length + 8192); o.write(p, 0, p.length);
+        java.util.TreeMap<Integer, Integer> moved = new java.util.TreeMap<>();
+        for (int own : owners) {
+            Integer id = null; for (Map.Entry<Integer, Integer> en : persist.entrySet()) if (en.getValue() == own) { id = en.getKey(); break; }
+            if (id == null) throw new IOException("a slide's place in the file's history could not be found");
+            moved.put(id, o.size()); o.write(rebuild(own, repl));
+        }
+        int dir = o.size();
+        ByteBuffer d = ByteBuffer.allocate(8 + moved.size() * 8).order(ByteOrder.LITTLE_ENDIAN);
+        d.putShort((short) 0).putShort((short) 0x1772).putInt(moved.size() * 8);
+        for (Map.Entry<Integer, Integer> en : moved.entrySet()) d.putInt(en.getKey() | 1 << 20).putInt(en.getValue());
+        o.write(d.array());
+        int ue = o.size(); byte[] u = Arrays.copyOfRange(p, lastEdit, end(lastEdit));
+        ByteBuffer ub = ByteBuffer.wrap(u).order(ByteOrder.LITTLE_ENDIAN); ub.putInt(16, lastEdit); ub.putInt(20, dir);
+        o.write(u);
+        byte[] cu = st.get("Current User");
+        if (cu == null || cu.length < 20) throw new IOException("its Current User stream is missing");
+        cu = cu.clone(); ByteBuffer.wrap(cu).order(ByteOrder.LITTLE_ENDIAN).putInt(16, ue);
+        return new byte[][]{o.toByteArray(), cu};
+    }
+    /** The text bodies (p:txBody elements) of a part's XML, in order. */
+    static List<String> txBodies(String x) {
+        ArrayList<String> out = new ArrayList<>(); java.util.regex.Matcher m = java.util.regex.Pattern.compile("<p:txBody(?=[\\s/>])").matcher(x);
+        for (int at = 0; m.find(at); ) { int e = Word.end(x, m.start(), "p:txBody"); out.add(x.substring(m.start(), e)); at = e; }
+        return out;
+    }
+    /** A text's characters as stored (paragraphs end with \r, line breaks are character 11). */
+    private String raw(Txt t) {
+        int n = end(t.chars) - t.chars - 8;
+        return type(t.chars) == 0x0FA0 ? new String(p, t.chars + 8, Math.max(0, n) & ~1, StandardCharsets.UTF_16LE) : new String(p, t.chars + 8, Math.max(0, n), StandardCharsets.ISO_8859_1);
+    }
+    /** Stored text as the slide shows it (SlideText.lines): paragraphs as lines, breaks as Word.BREAK, other control characters gone. */
+    static String shown(String raw) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\r') b.append('\n'); else if (c == 11) b.append(SlideText.BREAK); else if (c >= 0x20 && c != 0xFFFE && c != 0xFFFF || c == '\t') b.append(c); else return "\u0000" + raw; // can't be shown as it is
+        }
+        return b.toString();
+    }
+    private static void header(java.io.ByteArrayOutputStream o, int verInst, int type, int len) {
+        o.write(verInst); o.write(verInst >> 8); o.write(type); o.write(type >> 8); o.write(len); o.write(len >> 8); o.write(len >> 16); o.write(len >>> 24);
+    }
+    /** A text's records written again for its new characters now (old: as stored). */
+    private byte[] group(Txt t, String old, String now) throws IOException {
+        int[][] mp = SlideText.map(old, now); int[] src = mp[0], at = mp[1];
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        for (int r : t.recs) {
+            int ty = type(r), e = end(r);
+            switch (ty) {
+                case 0x0FA0: case 0x0FA8: { byte[] s = now.getBytes(StandardCharsets.UTF_16LE); header(o, 0, 0x0FA0, s.length); o.write(s, 0, s.length); break; }
+                case 0x0FA1: o.write(style(r, old.length(), now, src)); break;
+                case 0x0FAA: case 0x0FA2: break; // spelling and language runs, master text levels: left out; PowerPoint works them out again
+                case 0x0FA7: case 0x0FDF: { // a bookmark's or hyperlink's range: moved with the text
+                    byte[] x = Arrays.copyOfRange(p, r, e); ByteBuffer xb = ByteBuffer.wrap(x).order(ByteOrder.LITTLE_ENDIAN);
+                    if (x.length >= 16) { xb.putInt(8, at[Math.max(0, Math.min(old.length(), xb.getInt(8)))]); xb.putInt(12, at[Math.max(0, Math.min(old.length(), xb.getInt(12)))]); }
+                    o.write(x, 0, x.length); break;
+                }
+                case 0x0FD8: case 0x0FF7: case 0x0FF8: case 0x0FF9: case 0x0FFA: case 0x1015: { // a field's place
+                    byte[] x = Arrays.copyOfRange(p, r, e); ByteBuffer xb = ByteBuffer.wrap(x).order(ByteOrder.LITTLE_ENDIAN);
+                    if (x.length >= 12) xb.putInt(8, at[Math.max(0, Math.min(old.length(), xb.getInt(8)))]);
+                    o.write(x, 0, x.length); break;
+                }
+                default: o.write(p, r, e - r);
+            }
+        }
+        return o.toByteArray();
+    }
+    /** A StyleTextPropAtom for text now: each paragraph with the paragraph look of the one it came from, each character with the character look of the one it came from. */
+    private byte[] style(int r, int n, String now, int[] src) throws IOException {
+        int q = r + 8, e = end(r), m = now.length();
+        ArrayList<int[]> pr = new ArrayList<>(), cr = new ArrayList<>(); // {start, end, first byte of its look, end of it}
+        try {
+            for (int pos = 0; pos <= n && q + 6 <= e; ) { int c = b.getInt(q); if (c <= 0) break; int bs = q + 4; q = pf(q + 6, e, new Pf()); pr.add(new int[]{pos, pos + c, bs, q}); pos += c; }
+            for (int pos = 0; pos <= n && q + 4 <= e; ) { int c = b.getInt(q); if (c <= 0) break; int bs = q + 4; q = cf(q + 4, e, new Cf()); cr.add(new int[]{pos, pos + c, bs, q}); pos += c; }
+        } catch (IndexOutOfBoundsException ex) { throw new IOException("a text's formatting could not be read"); }
+        if (pr.isEmpty() || cr.isEmpty()) throw new IOException("a text's formatting could not be read");
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        // paragraphs: the look of the paragraph its end came from (or its first character)
+        ArrayList<int[]> np = new ArrayList<>(); // {run, count}
+        for (int ps = 0; ; ) {
+            int pe = now.indexOf('\r', ps); boolean last = pe < 0; if (last) pe = m;
+            int from = !last ? src[pe] : pe > ps ? src[ps] : src[m];
+            int run = runAt(pr, from), cnt = pe - ps + 1;
+            if (!np.isEmpty() && np.get(np.size() - 1)[0] == run) np.get(np.size() - 1)[1] += cnt; else np.add(new int[]{run, cnt});
+            if (last) break;
+            ps = pe + 1;
+        }
+        for (int[] x : np) { int[] run = pr.get(x[0]); ByteBuffer c = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(x[1]); o.write(c.array(), 0, 4); o.write(p, run[2], run[3] - run[2]); }
+        // characters (and the one past the end): the look of the character each came from
+        ArrayList<int[]> nc = new ArrayList<>();
+        for (int j = 0; j <= m; j++) { int run = runAt(cr, src[j]); if (!nc.isEmpty() && nc.get(nc.size() - 1)[0] == run) nc.get(nc.size() - 1)[1]++; else nc.add(new int[]{run, 1}); }
+        for (int[] x : nc) { int[] run = cr.get(x[0]); ByteBuffer c = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(x[1]); o.write(c.array(), 0, 4); o.write(p, run[2], run[3] - run[2]); }
+        byte[] body = o.toByteArray();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(); header(out, u16(r), 0x0FA1, body.length); out.write(body, 0, body.length);
+        return out.toByteArray();
+    }
+    private static int runAt(List<int[]> rs, int pos) { for (int i = 0; i < rs.size(); i++) if (pos >= rs.get(i)[0] && pos < rs.get(i)[1]) return i; return rs.size() - 1; }
+    /** The record at "at" written again with the replacements inside it (start: {end, bytes}), every container around them with its new length. */
+    private byte[] rebuild(int at, java.util.TreeMap<Integer, Object[]> repl) throws IOException {
+        int e = end(at);
+        if (repl.subMap(at, e).isEmpty()) return Arrays.copyOfRange(p, at, e);
+        if ((u16(at) & 0xF) != 0xF) throw new IOException("a changed text is inside a record that isn't a container");
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream(e - at);
+        int skip = -1;
+        for (int k : kids(at)) {
+            if (k < skip) continue;
+            Object[] r = repl.get(k);
+            if (r != null) { byte[] x = (byte[]) r[1]; body.write(x, 0, x.length); skip = (int) r[0]; continue; }
+            byte[] x = rebuild(k, repl); body.write(x, 0, x.length);
+        }
+        byte[] x = body.toByteArray();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(x.length + 8); header(out, u16(at), type(at), x.length); out.write(x, 0, x.length);
+        return out.toByteArray();
     }
 
     // ---------- the parts, as Slides reads them ----------

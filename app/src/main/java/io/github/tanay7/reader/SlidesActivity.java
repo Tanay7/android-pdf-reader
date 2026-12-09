@@ -88,7 +88,7 @@ public class SlidesActivity extends Activity {
             EDIT = 14, SAVE = 15, SAVEAS = 16, RQ_PDF = 1, RQ_SAVEAS = 2, MP = ViewGroup.LayoutParams.MATCH_PARENT, WC = ViewGroup.LayoutParams.WRAP_CONTENT;
     static final String TAG = PdfView.TAG;
 
-    Uri uri; String name, ext, query; int[] th; File side, copy; ZipFile zip;
+    Uri uri; String name, ext, query; int[] th; File side, copy, file; ZipFile zip;
     final ParcelFileDescriptor[] held = {null}; // the file read in place
     volatile Slides deck; volatile boolean closed; int n; float ar = 9 / 16f; // ar: a slide's height over its width
     String[] titles = {}, notes = {}, texts = {}; boolean[] hidden = {}; int indexed; // what each slide says (read in the background, a slide at a time)
@@ -170,8 +170,9 @@ public class SlidesActivity extends Activity {
 
     // ---------- editing text ----------
     static final String MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-    /** Whether this presentation's text can be edited here: a .pptx kind of file (a zip), not an old .ppt. */
-    boolean canEdit() { return deck != null && zip != null; }
+    /** Whether this presentation's text can be edited here: a .pptx kind of file (a zip), or an old .ppt read by Ppt. */
+    boolean canEdit() { return deck != null && (zip != null || deck.src() instanceof Ppt); }
+    boolean oldPpt() { return zip == null && deck != null && deck.src() instanceof Ppt; }
     /** A tap at x, y while editing: the topmost text box or table cell there, its text in a dialog to change. */
     void tapped(float x, float y) {
         Slides s = deck; if (s == null || n == 0) return;
@@ -223,27 +224,41 @@ public class SlidesActivity extends Activity {
                 .setNegativeButton("Don't save", (d, w) -> { if (then != null) then.run(); })
                 .setNeutralButton(android.R.string.cancel, null).show();
     }
-    /** The presentation with its edited slides, to dest (the open file: Save); then the file is read again from where it is saved. */
+    /**
+     * The presentation with its edited slides, to dest (the open file: Save); then the file is read again from where it
+     * is saved. A .pptx file is written again with the changed slide parts; an old .ppt file gets the changes added
+     * after its other records (Ppt.save, Cfb), as PowerPoint's quick save adds them.
+     */
     void save(Uri dest, Runnable then) {
-        Slides s = deck; ZipFile z = zip; if (s == null || z == null) return;
+        Slides s = deck; ZipFile z = zip; File src = file; if (s == null || z == null && !(s.src() instanceof Ppt)) return;
         boolean own = dest.equals(uri);
         if (own && !writable) { Ui.toast(this, "This file can't be saved in place: use Save as…"); return; }
         Ui.toast(this, "Saving…");
         work.add(0, "save", () -> {
-            String err = null; File tmp = new File(getCacheDir(), "save-" + Long.toHexString(System.nanoTime()) + ".pptx");
+            String err = null; boolean written = false; File tmp = new File(getCacheDir(), "save-" + Long.toHexString(System.nanoTime()));
             try {
                 Map<String, byte[]> ed; synchronized (s) { ed = new java.util.LinkedHashMap<>(s.edits); }
-                try (OutputStream o = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16)) { write(z, ed, o); }
+                if (z != null) { try (OutputStream o = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16)) { write(z, ed, o); } }
+                else {
+                    byte[][] st = ((Ppt) s.src()).save(ed);
+                    Files.copy(src.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    if (st != null) Cfb.replace(tmp, Map.of("PowerPoint Document", st[0], "Current User", st[1]));
+                }
+                if (own) deck = null; // nothing reads the file while it is written (an old .ppt is read where it is)
+                written = true;
                 try (InputStream in = new java.io.FileInputStream(tmp); Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) { in.transferTo(o); o.done(); }
             } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); if (!own) Ui.dropEmpty(getContentResolver(), dest); }
             tmp.delete();
+            if (own && !written) deck = s; // nothing was written: as it was
+            boolean reread = own && written;
+            if (reread) { s.release(); try { if (z != null) z.close(); } catch (IOException ignored) { } zip = null; }
             String m = err;
             runOnUiThread(() -> {
                 if (Ui.gone(this)) return;
-                if (m != null) { if (own) writable = false; Ui.toast(this, "Save failed: " + m); invalidateOptionsMenu(); return; }
-                Ui.toast(this, "Saved");
-                if (own) { dirty = false; reopen(); } // what is in the file now
-                if (then != null) then.run();
+                if (m != null && !reread) { if (own) writable = false; Ui.toast(this, "Save failed: " + m); invalidateOptionsMenu(); return; }
+                Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
+                if (reread) { dirty = false; reopen(); } // what is in the file now
+                if (then != null && m == null) then.run();
                 invalidateOptionsMenu();
             });
         });
@@ -289,7 +304,7 @@ public class SlidesActivity extends Activity {
                 }
                 f = copy;
             }
-            Slides s;
+            Slides s; file = f;
             if (ole(f)) { // an old PowerPoint file (.ppt): its slides made into the parts of a .pptx
                 try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { s = Slides.open(Ppt.open(Docs.cfb(PdfLite.Buf.map(in.getChannel())))); }
             } else { zip = new ZipFile(f); s = Slides.open(zip); }
@@ -978,7 +993,7 @@ public class SlidesActivity extends Activity {
             case ABOUT: Ui.about(this); break;
             case EDIT: editing = !editing; if (editing) Ui.toast(this, "Tap a text box or a table cell to change its text"); else if (dirty) askSave(null); invalidateOptionsMenu(); break;
             case SAVE: save(uri, null); break;
-            case SAVEAS: startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(MIME).putExtra(Intent.EXTRA_TITLE, base() + ".pptx"), RQ_SAVEAS); break;
+            case SAVEAS: startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(oldPpt() ? "application/vnd.ms-powerpoint" : MIME).putExtra(Intent.EXTRA_TITLE, base() + (oldPpt() ? ".ppt" : ".pptx")), RQ_SAVEAS); break;
             default:
         }
     }

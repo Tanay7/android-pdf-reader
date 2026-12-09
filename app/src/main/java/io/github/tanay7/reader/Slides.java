@@ -299,6 +299,8 @@ final class Slides {
         try { android.graphics.Matrix k = c.getMatrix(); k.postConcat(recBase); RectF b = new RectF(r); k.mapRect(b); rec.add(new Object[]{tx, b}); }
         catch (RuntimeException ignored) { } // a canvas that keeps no matrix
     }
+    /** Where the parts come from: a .pptx file, or an old .ppt file read by Ppt. */
+    Src src() { return z; }
     /** The text boxes of slide i as last drawn, {txBody, box in points}: the topmost last. */
     synchronized List<Object[]> boxes(int i) { List<Object[]> b = boxes.get(i); return b == null ? Collections.emptyList() : new ArrayList<>(b); }
     /** A part's XML as it is now. */

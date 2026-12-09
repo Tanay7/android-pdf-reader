@@ -245,6 +245,50 @@ final class SlideText {
         return p;
     }
 
+    /**
+     * How now is made from old, character by character, as align does it: {for each character of now (and one past its
+     * end), the character of old it takes its look from; for each character of old (and one past its end), where it
+     * is in now (a deleted one: where the text after it is)}.
+     */
+    static int[][] map(String old, String now) {
+        int n = old.length(), m = now.length();
+        if ((long) n * m > 16_000_000) throw new IllegalArgumentException("too much text to compare");
+        int[] L = new int[(n + 1) * (m + 1)];
+        for (int i = n - 1; i >= 0; i--) for (int j = m - 1; j >= 0; j--)
+            L[i * (m + 1) + j] = old.charAt(i) == now.charAt(j) ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
+        ArrayList<int[]> ops = new ArrayList<>();
+        for (int i = 0, j = 0; i < n || j < m; ) {
+            if (i < n && j < m && old.charAt(i) == now.charAt(j)) ops.add(new int[]{0, i++, j++});
+            else if (j < m && (i >= n || L[i * (m + 1) + j + 1] >= L[(i + 1) * (m + 1) + j])) ops.add(new int[]{2, -1, j++});
+            else ops.add(new int[]{1, i++, -1});
+        }
+        for (int k = 0; k < ops.size(); ) { // a short match inside a change is part of the change
+            if (ops.get(k)[0] != 0) { k++; continue; }
+            int e = k; while (e < ops.size() && ops.get(e)[0] == 0) e++;
+            if (e - k < 3 && k > 0 && e < ops.size()) {
+                ArrayList<int[]> rep = new ArrayList<>();
+                for (int t = k; t < e; t++) rep.add(new int[]{1, ops.get(t)[1], -1});
+                for (int t = k; t < e; t++) rep.add(new int[]{2, -1, ops.get(t)[2]});
+                for (int t = k; t < e; t++) ops.remove(k);
+                ops.addAll(k, rep); k += rep.size();
+            } else k = e;
+        }
+        int[] src = new int[m + 1], at = new int[n + 1]; src[m] = n;
+        int prev = -1;
+        for (int k = 0; k < ops.size(); ) {
+            int[] o = ops.get(k);
+            if (o[0] == 0) { src[o[2]] = o[1]; at[o[1]] = o[2]; prev = o[1]; k++; continue; }
+            int e = k; while (e < ops.size() && ops.get(e)[0] != 0) e++;
+            int from = -1; for (int t = k; t < e && from < 0; t++) if (ops.get(t)[0] == 1) from = ops.get(t)[1]; // replaced: the old text's look
+            if (from < 0) from = prev >= 0 ? prev : e < ops.size() ? ops.get(e)[1] : n > 0 ? n - 1 : 0;
+            int next = e < ops.size() ? ops.get(e)[2] : m;
+            for (int t = k; t < e; t++) { int[] x = ops.get(t); if (x[0] == 2) src[x[2]] = from; else at[x[1]] = next; }
+            k = e;
+        }
+        at[n] = m;
+        return new int[][]{src, at};
+    }
+
     /** Text s put into paragraph q at character at: into the run there (the one before it, else after it), else a run of its own with rpr; breaks as a:br. */
     static void put(Para q, int at, String s, String rpr) { put(q, -1, 0, at, s, rpr); }
     /** s put into run target of q at character where of its text. */
