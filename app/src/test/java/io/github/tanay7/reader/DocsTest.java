@@ -374,4 +374,58 @@ public class DocsTest {
         assertEquals("&bogus;", Docs.unescape("&bogus;"));
         try { open("x.docx", zip("other.xml", "<a/>")); fail(); } catch (IOException e) { assertTrue(e.getMessage().contains("not a valid")); }
     }
+
+    /** A mark of a kind over exactly the text t (the first such), or null. */
+    static Docs.Mark mark(Docs.Out o, int kind, String t) {
+        for (Docs.Mark m : o.marks) if (m.kind == kind && o.text.substring(m.start, m.end).equals(t)) return m;
+        return null;
+    }
+    @Test public void wordDocumentsLook() throws IOException {
+        // our own document (made with Python, checked in LibreOffice): a heading style, run formatting, a centred and an
+        // indented paragraph, a picture, a table with shading, two paragraphs in a cell and a cell over two columns, a chart
+        byte[] b = java.nio.file.Files.readAllBytes(SlidesTest.testdata("look.docx").toPath());
+        Docs.Out o = Docs.read("docx", new ByteArrayInputStream(b), null, true);
+        String plain = Docs.text("docx", new ByteArrayInputStream(b));
+        assertEquals(plain, o.text.replace("\uFFFC", "")); // the same text, with a U+FFFC for each picture and chart
+        assertEquals("Look test\nPlain, bold, red and marked2\nCentred\nIndented\n\uFFFC\nHeader\tValue\nOne Two\tx\nSpanning\n\uFFFC\nBig\nEnd", o.text);
+        assertEquals(22, o.base); // the document's own size, in half-points
+        assertEquals(0xFF2F5496, mark(o, Docs.COLOR, "Look test").value); // from the heading's style
+        assertEquals(32, mark(o, Docs.SIZE, "Look test").value);
+        assertTrue(mark(o, Docs.BOLD, "Look test") != null && mark(o, Docs.BOLD, "bold") != null);
+        assertEquals(0xFFFF0000, mark(o, Docs.COLOR, "red").value);
+        assertEquals(0xFFFFFF00, mark(o, Docs.BACK, "marked").value);
+        assertTrue(mark(o, Docs.SUPER, "2") != null && mark(o, Docs.ITALIC, "x") != null);
+        assertEquals(1, mark(o, Docs.ALIGN, "Centred").value);
+        assertEquals("[720, -360]", Arrays.toString((int[]) mark(o, Docs.INDENT, "Indented").data));
+        assertEquals(44, mark(o, Docs.SIZE, "Big").value);
+        assertNull(mark(o, Docs.SIZE, "End")); // the document's own size
+        int at = o.text.indexOf('\uFFFC');
+        Docs.Pic p = (Docs.Pic) mark(o, Docs.PICTURE, "\uFFFC").data;
+        assertEquals("word/media/picture.png", p.part); assertEquals(100, p.w, 0); assertEquals(50, p.h, 0); assertFalse(p.chart);
+        assertTrue(Arrays.equals(java.nio.file.Files.readAllBytes(SlidesTest.testdata("picture.png").toPath()), o.parts.get(p.part)));
+        Docs.Pic c = null; for (Docs.Mark m : o.marks) if (m.kind == Docs.PICTURE && m.start > at) c = (Docs.Pic) m.data;
+        assertTrue(c.chart); assertEquals("word/charts/chart1.xml", c.part); assertEquals(432, c.w, 0); assertEquals(252, c.h, 0);
+        assertTrue(new String(o.parts.get(c.part), StandardCharsets.UTF_8).contains("chartSpace") && o.parts.containsKey("theme"));
+        List<Docs.Row> rows = new java.util.ArrayList<>();
+        for (Docs.Mark m : o.marks) if (m.kind == Docs.ROW) { rows.add((Docs.Row) m.data); assertTrue(o.text.substring(m.start, m.end).indexOf('\n') < 0); }
+        assertEquals(3, rows.size());
+        assertEquals("[3000, 6000]", Arrays.toString(rows.get(0).grid)); assertEquals(0xFF808080, rows.get(0).border);
+        Docs.Cell h = rows.get(0).cells.get(0), two = rows.get(1).cells.get(0), span = rows.get(2).cells.get(0);
+        assertEquals("Header", o.text.substring(h.start, h.end)); assertEquals(0xFF1F4E79, h.fill);
+        assertEquals("One Two", o.text.substring(two.start, two.end)); assertEquals(List.of(two.start + 3), two.breaks); // the cell's paragraphs
+        assertEquals(2, span.span); assertEquals("Spanning", o.text.substring(span.start, span.end));
+        assertTrue(rows.get(2).last && !rows.get(1).last);
+        assertTrue(mark(o, Docs.BOLD, "Header") != null);
+        // the plain reading is as it was
+        assertEquals(plain, Docs.read("docx", new ByteArrayInputStream(b), null, false).text);
+        assertTrue(Docs.read("docx", new ByteArrayInputStream(b), null, false).marks.isEmpty());
+    }
+    @Test public void wordLookOfAFileWithNoStyles() throws IOException {
+        // sample.docx from pandoc: its own styles; the text stays the same, every mark lies inside it
+        byte[] b = res("sample.docx");
+        Docs.Out o = Docs.read("docx", new ByteArrayInputStream(b), null, true);
+        assertEquals(open("sample.docx"), o.text);
+        for (Docs.Mark m : o.marks) assertTrue(m + "", m.start >= 0 && m.end <= o.text.length() && m.start < m.end);
+        assertEquals(2, o.marks.stream().filter(m -> m.kind == Docs.ROW).count());
+    }
 }

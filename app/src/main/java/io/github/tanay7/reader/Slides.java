@@ -1139,6 +1139,41 @@ final class Slides {
     }
     /** Lets go of the pictures kept for drawing. */
     synchronized void release() { pics.clear(); picBytes = 0; recent.clear(); }
+    /**
+     * A chart of a Word document (a chart part's bytes) drawn on a white bitmap px pixels wide, w × h points, with the
+     * colours of the document's theme (a theme part's bytes; null: Office's own), or null if it can't be drawn.
+     */
+    static Bitmap chart(byte[] chart, byte[] theme, float w, float h, int px) {
+        String rel = "http://schemas.openxmlformats.org/package/2006/relationships", pml = "http://schemas.openxmlformats.org/presentationml/2006/main";
+        Map<String, byte[]> m = new HashMap<>();
+        m.put("ppt/presentation.xml", ("<p:presentation xmlns:p=\"" + pml + "\"/>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        m.put("ppt/slideMasters/slideMaster1.xml", ("<p:sldMaster xmlns:p=\"" + pml + "\"><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\"/></p:sldMaster>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        m.put("ppt/slideMasters/_rels/slideMaster1.xml.rels", ("<Relationships xmlns=\"" + rel + "\"><Relationship Id=\"rId1\" Type=\"" + R + "/theme\" Target=\"../theme/theme1.xml\"/></Relationships>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        m.put("ppt/theme/theme1.xml", theme != null ? theme : OFFICE.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        m.put("ppt/charts/chart1.xml", chart);
+        Src z = new Src() {
+            @Override public long size(String part) { byte[] b = m.get(part); return b == null ? -1 : b.length; }
+            @Override public InputStream open(String part) throws IOException { byte[] b = m.get(part); if (b == null) throw new IOException("no " + part); return new java.io.ByteArrayInputStream(b); }
+        };
+        try {
+            Slides s = new Slides(z);
+            Part p = s.part("ppt/slideMasters/slideMaster1.xml");
+            Element space = s.xml("ppt/charts/chart1.xml");
+            if (p == null || space == null || !(w > 0 && h > 0)) return null;
+            int ph = Math.max(1, Math.round(px * h / w));
+            if ((long) px * ph > 16L << 20) return null;
+            Bitmap b = Bitmap.createBitmap(px, ph, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b); c.drawColor(0xFFFFFFFF); c.scale(px / w, px / w);
+            Charts.draw(s, c, new RectF(0, 0, w, h), space, p);
+            return b;
+        } catch (IOException | RuntimeException e) { return null; }
+    }
+    /** Office's own theme colours and fonts, for a chart whose document has no theme. */
+    static final String OFFICE = "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office\"><a:themeElements><a:clrScheme name=\"Office\">"
+            + "<a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"44546A\"/></a:dk2><a:lt2><a:srgbClr val=\"E7E6E6\"/></a:lt2>"
+            + "<a:accent1><a:srgbClr val=\"4472C4\"/></a:accent1><a:accent2><a:srgbClr val=\"ED7D31\"/></a:accent2><a:accent3><a:srgbClr val=\"A5A5A5\"/></a:accent3><a:accent4><a:srgbClr val=\"FFC000\"/></a:accent4>"
+            + "<a:accent5><a:srgbClr val=\"5B9BD5\"/></a:accent5><a:accent6><a:srgbClr val=\"70AD47\"/></a:accent6><a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink></a:clrScheme>"
+            + "<a:fontScheme name=\"Office\"><a:majorFont><a:latin typeface=\"Calibri Light\"/></a:majorFont><a:minorFont><a:latin typeface=\"Calibri\"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>";
     static Slides open(ZipFile z) throws IOException { return open(zip(z)); }
     static Slides open(Src z) throws IOException { Slides s = new Slides(z); if (s.slides.isEmpty()) throw new IOException("this presentation has no slides"); return s; }
 

@@ -133,6 +133,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Text pane: read-only selectable or editable, with optional line numbers in the left gutter. */
     static final class TextPane extends EditText {
         boolean numbers; int[] nl = {}; ScrollView sv; final Paint np = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Rich.Doc rich; // a Word document's look: its pictures and table rows are as wide as the text may be
+        @Override protected void onMeasure(int ws, int hs) {
+            if (rich != null && MeasureSpec.getMode(ws) != MeasureSpec.UNSPECIFIED) rich.avail = MeasureSpec.getSize(ws) - getCompoundPaddingLeft() - getCompoundPaddingRight();
+            super.onMeasure(ws, hs);
+        }
         TextPane(Context c) {
             super(c); setBackground(null); setGravity(Gravity.TOP | Gravity.START);
             // No "smart selection": its lookup is asynchronous, and Android crashes (BadTokenException) if the view has left
@@ -534,7 +539,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             BigFile hf = null;
             boolean sheets = false;
             if (uri != null && (converts(ext) || kind != null && !kind.equals("text"))) {
-                try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in, files, this::mapped); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+                try (InputStream in = getContentResolver().openInputStream(uri)) { doc = convert(ext, in, files, this::mapped, true); } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
                 if (doc == null && String.valueOf(err).contains("too large")) {
                     if ((hf = hugeSheets(ext)) != null) { err = null; sheets = true; } // a workbook too large to convert in memory: its sheets as text, a piece at a time
                     else if (textLike() && (hf = openHuge(cs0)) != null) err = null; // a web page, e-mail... too large to convert: its text, read in place
@@ -561,6 +566,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 tbm.clear(); loaded = true;
                 if (text.length() > LARGE) { showBig(text.toString(), o); return; }
                 if (big != null || huge != null) { closeHuge(); big = null; lv = null; Ui.content(this, tbox); } // back from a list view (encoding change)
+                tv.rich = Rich.bind(text, tv); // before the text is laid out: its pictures and tables take the view's sizes
+                if (tv.rich != null && tv.getWidth() > 0) tv.rich.avail = tv.getWidth() - tv.getCompoundPaddingLeft() - tv.getCompoundPaddingRight();
                 tv.setText(text); tv.index(); dirty = false; md.clear();
                 if (o != null) restoreText(o);
                 applyMd();
@@ -1736,19 +1743,24 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Whether a file type is converted; web pages unless View ▸ "Web page formatted" is off. */
     boolean converts(String ext) { return CONVERT.contains(ext) || WEB.contains(ext) && pref("web", true); }
     /** A document as the reader shows it: its text, then its HTML pages (headings, bold, lists...); its attached files go to files. */
-    static CharSequence convert(String ext, InputStream in, List<Object[]> files) throws IOException { return convert(ext, in, files, null); }
-    /** whole: the file read in place when it can be (old Office files and Kindle books then read only what they need). */
-    static CharSequence convert(String ext, InputStream in, List<Object[]> files, java.util.function.Supplier<PdfLite.Buf> whole) throws IOException {
+    static CharSequence convert(String ext, InputStream in, List<Object[]> files) throws IOException { return convert(ext, in, files, null, false); }
+    /**
+     * whole: the file read in place when it can be (old Office files and Kindle books then read only what they need);
+     * look: a Word document with its look (formatting, tables, pictures, charts: see Rich), unless it is too long for the view to hold.
+     */
+    static CharSequence convert(String ext, InputStream in, List<Object[]> files, java.util.function.Supplier<PdfLite.Buf> whole, boolean look) throws IOException {
         java.io.BufferedInputStream bin = new java.io.BufferedInputStream(in, 1 << 16);
-        Docs.Out r = Docs.read(Docs.kind(bin, ext), bin, whole);
+        Docs.Out r = Docs.read(Docs.kind(bin, ext), bin, whole, look);
         files.addAll(r.files);
         SpannableStringBuilder b = new SpannableStringBuilder(r.text);
+        if (!r.marks.isEmpty() && r.text.length() <= LARGE) Rich.apply(b, r);
         for (String x : r.html) {
             CharSequence c = android.text.Html.fromHtml(Docs.html(x), android.text.Html.FROM_HTML_MODE_COMPACT);
             if (b.length() > 0) b.append("\n\n");
             b.append(c);
         }
-        for (int i = b.length() - 1; i >= 0; i--) if (b.charAt(i) == '\uFFFC') b.delete(i, i + 1); // pictures are not shown
+        for (int i = b.length() - 1; i >= 0; i--) // pictures are not shown: but a Word document's (Rich)
+            if (b.charAt(i) == '\uFFFC' && b.getSpans(i, i + 1, android.text.style.ReplacementSpan.class).length == 0) b.delete(i, i + 1);
         return b;
     }
     /** A file whose first bytes say it belongs in another viewer; binary files get a question instead. */

@@ -132,6 +132,8 @@ final class Docs {
         String text = "";
         final List<String> html = new ArrayList<>();
         final List<Object[]> files = new ArrayList<>();
+        /** For a Word document read with its look (read(..., true)): how its text looks, its pictures and charts, its own text size (half-points). */
+        final List<Mark> marks = new ArrayList<>(); final Map<String, byte[]> parts = new HashMap<>(); int base = 20;
     }
     /** Any document kind (see kind) as text, HTML pages and attached files. */
     static Out read(String kind, InputStream in) throws IOException { return read(kind, in, null); }
@@ -139,8 +141,11 @@ final class Docs {
      * As read(kind, in); whole gives the file read where it is, when it can be (null otherwise), so old Office files
      * and Kindle books of any size load only the parts they need instead of the whole file (at most CAP).
      */
-    static Out read(String kind, InputStream in, java.util.function.Supplier<PdfLite.Buf> whole) throws IOException {
+    static Out read(String kind, InputStream in, java.util.function.Supplier<PdfLite.Buf> whole) throws IOException { return read(kind, in, whole, false); }
+    /** As read(kind, in, whole); look: a Word document (.docx) with what it looks like too (see docx(Map, Out)). */
+    static Out read(String kind, InputStream in, java.util.function.Supplier<PdfLite.Buf> whole, boolean look) throws IOException {
         Out o = new Out();
+        if (look && kind.equals("docx")) { docx(docxParts(in), o); return o; }
         switch (kind) {
             case "epub": o.html.addAll(epub(unzip(in, Docs::markup, CAP))); break;
             case "html": o.html.add(webText(bytes(in), null)); break;
@@ -195,18 +200,24 @@ final class Docs {
     }
 
     /** The ZIP entries whose names pass want, read in one pass; at most cap bytes in all. */
-    static Map<String, byte[]> unzip(InputStream in, Predicate<String> want, long cap) throws IOException {
+    static Map<String, byte[]> unzip(InputStream in, Predicate<String> want, long cap) throws IOException { return unzip(in, want, cap, null, 0); }
+    /** As unzip(in, want, cap), and the entries extra accepts too while they come to at most extraCap together (those past it are left out). */
+    static Map<String, byte[]> unzip(InputStream in, Predicate<String> want, long cap, Predicate<String> extra, long extraCap) throws IOException {
         LinkedHashMap<String, byte[]> out = new LinkedHashMap<>();
-        long total = 0; byte[] buf = new byte[1 << 16];
+        long total = 0, more = 0; byte[] buf = new byte[1 << 16];
         try (ZipInputStream z = new ZipInputStream(in)) {
             for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
-                if (e.isDirectory() || !want.test(e.getName())) continue;
+                if (e.isDirectory()) continue;
+                boolean w = want.test(e.getName()), x = !w && extra != null && extra.test(e.getName());
+                if (!w && !x) continue;
                 ByteArrayOutputStream o = new ByteArrayOutputStream();
+                boolean keep = true;
                 for (int k; (k = z.read(buf)) > 0; ) {
+                    if (x) { if ((more += k) > extraCap) keep = false; if (keep) o.write(buf, 0, k); continue; }
                     if ((total += k) > cap) throw new IOException("the file is too large to open here");
                     o.write(buf, 0, k);
                 }
-                out.put(e.getName(), o.toByteArray());
+                if (keep) out.put(e.getName(), o.toByteArray());
             }
         } catch (IllegalArgumentException e) { // an entry name that isn't valid UTF-8
             throw new IOException("the file is damaged");
@@ -327,10 +338,15 @@ final class Docs {
      * Word or slide XML (w: or a: elements): text runs; paragraphs end lines; tabs and breaks kept; table rows on one
      * line with tab-separated cells; Word list paragraphs get their number or bullet; cited notes are shown in place.
      */
-    static String ooxml(String x, Map<String, String[][]> lists, Map<String, String> foot, Map<String, String> end) {
+    static String ooxml(String x, Map<String, String[][]> lists, Map<String, String> foot, Map<String, String> end) { return ooxml(x, lists, foot, end, null); }
+    /**
+     * As ooxml(x, lists, foot, end); with look, what the document looks like is gathered too, as marks on the text (see
+     * Look), and each picture or chart is in the text as U+FFFC: the text is otherwise the same.
+     */
+    static String ooxml(String x, Map<String, String[][]> lists, Map<String, String> foot, Map<String, String> end, Look look) {
         StringBuilder o = new StringBuilder(); HashMap<String, int[]> count = new HashMap<>();
         boolean in = false, change = false; int cell = 0, skip = 0, fn = 0, en = 0, ilvl = 0; String numId = null;
-        Matcher m = OOXML.matcher(x);
+        Matcher m = (look == null ? OOXML : LOOK).matcher(x);
         while (m.find()) {
             if (m.group(5) != null) { if (in && skip == 0) o.append(unescape(m.group(5))); continue; }
             String tag = m.group(2), a = m.group(3);
@@ -338,16 +354,24 @@ final class Docs {
             boolean close = !m.group(1).isEmpty(), empty = !m.group(4).isEmpty();
             if (tag.equals("mc:Fallback") || tag.endsWith(":moveFrom")) { if (!empty) skip += close ? -1 : 1; continue; } // second copies of content
             if (skip > 0) continue;
-            switch (tag.substring(2)) {
+            if (look != null) look.tag(tag, a, close, empty, o);
+            switch (tag.startsWith("w:") || tag.startsWith("a:") ? tag.substring(2) : tag) {
                 case "t": in = !close && !empty; break;
-                case "p": if (!close) { numId = null; ilvl = 0; } if (close || empty) o.append(cell > 0 ? ' ' : '\n'); break;
+                case "p":
+                    if (!close) { numId = null; ilvl = 0; }
+                    if (close || empty) { if (look != null) look.paraEnd(o.length(), cell > 0); o.append(cell > 0 ? ' ' : '\n'); }
+                    break;
                 case "pPrChange": change = !close && !empty; break; // a tracked change's earlier paragraph properties
                 case "numId": if (!close && !change) numId = attr(a, "w:val"); break;
                 case "ilvl": if (!close && !change) ilvl = toInt(attr(a, "w:val"), 0); break;
                 case "pPr": if (close && !change && numId != null) o.append(label(lists.get(numId), count.computeIfAbsent(numId, k -> new int[9]), ilvl)); break;
                 case "tab": if (!close && a.isBlank()) o.append('\t'); break; // with attributes it is a tab stop, not a tab
-                case "tc": if (close) { trimEnd(o, " "); o.append('\t'); cell--; } else if (empty) o.append('\t'); else cell++; break;
-                case "tr": if (close) { trimEnd(o, "\t "); o.append('\n'); } break;
+                case "tc":
+                    if (close) { trimEnd(o, " "); if (look != null) look.cellEnd(o.length()); o.append('\t'); cell--; }
+                    else if (empty) { if (look != null) look.cellEnd(o.length()); o.append('\t'); }
+                    else cell++;
+                    break;
+                case "tr": if (close) { trimEnd(o, "\t "); if (look != null) look.rowEnd(o); o.append('\n'); } break;
                 case "footnoteReference": case "endnoteReference": {
                     boolean f = tag.endsWith("footnoteReference");
                     String t = (f ? foot : end).get(attr(a, "w:id"));
@@ -355,11 +379,297 @@ final class Docs {
                     break;
                 }
                 case "noBreakHyphen": if (!close) o.append('-'); break;
-                default: if (!close) o.append(cell > 0 ? ' ' : '\n'); // br, cr
+                case "br": case "cr": if (!close) o.append(cell > 0 ? ' ' : '\n'); break;
+                default: // what only look reads
             }
         }
-        return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+        String s = o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+        if (look != null) look.done(o, s);
+        return s;
     }
+    private static final Pattern LOOK = Pattern.compile("<(/?)((?:w|a):(?:t|p|tab|br|cr|tc|tr|pPr|pPrChange|rPrChange|tcPrChange|trPrChange|tblPrChange|tblGridChange|sectPrChange|numId|ilvl|footnoteReference|endnoteReference|noBreakHyphen|moveFrom"
+            + "|r|rPr|pStyle|rStyle|b|i|u|strike|dstrike|color|sz|highlight|shd|vertAlign|jc|ind|tbl|tblPr|tblBorders|top|left|bottom|right|insideH|insideV|gridCol|tcPr|gridSpan|vMerge|drawing|pict|object|blip)"
+            + "|mc:Fallback|wp:extent|c:chart|v:imagedata|v:shape)\\b([^>]*?)(/?)>|([^<]+)|<[^>]*>");
+
+    /** A part of a document's text and how it looks: one of the kinds below, a value (a colour, a size...) and, for pictures and table rows, their details. */
+    static final class Mark {
+        int start, end; final int kind, value; final Object data;
+        Mark(int start, int end, int kind, int value, Object data) { this.start = start; this.end = end; this.kind = kind; this.value = value; this.data = data; }
+        @Override public String toString() { return kind + "@" + start + "-" + end + "=" + value; }
+    }
+    /**
+     * Kinds of Mark. COLOR, BACK: 0xAARRGGBB; SIZE: half-points; ALIGN: 1 centred, 2 to the right; INDENT: twentieths of
+     * a point at the left, data {left, first line's own (hanging: less than 0)}; PICTURE: data a Pic, on its U+FFFC; ROW:
+     * a table row's line (without its line end), data a Row.
+     */
+    static final int BOLD = 1, ITALIC = 2, UNDER = 3, STRIKE = 4, COLOR = 5, SIZE = 6, BACK = 7, SUPER = 8, SUB = 9, ALIGN = 10, INDENT = 11, PICTURE = 12, ROW = 13;
+    /** A picture or chart: its part, its size in points (0 if not given), whether it is a chart (drawn from its values). */
+    static final class Pic { String part; float w, h; boolean chart; }
+    /** A table row: its cells; the table's column widths (twentieths of a point); its borders' colour (0: none); whether it is the table's last. */
+    static final class Row { final List<Cell> cells = new ArrayList<>(); int[] grid = {}; int border = 0xFFC0C0C0; boolean last; }
+    /** A cell: where its text is; the columns it spans; its shading (0: none); merged: it goes on with the cell above; where its paragraphs end (each a space in the text). */
+    static final class Cell { int start, end, span = 1, fill; boolean merged; final List<Integer> breaks = new ArrayList<>(); }
+
+    /** What a Word document looks like, read with its text by ooxml: its styles, the formatting of each run and paragraph, tables, pictures. */
+    static final class Look {
+        final Map<String, String[]> styles = new HashMap<>(); // id → {basedOn, paragraph properties, run properties} (the properties as XML)
+        final Map<String, String> rels = new HashMap<>();
+        final Map<String, String> defP = new HashMap<>(), defR = new HashMap<>();
+        String normal; int base = 20; // the default paragraph style; its size, in half-points
+        final List<Mark> marks = new ArrayList<>(); final List<Pic> pics = new ArrayList<>();
+        private final HashMap<Integer, Mark> last = new HashMap<>();
+        private final Map<String, String> pp = new HashMap<>(), rp = new HashMap<>();
+        private int ignore, depth, pStart, rStart, picDepth, rowStart;
+        private boolean inPPr, inRPr, inR, inTcPr, inTblPr, inBorders, anyBorder;
+        private String pStyle, rStyle; private int borderColor;
+        private List<Integer> grid = new ArrayList<>(); private Row row, lastRow; private Cell cell; private Pic pic;
+
+        /** From word/styles.xml and word/_rels/document.xml.rels (either may be empty). */
+        Look(String stylesXml, String relsXml) {
+            Matcher d = Pattern.compile("(?s)<w:docDefaults>(.*?)</w:docDefaults>").matcher(stylesXml);
+            if (d.find()) { props(section(d.group(1), "w:pPr"), defP); props(section(d.group(1), "w:rPr"), defR); }
+            Matcher m = Pattern.compile("(?s)<w:style\\b([^>]*)>(.*?)</w:style>").matcher(stylesXml);
+            while (m.find()) {
+                String id = attr(m.group(1), "w:styleId"), body = m.group(2);
+                if (id == null) continue;
+                styles.put(id, new String[]{val(body, "w:basedOn"), section(body, "w:pPr"), section(body, "w:rPr")});
+                if ("paragraph".equals(attr(m.group(1), "w:type")) && String.valueOf(attr(m.group(1), "w:default")).matches("1|true|on") && normal == null) normal = id;
+            }
+            HashMap<String, String> r = new HashMap<>(defR); chain(normal, r, 2, 0);
+            base = Math.max(2, toInt(r.get("sz"), 20));
+            Matcher l = Pattern.compile("<Relationship\\b([^>]*)>").matcher(relsXml);
+            while (l.find()) {
+                String id = attr(l.group(1), "Id"), t = attr(l.group(1), "Target");
+                if (id == null || t == null || "External".equals(attr(l.group(1), "TargetMode"))) continue;
+                rels.put(id, part(t));
+            }
+        }
+        /** A target of word/document.xml's relationships as a part name. */
+        static String part(String t) {
+            ArrayDeque<String> p = new ArrayDeque<>();
+            if (!t.startsWith("/")) p.add("word");
+            for (String s : t.split("/")) { if (s.isEmpty() || s.equals(".")) continue; if (s.equals("..")) p.pollLast(); else p.add(s); }
+            return String.join("/", p);
+        }
+        /** The inside of the first element named t in x ("" if none). */
+        static String section(String x, String t) {
+            Matcher m = Pattern.compile("(?s)<" + t + "\\b[^>]*?(/?)>(.*?)</" + t + ">").matcher(x);
+            return m.find() && m.group(1).isEmpty() ? m.group(2) : "";
+        }
+        /** The properties in some pPr or rPr XML. */
+        static void props(String x, Map<String, String> into) {
+            Matcher m = Pattern.compile("<w:(b|i|u|strike|dstrike|color|sz|highlight|shd|vertAlign|jc|ind)\\b([^>]*?)/?>").matcher(x);
+            while (m.find()) prop(m.group(1), m.group(2), into);
+        }
+        static void prop(String k, String a, Map<String, String> into) {
+            String v = attr(a, "w:val");
+            switch (k) {
+                case "b": case "i": case "strike": case "dstrike": into.put(k.equals("dstrike") ? "strike" : k, v == null || !v.matches("0|false|off") ? "1" : "0"); break;
+                case "u": into.put("u", v == null || !v.equals("none") ? "1" : "0"); break;
+                case "color": case "sz": case "highlight": case "vertAlign": case "jc": if (v != null) into.put(k, v); break;
+                case "shd": { String f = attr(a, "w:fill"); if (f != null) into.put("shd", f); break; }
+                case "ind":
+                    for (String n : new String[]{"left", "start", "hanging", "firstLine"}) { String w = attr(a, "w:" + n); if (w != null) into.put("ind." + (n.equals("start") ? "left" : n), w); }
+                    break;
+                default:
+            }
+        }
+        /** A style's properties after those of the styles it is based on: 1 paragraph, 2 run. */
+        private final HashMap<String, Map<String, String>> made = new HashMap<>();
+        /** The properties a paragraph (1) or run (2) has from the defaults and its styles (paragraph style p, run style r). */
+        Map<String, String> styled(int which, String p, String r) {
+            return made.computeIfAbsent(which + "/" + p + "/" + r, k -> {
+                HashMap<String, String> e = new HashMap<>(which == 1 ? defP : defR);
+                chain(p != null ? p : normal, e, which, 0); if (which == 2) chain(r, e, 2, 0);
+                return e;
+            });
+        }
+        void chain(String id, Map<String, String> into, int which, int depth) {
+            String[] s = id == null ? null : styles.get(id);
+            if (s == null || depth > 20) return;
+            chain(s[0], into, which, depth + 1);
+            props(s[which], into);
+        }
+        static int rgb(String v) {
+            if (v == null || !v.matches("[0-9A-Fa-f]{6}")) return 0;
+            return 0xFF000000 | Integer.parseInt(v, 16);
+        }
+        static int highlight(String v) {
+            switch (String.valueOf(v)) {
+                case "yellow": return 0xFFFFFF00; case "green": return 0xFF00FF00; case "cyan": return 0xFF00FFFF; case "magenta": return 0xFFFF00FF;
+                case "blue": return 0xFF0000FF; case "red": return 0xFFFF0000; case "darkBlue": return 0xFF000080; case "darkCyan": return 0xFF008080;
+                case "darkGreen": return 0xFF008000; case "darkMagenta": return 0xFF800080; case "darkRed": return 0xFF800000; case "darkYellow": return 0xFF808000;
+                case "darkGray": return 0xFF808080; case "lightGray": return 0xFFC0C0C0; case "black": return 0xFF000000; case "white": return 0xFFFFFFFF;
+                default: return 0;
+            }
+        }
+        void mark(int start, int end, int kind, int value, Object data) {
+            if (end <= start) return;
+            Mark l = data == null ? last.get(kind) : null;
+            if (l != null && l.end == start && l.value == value) { l.end = end; return; }
+            Mark k = new Mark(start, end, kind, value, data); marks.add(k);
+            if (data == null) last.put(kind, k);
+        }
+
+        /** Each tag ooxml reads, before it changes the text (o). */
+        void tag(String tag, String a, boolean close, boolean empty, StringBuilder o) {
+            if (tag.endsWith("PrChange") || tag.endsWith("GridChange")) { if (!empty) ignore += close ? -1 : 1; return; } // what a tracked change replaced
+            if (ignore > 0) return;
+            switch (tag) {
+                case "w:p": if (!close) { pStart = o.length(); pStyle = null; pp.clear(); } return;
+                case "w:pPr": inPPr = !close && !empty; return;
+                case "w:r": if (!close) { inR = !empty; rStart = o.length(); rStyle = null; rp.clear(); } else { inR = false; runEnd(o.length()); } return;
+                case "w:rPr": inRPr = !close && !empty; return;
+                case "w:pStyle": if (inPPr && !inRPr && !close) pStyle = attr(a, "w:val"); return;
+                case "w:rStyle": if (inR && inRPr && !close) rStyle = attr(a, "w:val"); return;
+                case "w:tbl":
+                    if (close) { if (depth == 1 && lastRow != null) lastRow.last = true; depth = Math.max(0, depth - 1); }
+                    else if (!empty && ++depth == 1) { grid = new ArrayList<>(); borderColor = 0xFFC0C0C0; lastRow = null; }
+                    return;
+                case "w:tblPr": inTblPr = !close && !empty; return;
+                case "w:tblBorders": if (inTblPr && depth == 1) { if (!close && !empty) { inBorders = true; anyBorder = false; } else if (close) { inBorders = false; if (!anyBorder) borderColor = 0; } } return;
+                case "w:top": case "w:left": case "w:bottom": case "w:right": case "w:insideH": case "w:insideV":
+                    if (inBorders && !close) {
+                        String v = attr(a, "w:val");
+                        if (v != null && !v.matches("nil|none")) { if (!anyBorder) { int c = rgb(attr(a, "w:color")); borderColor = c != 0 ? c : 0xFF000000; } anyBorder = true; }
+                    }
+                    return;
+                case "w:gridCol": if (depth == 1 && !close) grid.add(toInt(String.valueOf(attr(a, "w:w")).replaceAll("\\..*", ""), 0)); return;
+                case "w:tr": if (depth == 1 && !close) { row = new Row(); rowStart = o.length(); } return;
+                case "w:tc": if (depth == 1 && !close && row != null) { cell = new Cell(); cell.start = o.length(); row.cells.add(cell); } return;
+                case "w:tcPr": inTcPr = !close && !empty; return;
+                case "w:gridSpan": if (inTcPr && depth == 1 && cell != null && !close) cell.span = Math.max(1, Math.min(64, toInt(attr(a, "w:val"), 1))); return;
+                case "w:vMerge": if (inTcPr && depth == 1 && cell != null && !close) cell.merged = !"restart".equals(attr(a, "w:val")); return;
+                case "w:shd": {
+                    String f = attr(a, "w:fill");
+                    if (inTcPr) { if (depth == 1 && cell != null && !close) cell.fill = rgb(f); }
+                    else if (inR && inRPr) prop("shd", a, rp);
+                    else if (inPPr && !inRPr) prop("shd", a, pp);
+                    return;
+                }
+                case "w:drawing": case "w:pict": case "w:object":
+                    if (!close && !empty) { if (picDepth++ == 0) pic = new Pic(); }
+                    else if (close && picDepth > 0 && --picDepth == 0) {
+                        if (pic != null && pic.part != null) { o.append('\uFFFC'); mark(o.length() - 1, o.length(), PICTURE, pics.size(), pic); pics.add(pic); }
+                        pic = null;
+                    }
+                    return;
+                case "wp:extent": if (pic != null && pic.w == 0 && !close) { pic.w = toLong(attr(a, "cx")) / 12700f; pic.h = toLong(attr(a, "cy")) / 12700f; } return;
+                case "a:blip": if (pic != null && pic.part == null && !close) pic.part = rels.get(attr(a, "r:embed")); return;
+                case "c:chart": if (pic != null && pic.part == null && !close) { pic.part = rels.get(attr(a, "r:id")); pic.chart = pic.part != null; } return;
+                case "v:imagedata": if (pic != null && pic.part == null && !close) pic.part = rels.get(attr(a, "r:id")); return;
+                case "v:shape":
+                    if (pic != null && pic.w == 0 && !close) {
+                        String st = String.valueOf(attr(a, "style"));
+                        pic.w = length(st, "width"); pic.h = length(st, "height");
+                    }
+                    return;
+                default:
+                    if (tag.startsWith("w:")) {
+                        String k = tag.substring(2);
+                        if (inR && inRPr) prop(k, a, rp);
+                        else if (inPPr && !inRPr && (k.equals("jc") || k.equals("ind"))) prop(k, a, pp);
+                    }
+            }
+        }
+        static long toLong(String s) { try { return s == null ? 0 : Long.parseLong(s.trim()); } catch (NumberFormatException e) { return 0; } }
+        /** A length in a VML style (width:120pt; height:1.5in...), in points (0 if none). */
+        static float length(String style, String k) {
+            Matcher m = Pattern.compile("(?:^|;)\\s*" + k + "\\s*:\\s*([0-9.]+)\\s*(pt|in|cm|mm|px)?").matcher(style);
+            if (!m.find()) return 0;
+            float v; try { v = Float.parseFloat(m.group(1)); } catch (NumberFormatException e) { return 0; }
+            String u = String.valueOf(m.group(2));
+            return u.equals("in") ? v * 72 : u.equals("cm") ? v * 72 / 2.54f : u.equals("mm") ? v * 72 / 25.4f : u.equals("px") ? v * .75f : v;
+        }
+        /** A run ended at end: its formatting, from the document's defaults, its paragraph's style, its own style, then its own. */
+        void runEnd(int end) {
+            if (end <= rStart) return;
+            HashMap<String, String> e = new HashMap<>(styled(2, pStyle, rStyle)); e.putAll(rp);
+            int s = rStart;
+            if ("1".equals(e.get("b"))) mark(s, end, BOLD, 0, null);
+            if ("1".equals(e.get("i"))) mark(s, end, ITALIC, 0, null);
+            if ("1".equals(e.get("u"))) mark(s, end, UNDER, 0, null);
+            if ("1".equals(e.get("strike"))) mark(s, end, STRIKE, 0, null);
+            int c = rgb(e.get("color")); if (c != 0) mark(s, end, COLOR, c, null);
+            int sz = toInt(e.get("sz"), base); if (sz != base && sz > 0) mark(s, end, SIZE, sz, null);
+            int bg = highlight(e.get("highlight")); if (bg == 0) bg = rgb(e.get("shd"));
+            if (bg != 0) mark(s, end, BACK, bg, null);
+            String va = e.get("vertAlign");
+            if ("superscript".equals(va)) mark(s, end, SUPER, 0, null); else if ("subscript".equals(va)) mark(s, end, SUB, 0, null);
+        }
+        /** A paragraph ended at end (inCell: in a table cell, where it ends with a space). */
+        void paraEnd(int end, boolean inCell) {
+            if (ignore > 0) return;
+            if (inCell && depth == 1 && cell != null) cell.breaks.add(end);
+            if (end <= pStart) return;
+            HashMap<String, String> e = new HashMap<>(styled(1, pStyle, null)); e.putAll(pp);
+            String jc = String.valueOf(e.get("jc"));
+            if (jc.equals("center")) mark(pStart, end, ALIGN, 1, null); else if (jc.equals("right") || jc.equals("end")) mark(pStart, end, ALIGN, 2, null);
+            int bg = rgb(e.get("shd")); if (bg != 0 && bg != 0xFFFFFFFF) mark(pStart, end, BACK, bg, null);
+            if (!inCell) {
+                int left = toInt(String.valueOf(e.get("ind.left")).replaceAll("\\..*", ""), 0), first = toInt(String.valueOf(e.get("ind.firstLine")).replaceAll("\\..*", ""), 0) - toInt(String.valueOf(e.get("ind.hanging")).replaceAll("\\..*", ""), 0);
+                if (left > 0 || first != 0) mark(pStart, end, INDENT, left, new int[]{left, first});
+            }
+        }
+        void cellEnd(int end) {
+            if (ignore > 0 || depth != 1 || cell == null) return;
+            cell.end = end; cell.breaks.removeIf(b -> b >= end);
+            cell = null;
+        }
+        void rowEnd(StringBuilder o) {
+            if (ignore > 0 || depth != 1 || row == null) return;
+            int end = o.length();
+            boolean flat = row.cells.size() > 0 && o.indexOf("\n", rowStart) < 0; // a table inside a cell puts lines in the row: then it stays text
+            if (flat) {
+                row.grid = new int[grid.size()]; for (int i = 0; i < row.grid.length; i++) row.grid[i] = grid.get(i);
+                row.border = borderColor;
+                for (Cell c : row.cells) { c.start = Math.min(c.start, end); c.end = Math.max(c.start, Math.min(c.end, end)); }
+                Mark k = new Mark(rowStart, end, ROW, 0, row); marks.add(k); lastRow = row;
+            }
+            row = null; cell = null;
+        }
+        /** The text is final (raw tidied into s): every mark moved to where its text is in s. */
+        void done(StringBuilder raw, String s) {
+            int n = raw.length(); boolean[] del = new boolean[n];
+            for (int i = 0; i < n; i++) if (raw.charAt(i) == '\n') for (int j = i - 1; j >= 0 && (raw.charAt(j) == ' ' || raw.charAt(j) == '\t'); j--) del[j] = true;
+            for (int i = 0; i < n && (del[i] || raw.charAt(i) <= ' '); i++) del[i] = true;
+            for (int i = n - 1; i >= 0 && (del[i] || raw.charAt(i) <= ' '); i--) del[i] = true;
+            int[] at = new int[n + 1]; StringBuilder kept = new StringBuilder(s.length());
+            for (int i = 0; i < n; i++) { at[i + 1] = at[i] + (del[i] ? 0 : 1); if (!del[i]) kept.append(raw.charAt(i)); }
+            if (!kept.toString().equals(s)) { marks.clear(); return; } // can't happen: no marks rather than wrong ones
+            List<Mark> out = new ArrayList<>();
+            for (Mark k : marks) {
+                k.start = at[Math.min(k.start, n)]; k.end = at[Math.min(k.end, n)];
+                if (k.data instanceof Row) for (Cell c : ((Row) k.data).cells) {
+                    c.start = at[Math.min(c.start, n)]; c.end = at[Math.min(c.end, n)];
+                    for (int i = 0; i < c.breaks.size(); i++) c.breaks.set(i, at[Math.min(c.breaks.get(i), n)]);
+                }
+                if (k.end > k.start) out.add(k);
+            }
+            marks.clear(); marks.addAll(out);
+        }
+    }
+
+    /**
+     * A Word document as the reading view shows it: o.text as text("docx") gives it, but with U+FFFC where each picture
+     * or chart is; o.marks how it looks; o.parts its pictures' and charts' bytes (those z holds), and its theme as "theme".
+     */
+    static void docx(Map<String, byte[]> z, Out o) throws IOException {
+        byte[] d = z.get("word/document.xml");
+        if (d == null) throw new IOException("not a valid Word file");
+        Look k = new Look(utf8(z.get("word/styles.xml")), utf8(z.get("word/_rels/document.xml.rels")));
+        o.text = ooxml(utf8(d), numbering(utf8(z.get("word/numbering.xml"))), notes(utf8(z.get("word/footnotes.xml")), "footnote"), notes(utf8(z.get("word/endnotes.xml")), "endnote"), k);
+        o.marks.addAll(k.marks); o.base = k.base;
+        boolean charts = false;
+        for (Pic p : k.pics) { byte[] b = z.get(p.part); if (b != null) o.parts.put(p.part, b); charts |= p.chart; }
+        if (charts) for (Map.Entry<String, byte[]> e : z.entrySet()) if (e.getKey().matches("word/theme/[^/]+\\.xml")) { o.parts.put("theme", e.getValue()); break; }
+    }
+    /** The parts of a Word document the reading view uses; pictures in media are kept while they come to at most 128 MB together. */
+    static Map<String, byte[]> docxParts(InputStream in) throws IOException {
+        return unzip(in, n -> n.matches("word/(document|numbering|footnotes|endnotes|styles)\\.xml|word/_rels/document\\.xml\\.rels|word/theme/[^/]+\\.xml|word/charts/[^/]+\\.xml"), CAP,
+                n -> n.startsWith("word/") && n.toLowerCase(Locale.ROOT).matches(".*\\.(png|jpe?g|gif|bmp|webp|emf|wmf|heic|heif|avif)"), 128L << 20);
+    }
+
     /** Word footnotes or endnotes by id, each as one line. */
     static Map<String, String> notes(String x, String kind) {
         HashMap<String, String> out = new HashMap<>();

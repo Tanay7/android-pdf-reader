@@ -116,7 +116,7 @@ if [ "$DL" = /sdcard/Download ]; then
 fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
-for f in sample.docx sample.epub; do view $f 5; shot "$f" 0; done                          # office files and e-books open as text
+for f in sample.docx look.docx sample.epub; do view $f 5; shot "$f" 0; done                # office files and e-books open as text; a Word file with its look (v3.13)
 # PowerPoint (v3.13): the slides screen (slides drawn as they come into view; charts of every kind; old .ppt files too), notes, a slide show, all slides; View as text and back.
 for f in slides.pptx shapes.pptx show.pptx charts.pptx show.ppt shapes.ppt bullets.ppt charts.ppt; do view $f 6; shot "$f" 0; done
 echo "slides: $(grep -o "slides: [0-9]* slides opened in [0-9]* ms\|slides: slide [0-9]* drawn in [0-9]* ms, [0-9]* ms after opening" logcat.txt | tr '\n' ' ')"
