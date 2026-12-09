@@ -5,9 +5,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,15 +32,33 @@ final class Word {
     static final String PART = "word/document.xml";
     /** How a line break inside a paragraph (Shift+Enter in Word, a page or column break) shows in a line. */
     static final char BREAK = '\u21B5';
-    private static final int TEXT = 0, TAB = 1, BR = 2;
+    /** How a picture, chart or other drawing in a paragraph shows in a line (it can be moved or deleted, not made). */
+    static final char PIC = '\uFFFC';
+    private static final int TEXT = 0, TAB = 1, BR = 2, OBJ = 3;
     private static final Pattern P = Pattern.compile("<(/?)w:p(?=[\\s/>])[^>]*?(/?)>"),
-            ATOM = Pattern.compile("<(/?)(w:t|w:tab|w:br|w:cr|w:p|w:txbxContent|mc:Fallback|w:moveFrom|w:del)(?=[\\s/>])([^>]*?)(/?)>"),
+            ATOM = Pattern.compile("<(/?)(w:t|w:tab|w:br|w:cr|w:p|w:txbxContent|mc:Fallback|w:moveFrom|w:del|w:drawing|w:pict|w:object|mc:AlternateContent)(?=[\\s/>])([^>]*?)(/?)>"),
+            RUN = Pattern.compile("<w:r(?=[\\s>/])"),
             TAG = Pattern.compile("<([\\w.-]+:)?([\\w.-]+)(?=[\\s/>])"),
             HEADING = Pattern.compile("<w:pStyle\\b[^>]*w:val\\s*=\\s*\"(?i:heading|title|subtitle)[^\"]*\"[^>]*>");
     private static final Map<String, Pattern> NAMED = new HashMap<>();
 
     final String xml; final int[] ps, pe; final String[] text;
-    private Word(String xml, int[] ps, int[] pe, String[] text) { this.xml = xml; this.ps = ps; this.pe = pe; this.text = text; }
+    /** The document's styles part (null if it has none; changed when a style is added) and what they and its relationships say. */
+    String styles; Docs.Look look; String rels = ""; boolean stylesChanged;
+    private Word(String xml, int[] ps, int[] pe, String[] text) { this.xml = xml; this.ps = ps; this.pe = pe; this.text = text; look = new Docs.Look("", ""); }
+    /** The Word file z's paragraphs, styles and relationships. */
+    static Word open(ZipFile z) throws IOException {
+        Word w = parse(read(z));
+        w.styles = part(z, "word/styles.xml"); String r = part(z, "word/_rels/document.xml.rels"); w.rels = r == null ? "" : r;
+        w.look = new Docs.Look(w.styles == null ? "" : w.styles, w.rels);
+        return w;
+    }
+    /** x (this document's XML after a change) as a Word with this one's styles. */
+    Word again(String x) { Word w = parse(x); w.styles = styles; w.rels = rels; w.look = look; w.stylesChanged = stylesChanged; return w; }
+    static String part(ZipFile z, String name) throws IOException {
+        ZipEntry e = z.getEntry(name); if (e == null) return null;
+        try (InputStream in = z.getInputStream(e)) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+    }
 
     /** The document's paragraphs (those of the body and its tables; not those in text boxes, notes, headers or footers). */
     static Word parse(String xml) {
@@ -64,6 +84,21 @@ final class Word {
         while (m.find()) {
             String tag = m.group(2); boolean close = !m.group(1).isEmpty(), empty = !m.group(4).isEmpty();
             if (tag.equals("w:p")) { if (!empty) depth += close ? -1 : 1; continue; }
+            if (tag.equals("mc:AlternateContent")) { // a picture with a second copy for older Word: one character, both copies
+                if (close || empty) continue;
+                int e = end(p, m.start(), tag), c = p.indexOf("<mc:Fallback", m.start()); String choice = p.substring(m.start(), c > m.start() && c < e ? c : e);
+                if (!choice.contains("<w:drawing") && !choice.contains("<w:pict") && !choice.contains("<w:object")) continue;
+                if (skip == 0 && depth <= 1) { out.add(new int[]{OBJ, m.start(), e, e, off, 1}); off++; }
+                m.region(e, p.length());
+                continue;
+            }
+            if (tag.equals("w:drawing") || tag.equals("w:pict") || tag.equals("w:object")) { // a picture: one character, its inside skipped
+                if (close) continue;
+                int e = empty ? m.end() : end(p, m.start(), tag);
+                if (skip == 0 && depth <= 1) { out.add(new int[]{OBJ, m.start(), e, e, off, 1}); off++; }
+                m.region(e, p.length());
+                continue;
+            }
             if (!tag.equals("w:t") && !tag.equals("w:tab") && !tag.equals("w:br") && !tag.equals("w:cr")) { if (!empty) skip += close ? -1 : 1; continue; }
             if (skip > 0 || depth > 1 || close) continue; // text boxes, second copies, deleted or moved text: not this paragraph's
             if (tag.equals("w:t")) {
@@ -84,6 +119,7 @@ final class Word {
         for (int[] a : atoms(p)) {
             if (a[0] == TAB) b.append('\t');
             else if (a[0] == BR) b.append(BREAK);
+            else if (a[0] == OBJ) b.append(PIC);
             else for (char c : Docs.unescape(p.substring(a[2], a[3])).toCharArray()) b.append(c == '\n' || c == '\r' ? ' ' : c);
         }
         return b.toString();
@@ -93,9 +129,19 @@ final class Word {
      * The document's XML with the lines changed to edited, checked to be well-formed and to read back as edited (with an
      * empty line where a deleted line's paragraph had to stay: parse the result for the lines it holds).
      */
-    String apply(String edited) throws IOException {
+    String apply(String edited) throws IOException { return apply(edited, null); }
+    /** What the editor wants of each line: its characters' looks (see looks; null: as they are) and its paragraph style (null: as it is; "": the default). */
+    interface Fmt { int[][] want(int line); String style(int line); }
+    /**
+     * As apply(edited), then each line's paragraph formatted as fmt says: its style, and each character's bold, italic,
+     * underline, colour and size (runs split where those change, only the properties that differ written).
+     */
+    String apply(String edited, Fmt fmt) throws IOException {
         if (text.length == 0) throw new IOException("this document has no paragraphs to edit");
         edited = clean(edited);
+        int had = 0, has = 0; for (String t : text) for (int i = 0; i < t.length(); i++) if (t.charAt(i) == PIC) had++;
+        for (int i = 0; i < edited.length(); i++) if (edited.charAt(i) == PIC) has++;
+        for (int i = edited.length() - 1; i >= 0 && has > had; i--) if (edited.charAt(i) == PIC) { edited = edited.substring(0, i) + edited.substring(i + 1); has--; } // pictures can be moved, not made
         String[] nw = edited.split("\n", -1);
         int n = text.length, m = nw.length;
         String[] put = new String[n]; boolean[] del = new boolean[n];
@@ -111,21 +157,47 @@ final class Word {
             for (int i = i0 + k; i < q[0]; i++) del[i] = true;
             i0 = q[0] + 1; j0 = q[1] + 1;
         }
+        ArrayDeque<String> moved = new ArrayDeque<>(); // pictures taken out of their lines, in order: a picture typed elsewhere is one of these, moved
+        for (int i = 0; i < n; i++) {
+            if (!del[i] && put[i] == null) continue;
+            String p = xml.substring(ps[i], pe[i]); int[] d = changed(text[i], del[i] ? "" : put[i]);
+            for (int[] t : atoms(p)) if (t[0] == OBJ && d[0] <= t[4] && t[4] < d[1]) moved.add(p.substring(t[1], t[3]));
+        }
         StringBuilder o = new StringBuilder(xml.length() + 256); int last = 0;
         ArrayList<String> want = new ArrayList<>(); // the lines the result must read back as
         for (int i = 0; i < n; i++) {
             o.append(xml, last, ps[i]);
-            if (i == 0 && after[0] != null) for (String s : after[0]) { o.append(fresh(0, s)); want.add(s); }
+            if (i == 0 && after[0] != null) for (String s : after[0]) { o.append(fresh(0, s, moved)); want.add(s); }
             String p = xml.substring(ps[i], pe[i]);
-            if (!del[i]) { o.append(put[i] != null ? edit(p, text[i], put[i]) : p); want.add(put[i] != null ? put[i] : text[i]); }
-            else if (!removable(i, p)) { o.append(edit(p, text[i], "")); want.add(""); } // its pictures, fields... stay: an empty line
-            if (after[i + 1] != null) for (String s : after[i + 1]) { o.append(fresh(i, s)); want.add(s); }
+            if (!del[i]) { o.append(put[i] != null ? edit(p, text[i], put[i], moved) : p); want.add(put[i] != null ? put[i] : text[i]); }
+            else if (!removable(i, p)) { o.append(edit(p, text[i], "", moved)); want.add(""); } // its pictures, fields... stay: an empty line
+            if (after[i + 1] != null) for (String s : after[i + 1]) { o.append(fresh(i, s, moved)); want.add(s); }
             last = pe[i];
         }
-        String out = o.append(xml, last, xml.length()).toString();
-        if (!parse(out).lines().equals(String.join("\n", want))) throw new IOException("the changes could not be written exactly");
+        String out = o.append(xml, last, xml.length()).toString(), lines = String.join("\n", want);
+        Word w = again(out);
+        if (!w.lines().equals(lines)) throw new IOException("the changes could not be written exactly");
+        if (fmt != null) { // then the look: styles first, as a character's look depends on its paragraph's style
+            o.setLength(0); last = 0;
+            for (int i = 0; i < w.ps.length; i++) {
+                o.append(out, last, w.ps[i]);
+                String p = out.substring(w.ps[i], w.pe[i]), st = fmt.style(i);
+                if (st != null) p = style(p, st.isEmpty() ? null : st);
+                int[][] f = fmt.want(i);
+                o.append(f != null ? format(p, f) : p); last = w.pe[i];
+            }
+            out = o.append(out, last, out.length()).toString();
+            if (!parse(out).lines().equals(lines)) throw new IOException("the formatting could not be written exactly");
+        }
         wellFormed(out);
         return out;
+    }
+    /** Where old and now differ: {first changed character, end of the changed characters in old}. */
+    static int[] changed(String old, String now) {
+        int pre = 0, max = Math.min(old.length(), now.length());
+        while (pre < max && old.charAt(pre) == now.charAt(pre)) pre++;
+        int suf = 0; while (suf < max - pre && old.charAt(old.length() - 1 - suf) == now.charAt(now.length() - 1 - suf)) suf++;
+        return new int[]{pre, old.length() - suf};
     }
     /** Without characters a Word file can't hold. */
     static String clean(String s) {
@@ -153,14 +225,13 @@ final class Word {
     }
 
     /** A paragraph with its text changed from old to now: the characters between what both share at the start and end. */
-    static String edit(String p, String old, String now) {
+    static String edit(String p, String old, String now) { return edit(p, old, now, new ArrayDeque<>()); }
+    /** As edit(p, old, now); a picture in the typed text is the next of moved (the pictures taken out of their lines). */
+    static String edit(String p, String old, String now, ArrayDeque<String> moved) {
         if (old.equals(now)) return p;
         if (p.endsWith("/>") && p.indexOf('>') == p.length() - 1) p = p.substring(0, p.length() - 2) + "></w:p>"; // <w:p/>
         ArrayList<int[]> at = atoms(p);
-        int pre = 0, max = Math.min(old.length(), now.length());
-        while (pre < max && old.charAt(pre) == now.charAt(pre)) pre++;
-        int suf = 0; while (suf < max - pre && old.charAt(old.length() - 1 - suf) == now.charAt(now.length() - 1 - suf)) suf++;
-        int d0 = pre, d1 = old.length() - suf; String ins = now.substring(pre, now.length() - suf);
+        int[] d = changed(old, now); int d0 = d[0], d1 = d[1]; String ins = now.substring(d0, now.length() - (old.length() - d1));
         int target = -1;
         if (!ins.isEmpty()) { // replaced text: where the old text started; typed text: after the text before it, else before the text after it
             for (int k = 0; k < at.size() && target < 0 && d1 > d0; k++) { int[] a = at.get(k); if (a[0] == TEXT && a[4] <= d0 && d0 < a[4] + a[5]) target = k; }
@@ -174,13 +245,13 @@ final class Word {
             if (k != target && !(a[4] < d1 && a[4] + a[5] > d0)) continue;
             String raw = Docs.unescape(p.substring(a[2], a[3]));
             int lo = Math.max(0, Math.min(a[5], d0 - a[4])), hi = Math.max(lo, Math.min(a[5], d1 - a[4]));
-            ops.add(new Object[]{a[1], a[3], "<w:t xml:space=\"preserve\">" + SheetSave.xml(raw.substring(0, lo), false) + (k == target ? runs(ins) : "") + SheetSave.xml(raw.substring(hi), false)});
+            ops.add(new Object[]{a[1], a[3], "<w:t xml:space=\"preserve\">" + SheetSave.xml(raw.substring(0, lo), false) + (k == target ? runs(ins, moved) : "") + SheetSave.xml(raw.substring(hi), false)});
         }
         if (!ins.isEmpty() && target < 0) { // no text to join: a run of its own, after the run before it or at the start
             int x = -1; String rpr = "";
             for (int[] a : at) if (a[4] + a[5] == d0 && a[5] > 0) { int r = p.indexOf("</w:r>", a[3]); x = r < 0 ? -1 : r + 6; rpr = runProps(p, a[1]); }
             if (x < 0) { x = afterProps(p); rpr = cleanProps(child(child(p, "w:pPr"), "w:rPr")); }
-            ops.add(new Object[]{x, x, "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + runs(ins) + "</w:t></w:r>"});
+            ops.add(new Object[]{x, x, "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + runs(ins, moved) + "</w:t></w:r>"});
         }
         ops.sort((u, v) -> Integer.compare((int) u[0], (int) v[0]));
         StringBuilder o = new StringBuilder(p.length() + ins.length() * 2 + 64); int last = 0;
@@ -188,23 +259,27 @@ final class Word {
         return o.append(p, last, p.length()).toString();
     }
     /** Text for inside a w:t, with tabs and breaks as their own elements. */
-    static String runs(String s) {
+    static String runs(String s) { return runs(s, new ArrayDeque<>()); }
+    /** As runs(s); a picture is the next of moved (none left: left out). */
+    static String runs(String s, ArrayDeque<String> moved) {
         StringBuilder b = new StringBuilder(); int last = 0;
         for (int i = 0; i <= s.length(); i++) {
             char c = i < s.length() ? s.charAt(i) : 0;
-            if (i < s.length() && c != '\t' && c != BREAK) continue;
+            if (i < s.length() && c != '\t' && c != BREAK && c != PIC) continue;
             b.append(SheetSave.xml(s.substring(last, i), false)); last = i + 1;
             if (c == '\t') b.append("</w:t><w:tab/><w:t xml:space=\"preserve\">");
             else if (c == BREAK) b.append("</w:t><w:br/><w:t xml:space=\"preserve\">");
+            else if (c == PIC && !moved.isEmpty()) b.append("</w:t>").append(moved.poll()).append("<w:t xml:space=\"preserve\">");
         }
         return b.toString();
     }
     /** A new paragraph holding s, formatted as paragraph ref (a heading's next one is plain text, as in Word). */
-    String fresh(int ref, String s) {
+    String fresh(int ref, String s) { return fresh(ref, s, new ArrayDeque<>()); }
+    String fresh(int ref, String s, ArrayDeque<String> moved) {
         String p = xml.substring(ps[ref], pe[ref]), ppr = cleanProps(child(p, "w:pPr")), rpr = "";
         for (int[] a : atoms(p)) if (a[0] == TEXT) { rpr = runProps(p, a[1]); break; }
         if (HEADING.matcher(ppr).find()) { ppr = ppr.replaceAll("<w:pStyle\\b[^>]*/>", ""); rpr = ""; }
-        return "<w:p>" + ppr + (s.isEmpty() ? "" : "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + runs(s) + "</w:t></w:r>") + "</w:p>";
+        return "<w:p>" + ppr + (s.isEmpty() ? "" : "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + runs(s, moved) + "</w:t></w:r>") + "</w:p>";
     }
     /** The formatting (w:rPr) of the run around position i, cleaned of tracked changes; "" if none. */
     static String runProps(String p, int i) {
@@ -247,6 +322,173 @@ final class Word {
         while (m.find()) { if (!m.group(1).isEmpty()) { if (--d == 0) return m.end(); } else if (m.group(2).isEmpty()) d++; }
         return x.length();
     }
+    // ---- the look of characters and paragraphs
+    /** Kinds of look a character has in the editor: bold, italic, underline (1 or 0), colour (0xAARRGGBB, 0: automatic), size (half-points). */
+    static final int B = 0, I = 1, U = 2, COLOR = 3, SIZE = 4, KINDS = 5;
+    /** The run around position i of paragraph p: {start, end}, or null. */
+    static int[] run(String p, int i) {
+        Matcher m = RUN.matcher(p); int r = -1;
+        while (m.find() && m.start() < i) r = m.start();
+        if (r < 0) return null;
+        int e = end(p, r, "w:r");
+        return e > i ? new int[]{r, e} : null;
+    }
+    /** The style id of paragraph p (null: the default). */
+    static String styleOf(String p) { String pp = child(p, "w:pPr"); int c = pp.indexOf("<w:pPrChange"); if (c >= 0) pp = pp.substring(0, c); return pp.isEmpty() ? null : Docs.val(pp, "w:pStyle"); }
+    /** What a paragraph's characters look like, [kind][character of its line]: from its style, its runs' styles and their own formatting. */
+    int[][] looks(String p) {
+        String line = line(p); int n = line.length(); int[][] v = new int[KINDS][n];
+        String ps = styleOf(p);
+        for (int k = 0; k < n; k++) v[SIZE][k] = look.base;
+        for (int[] a : atoms(p)) {
+            int[] r = run(p, a[1]);
+            String rpr = r == null ? "" : cleanProps(child(p.substring(r[0], r[1]), "w:rPr"));
+            Map<String, String> e = new HashMap<>(look.styled(2, ps, rpr.isEmpty() ? null : Docs.val(rpr, "w:rStyle")));
+            Docs.Look.props(rpr, e);
+            int[] f = {"1".equals(e.get("b")) ? 1 : 0, "1".equals(e.get("i")) ? 1 : 0, "1".equals(e.get("u")) ? 1 : 0, Docs.Look.rgb(e.get("color")), Docs.toInt(e.get("sz"), look.base)};
+            for (int k = a[4]; k < a[4] + a[5] && k < n; k++) for (int j = 0; j < KINDS; j++) v[j][k] = f[j];
+        }
+        return v;
+    }
+    /** What paragraph p's own properties and style say of it: {alignment (1 centred, 2 right, 0 other), left indent, first line's own indent} (twentieths of a point). */
+    int[] paraLook(String p) {
+        Map<String, String> e = new HashMap<>(look.styled(1, styleOf(p), null));
+        String pp = child(p, "w:pPr"); int c = pp.indexOf("<w:pPrChange"); if (c >= 0) pp = pp.substring(0, c);
+        Docs.Look.props(drop(pp, "w:rPr"), e);
+        String jc = String.valueOf(e.get("jc"));
+        int left = Docs.toInt(String.valueOf(e.get("ind.left")).replaceAll("\\..*", ""), 0);
+        int first = Docs.toInt(String.valueOf(e.get("ind.firstLine")).replaceAll("\\..*", ""), 0) - Docs.toInt(String.valueOf(e.get("ind.hanging")).replaceAll("\\..*", ""), 0);
+        return new int[]{jc.equals("center") ? 1 : jc.equals("right") || jc.equals("end") ? 2 : 0, left, first};
+    }
+    /** Paragraph p with its characters looking as want says ([kind][character], as looks gives): runs split where that changes, the properties that differ set on each. */
+    String format(String p, int[][] want) {
+        String line = line(p); int n = line.length();
+        if (want == null || want.length != KINDS || want[0].length != n || n == 0) return p;
+        int[][] have = looks(p); boolean[][] diff = new boolean[KINDS][n]; boolean any = false;
+        for (int j = 0; j < KINDS; j++) for (int k = 0; k < n; k++) if (line.charAt(k) != PIC && want[j][k] != have[j][k]) { diff[j][k] = true; any = true; }
+        if (!any) return p;
+        java.util.TreeSet<Integer> cuts = new java.util.TreeSet<>();
+        for (int k = 0; k < n; k++) for (int j = 0; j < KINDS; j++)
+            if (diff[j][k] && (k == 0 || !diff[j][k - 1] || want[j][k] != want[j][k - 1]) || !diff[j][k] && k > 0 && diff[j][k - 1]) { cuts.add(k); break; }
+        cuts.add(n);
+        for (int k : cuts.descendingSet()) p = split(p, k);
+        ArrayList<int[]> runs = new ArrayList<>(); int lastRun = -1; // {start, end, its first character}
+        for (int[] a : atoms(p)) { int[] r = run(p, a[1]); if (r != null && r[0] != lastRun) { lastRun = r[0]; runs.add(new int[]{r[0], r[1], a[4]}); } }
+        for (int x = runs.size() - 1; x >= 0; x--) {
+            int[] r = runs.get(x); int k = r[2];
+            if (k >= n) continue;
+            String run = p.substring(r[0], r[1]), now = run;
+            if (diff[B][k]) now = prop(now, "b", want[B][k] == 1 ? "<w:b/><w:bCs/>" : "<w:b w:val=\"0\"/><w:bCs w:val=\"0\"/>");
+            if (diff[I][k]) now = prop(now, "i", want[I][k] == 1 ? "<w:i/><w:iCs/>" : "<w:i w:val=\"0\"/><w:iCs w:val=\"0\"/>");
+            if (diff[U][k]) now = prop(now, "u", want[U][k] == 1 ? "<w:u w:val=\"single\"/>" : "<w:u w:val=\"none\"/>");
+            if (diff[COLOR][k]) now = prop(now, "color", "<w:color w:val=\"" + (want[COLOR][k] == 0 ? "auto" : String.format("%06X", want[COLOR][k] & 0xFFFFFF)) + "\"/>");
+            if (diff[SIZE][k] && want[SIZE][k] > 0) now = prop(now, "sz", "<w:sz w:val=\"" + want[SIZE][k] + "\"/><w:szCs w:val=\"" + want[SIZE][k] + "\"/>");
+            if (!now.equals(run)) p = p.substring(0, r[0]) + now + p.substring(r[1]);
+        }
+        return p;
+    }
+    /** Paragraph p with the run around character k of its line split there (nothing to split at a run's start or past the text). */
+    static String split(String p, int k) {
+        ArrayList<int[]> at = atoms(p);
+        for (int[] a : at) {
+            if (k < a[4] || k >= a[4] + a[5]) continue;
+            int[] r = run(p, a[1]); if (r == null) return p;
+            String rpr = runProps(p, a[1] + 1), open = "<w:t xml:space=\"preserve\">";
+            if (k == a[4]) { // before this piece: only if its run has text before it
+                for (int[] b : at) if (b[1] >= r[0] && b[1] < a[1]) return p.substring(0, a[1]) + "</w:r><w:r>" + rpr + p.substring(a[1]);
+                return p;
+            }
+            if (a[0] != TEXT) return p;
+            int x = a[2] + xmlIndex(p.substring(a[2], a[3]), k - a[4]);
+            return p.substring(0, a[1]) + open + p.substring(a[2], x) + "</w:t></w:r><w:r>" + rpr + open + p.substring(x);
+        }
+        return p;
+    }
+    /** Where the j-th character of escaped XML text starts. */
+    static int xmlIndex(String esc, int j) {
+        int i = 0, c = 0;
+        while (i < esc.length() && c < j) {
+            if (esc.charAt(i) == '&') { int e = esc.indexOf(';', i); if (e < 0) e = i; c += Docs.unescape(esc.substring(i, e + 1)).length(); i = e + 1; }
+            else { i++; c++; }
+        }
+        return i;
+    }
+    /** The order Word's schema wants a run's properties in. */
+    static final List<String> ORDER = List.of("rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof",
+            "snapToGrid", "vanish", "webHidden", "color", "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang",
+            "eastAsianLayout", "specVanish", "oMath");
+    /** Run r with its own property name (b, i, u, color or sz, with their complex-script twins) replaced by xml, where the schema wants it. */
+    static String prop(String r, String name, String xml) {
+        int gt = r.indexOf('>') + 1;
+        String rpr = child(r, "w:rPr"); int rs;
+        if (rpr.isEmpty()) { r = r.substring(0, gt) + "<w:rPr></w:rPr>" + r.substring(gt); rs = gt; rpr = "<w:rPr></w:rPr>"; }
+        else rs = r.indexOf(rpr, gt);
+        String inner = rpr.endsWith("/>") ? "" : rpr.substring(rpr.indexOf('>') + 1, rpr.length() - "</w:rPr>".length()), tail = "";
+        int ch = inner.indexOf("<w:rPrChange"); if (ch >= 0) { tail = inner.substring(ch); inner = inner.substring(0, ch); } // a tracked change's earlier look: last, untouched
+        for (String nm : name.equals("b") ? new String[]{"w:b", "w:bCs"} : name.equals("i") ? new String[]{"w:i", "w:iCs"} : name.equals("sz") ? new String[]{"w:sz", "w:szCs"} : new String[]{"w:" + name}) inner = drop(inner, nm);
+        int want = ORDER.indexOf(name), at = inner.length();
+        for (int q = 0; q < inner.length(); ) {
+            int lt = inner.indexOf('<', q); if (lt < 0) break;
+            Matcher t = TAG.matcher(inner); if (!t.find(lt) || t.start() != lt) break;
+            if (ORDER.indexOf(t.group(2)) > want) { at = lt; break; }
+            q = end(inner, lt, (t.group(1) == null ? "" : t.group(1)) + t.group(2));
+        }
+        return r.substring(0, rs) + "<w:rPr>" + inner.substring(0, at) + xml + inner.substring(at) + tail + "</w:rPr>" + r.substring(rs + rpr.length());
+    }
+    /** Paragraph p with style id (null: the default style). */
+    static String style(String p, String id) {
+        if (p.endsWith("/>") && p.indexOf('>') == p.length() - 1) p = p.substring(0, p.length() - 2) + "></w:p>";
+        int gt = p.indexOf('>') + 1; String ppr = child(p, "w:pPr");
+        String ps = id == null ? "" : "<w:pStyle w:val=\"" + SheetSave.xml(id, true) + "\"/>";
+        if (ppr.isEmpty()) return ps.isEmpty() ? p : p.substring(0, gt) + "<w:pPr>" + ps + "</w:pPr>" + p.substring(gt);
+        int at = p.indexOf(ppr, gt); String np;
+        if (ppr.endsWith("/>")) np = ps.isEmpty() ? ppr : "<w:pPr>" + ps + "</w:pPr>";
+        else {
+            int pgt = ppr.indexOf('>') + 1; String inner = ppr.substring(pgt, ppr.length() - "</w:pPr>".length()), tail = "";
+            int ch = inner.indexOf("<w:pPrChange"); if (ch >= 0) { tail = inner.substring(ch); inner = inner.substring(0, ch); }
+            np = ppr.substring(0, pgt) + ps + drop(inner, "w:pStyle") + tail + "</w:pPr>";
+        }
+        return p.substring(0, at) + np + p.substring(at + ppr.length());
+    }
+    /** Styles the editor offers: names as Word's styles part has them, and the look a style added for one gets. */
+    static final String[][] STYLES = {{"Title", "<w:rPr><w:sz w:val=\"56\"/><w:szCs w:val=\"56\"/></w:rPr>"},
+            {"heading 1", "<w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val=\"36\"/><w:szCs w:val=\"36\"/></w:rPr>"},
+            {"heading 2", "<w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"100\"/><w:outlineLvl w:val=\"1\"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val=\"30\"/><w:szCs w:val=\"30\"/></w:rPr>"},
+            {"heading 3", "<w:pPr><w:keepNext/><w:spacing w:before=\"160\" w:after=\"80\"/><w:outlineLvl w:val=\"2\"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val=\"26\"/><w:szCs w:val=\"26\"/></w:rPr>"}};
+    /** The id of the paragraph style named name (as STYLES names it), added to the styles part if the document has none such; null if it has no styles part. */
+    String styleId(String name) {
+        if (styles == null) return null;
+        Matcher m = Pattern.compile("(?s)<w:style\\b([^>]*)>(.*?)</w:style>").matcher(styles);
+        while (m.find()) if ("paragraph".equals(Docs.attr(m.group(1), "w:type")) && name.equalsIgnoreCase(String.valueOf(Docs.val(m.group(2), "w:name")))) return Docs.attr(m.group(1), "w:styleId");
+        String id = name.replace(" ", ""); id = Character.toUpperCase(id.charAt(0)) + id.substring(1);
+        for (int k = 2; look.styles.containsKey(id); k++) id = name.replace(" ", "") + "_" + k;
+        String def = null; for (String[] s : STYLES) if (s[0].equals(name)) def = s[1];
+        int end = styles.lastIndexOf("</w:styles>"); if (end < 0 || def == null) return null;
+        String add = "<w:style w:type=\"paragraph\" w:styleId=\"" + id + "\"><w:name w:val=\"" + name + "\"/>" + (look.normal != null ? "<w:basedOn w:val=\"" + look.normal + "\"/><w:next w:val=\"" + look.normal + "\"/>" : "") + "<w:qFormat/>" + def + "</w:style>";
+        styles = styles.substring(0, end) + add + styles.substring(end); stylesChanged = true;
+        look = new Docs.Look(styles, rels);
+        return id;
+    }
+    /** How the paragraphs of a table show in the editor: per paragraph, 1 in a cell, 2 a cell's first, 4 its last, 8 a row's first; and its cell's shading. */
+    int[][] cells() {
+        int n = ps.length; int[] f = new int[n], fill = new int[n];
+        Matcher m = Pattern.compile("<(/?)w:(tbl|tr|tc|shd)(?=[\\s/>])([^>]*?)(/?)>").matcher(xml);
+        int tbl = 0, k = 0, last = -1, cellFill = 0; boolean first = false, row = false, inTc = false;
+        int pos = 0;
+        while (true) {
+            int next = m.find(pos) ? m.start() : xml.length();
+            for (; k < n && ps[k] < next; k++) if (tbl > 0 && inTc) { f[k] = 1 | (first ? 2 : 0) | (row ? 8 : 0); fill[k] = cellFill; first = false; row = false; last = k; }
+            if (next >= xml.length()) break;
+            String t = m.group(2); boolean close = !m.group(1).isEmpty(), empty = !m.group(4).isEmpty();
+            if (t.equals("tbl")) { if (!empty) tbl += close ? -1 : 1; }
+            else if (tbl == 1 && t.equals("tr") && !close) row = true;
+            else if (tbl == 1 && t.equals("tc")) { if (!close) { inTc = true; first = true; cellFill = 0; } else { if (last >= 0) f[last] |= 4; inTc = false; } }
+            else if (tbl == 1 && t.equals("shd") && inTc && first) cellFill = Docs.Look.rgb(Docs.attr(m.group(3), "w:fill"));
+            pos = m.end();
+        }
+        return new int[][]{f, fill};
+    }
+
     /**
      * Whether a deleted line's paragraph can go: it holds only text (no pictures, fields, bookmarks, section break...)
      * and another paragraph follows it (a table cell and the body must end with one).
@@ -275,13 +517,16 @@ final class Word {
         try (InputStream in = z.getInputStream(e)) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }
     }
     /** The Word file z to out with its document part replaced by doc; every other part copied as it is. */
-    static void write(ZipFile z, OutputStream out, String doc) throws IOException {
+    static void write(ZipFile z, OutputStream out, String doc) throws IOException { write(z, out, doc, null); }
+    /** As write(z, out, doc), with the styles part replaced by styles too (unless null). */
+    static void write(ZipFile z, OutputStream out, String doc, String styles) throws IOException {
         ZipOutputStream zo = new ZipOutputStream(out);
         for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
             ZipEntry e = en.nextElement(); ZipEntry o = new ZipEntry(e.getName());
             if (e.getTime() != -1) o.setTime(e.getTime());
             zo.putNextEntry(o);
             if (e.getName().equals(PART)) zo.write(doc.getBytes(StandardCharsets.UTF_8));
+            else if (styles != null && e.getName().equals("word/styles.xml")) zo.write(styles.getBytes(StandardCharsets.UTF_8));
             else try (InputStream in = z.getInputStream(e)) { in.transferTo(zo); }
             zo.closeEntry();
         }

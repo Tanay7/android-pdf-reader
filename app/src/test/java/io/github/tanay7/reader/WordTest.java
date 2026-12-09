@@ -33,7 +33,8 @@ public class WordTest {
             + "<w:p><w:pPr><w:pStyle w:val=\"ListParagraph\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>item one</w:t></w:r></w:p>"
             + "<w:p><w:r><w:t>Last</w:t></w:r></w:p>"
             + "<w:sectPr><w:pgSz w:w=\"12240\"/></w:sectPr></w:body></w:document>";
-    static final String LINES = "Title here\nHello big world & you\nPicture:\nA1\nB1\nTab\tstop" + Word.BREAK + "next\nBox:\n\nitem one\nLast";
+    static final char P = Word.PIC;
+    static final String LINES = "Title here\nHello big world & you\nPicture:" + P + "\nA1\nB1\nTab\tstop" + Word.BREAK + "next\nBox:" + P + "\n\nitem one\nLast";
 
     @Test public void paragraphsAreLines() {
         Word w = Word.parse(DOC);
@@ -81,24 +82,87 @@ public class WordTest {
         assertEquals(LINES.replace("Hello big world & you", "Hello big\n world & you"), Word.parse(out).lines());
         assertTrue(out, out.contains("<w:p><w:r><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\"> world &amp; you</w:t></w:r></w:p>") == false); // takes the first run's
         // before the first line, and text typed into an empty paragraph
-        out = Word.parse(DOC).apply("Top\n" + LINES.replace("Box:\n\n", "Box:\nfilled\n"));
-        assertEquals("Top\n" + LINES.replace("Box:\n\n", "Box:\nfilled\n"), Word.parse(out).lines());
+        out = Word.parse(DOC).apply("Top\n" + LINES.replace("Box:" + P + "\n\n", "Box:" + P + "\nfilled\n"));
+        assertEquals("Top\n" + LINES.replace("Box:" + P + "\n\n", "Box:" + P + "\nfilled\n"), Word.parse(out).lines());
         assertTrue(out, out.contains("<w:p><w:r><w:t xml:space=\"preserve\">filled</w:t></w:r></w:p>"));
         assertTrue(out, out.startsWith(HEAD + "<w:p><w:pPr></w:pPr><w:r><w:t xml:space=\"preserve\">Top</w:t></w:r></w:p>"));
     }
 
     @Test public void deletedLinesKeepWhatIsNotText() throws IOException {
-        // a plain paragraph goes; one with a picture keeps it; one with a text box keeps the box; the last of a cell stays
-        String edited = LINES.replace("Hello big world & you\nPicture:\nA1\n", "").replace("Box:\n", "");
+        // a plain paragraph goes; one that held a picture or a text box stays, empty (the picture, a character of its line, goes with it); the last of a cell stays
+        String edited = LINES.replace("Hello big world & you\nPicture:" + P + "\nA1\n", "").replace("Box:" + P + "\n", "");
         String out = Word.parse(DOC).apply(edited);
         assertEquals("Title here\n\n\nB1\nTab\tstop" + Word.BREAK + "next\n\n\nitem one\nLast", Word.parse(out).lines());
-        assertFalse(out.contains("Hello"));
-        assertTrue(out.contains("<w:drawing><wp:inline/></w:drawing>") && out.contains("<w:t>inside</w:t>") && out.contains("<w:delText>gone</w:delText>"));
+        assertFalse(out.contains("Hello") || out.contains("<w:drawing>") || out.contains("<w:t>inside</w:t>") || out.contains("mc:AlternateContent"));
+        assertTrue(out.contains("<w:delText>gone</w:delText>"));
         assertTrue(out, out.contains("<w:tc><w:p><w:r><w:t xml:space=\"preserve\"></w:t></w:r></w:p></w:tc>"));
+        // only the text deleted: the pictures stay
+        out = Word.parse(DOC).apply(LINES.replace("Picture:" + P, "" + P).replace("Box:" + P, "" + P));
+        assertTrue(out.contains("<w:drawing><wp:inline/></w:drawing>") && out.contains("<w:t>inside</w:t>"));
         // everything deleted: the section break and the paragraphs that must stay are kept
         out = Word.parse(DOC).apply("");
-        assertTrue(out.contains("<w:sectPr>") && out.contains("<w:drawing>") && out.contains("<w:tc><w:p>"));
+        assertTrue(out.contains("<w:sectPr>") && out.contains("<w:tc><w:p>") && !out.contains("<w:drawing>"));
         Word.wellFormed(out);
+    }
+
+    @Test public void picturesMoveWithTheirCharacter() throws IOException {
+        // the picture cut from its line and put at the end of the last: the same drawing, now there
+        String edited = LINES.replace("Picture:" + P, "Picture:").replace("\nLast", "\nLast " + P);
+        String out = Word.parse(DOC).apply(edited);
+        assertEquals(edited, Word.parse(out).lines());
+        assertTrue(out, out.contains("Last </w:t><w:drawing><wp:inline/></w:drawing><w:t xml:space=\"preserve\"></w:t>"));
+        assertEquals(1, out.split("<w:drawing><wp:inline/>", -1).length - 1);
+        // a paragraph split before its picture: the picture goes to the new paragraph
+        edited = LINES.replace("Picture:" + P, "Picture:\n" + P);
+        out = Word.parse(DOC).apply(edited);
+        assertEquals(edited, Word.parse(out).lines());
+        // pictures can't be made: a pasted copy is left out
+        edited = LINES.replace("\nLast", "\nLast" + P + P);
+        out = Word.parse(DOC).apply(edited);
+        assertEquals(LINES, Word.parse(out).lines());
+    }
+
+    /** The looks of a line as they are, for a Fmt that changes some. */
+    static int[][] looks(Word w, int line) { return w.looks(w.xml.substring(w.ps[line], w.pe[line])); }
+
+    @Test public void formattingIsWrittenWhereItChanged() throws IOException {
+        Word w = Word.parse(DOC);
+        int[][] f = looks(w, 1); // "Hello big world & you": Hello is plain, big italic
+        assertEquals(1, f[Word.I][6]); assertEquals(0, f[Word.I][5]); assertEquals(20, f[Word.SIZE][0]); // no styles part: Word's 10 points
+        for (int k = 0; k < 5; k++) f[Word.B][k] = 1;                               // Hello bold
+        for (int k = 6; k < 9; k++) { f[Word.I][k] = 0; f[Word.COLOR][k] = 0xFFFF0000; } // big not italic, red
+        for (int k = 18; k < 21; k++) f[Word.SIZE][k] = 28;                          // you 14 points
+        int[][] want = f;
+        String out = w.apply(LINES, new Word.Fmt() {
+            @Override public int[][] want(int line) { return line == 1 ? want : null; }
+            @Override public String style(int line) { return line == 0 ? "Heading1" : null; }
+        });
+        assertEquals(LINES, Word.parse(out).lines());
+        assertTrue(out, out.contains("<w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t xml:space=\"preserve\">Hello</w:t></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>"));
+        assertTrue(out, out.contains("<w:r><w:rPr><w:i w:val=\"0\"/><w:iCs w:val=\"0\"/><w:color w:val=\"FF0000\"/></w:rPr><w:t>big</w:t></w:r>"));
+        assertTrue(out, out.contains("<w:t xml:space=\"preserve\"> world &amp; </w:t></w:r><w:r><w:rPr><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr><w:t xml:space=\"preserve\">you</w:t></w:r>"));
+        assertTrue(out, out.contains("<w:pStyle w:val=\"Heading1\"/>"));
+        Word back = Word.parse(out); int[][] g = looks(back, 1);
+        for (int j = 0; j < Word.KINDS; j++) assertTrue("kind " + j, java.util.Arrays.equals(want[j], g[j])); // read back as wanted
+        // the same looks again: nothing to change
+        assertEquals(out, back.apply(back.lines(), new Word.Fmt() {
+            @Override public int[][] want(int line) { return looks(back, line); }
+            @Override public String style(int line) { return null; }
+        }));
+    }
+
+    @Test public void stylesTheDocumentLacksAreAdded() {
+        Word w = Word.parse(DOC);
+        w.styles = "<w:styles xmlns:w=\"x\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"Kop1\"><w:name w:val=\"heading 1\"/></w:style></w:styles>";
+        w.look = new Docs.Look(w.styles, "");
+        assertEquals("Kop1", w.styleId("heading 1")); // a translated Word's own id
+        assertFalse(w.stylesChanged);
+        assertEquals("Heading2", w.styleId("heading 2"));
+        assertTrue(w.stylesChanged && w.styles.contains("<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/>"));
+        assertEquals(30, Docs.toInt(w.look.styled(2, "Heading2", null).get("sz"), 0));
+        assertEquals("<w:p><w:pPr><w:pStyle w:val=\"Heading2\"/><w:jc w:val=\"center\"/></w:pPr></w:p>", Word.style("<w:p><w:pPr><w:pStyle w:val=\"Title\"/><w:jc w:val=\"center\"/></w:pPr></w:p>", "Heading2"));
+        assertEquals("<w:p><w:pPr></w:pPr></w:p>", Word.style("<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr></w:p>", null));
+        assertEquals("<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r/></w:p>", Word.style("<w:p><w:r/></w:p>", "Title"));
     }
 
     @Test public void documentsWithoutParagraphsOrBadResultsAreRefused() {
