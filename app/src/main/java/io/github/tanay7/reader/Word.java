@@ -508,6 +508,8 @@ final class Word {
             if (!"w:".equals(m.group(1)) || !m.group(2).matches("p|r|t|tab|br|cr|lastRenderedPageBreak|proofErr|softHyphen|noBreakHyphen")) return false;
         return true;
     }
+    /** As wellFormed, as an unchecked exception (for tests). */
+    static void wellFormedOrThrow(String x) { try { wellFormed(x); } catch (IOException e) { throw new IllegalStateException(e.getMessage() + ": " + x); } }
     /** Throws if x is not well-formed XML. */
     static void wellFormed(String x) throws IOException {
         try {

@@ -1,6 +1,7 @@
 package io.github.tanay7.reader;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -315,5 +316,47 @@ public class SlidesTest {
         File f = File.createTempFile("deck", ".pptx"); f.deleteOnExit();
         zip(f, "x");
         try (ZipFile z = new ZipFile(f)) { Slides.open(z); fail(); } catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains("not a valid PowerPoint file")); }
+    }
+
+    static final String TX = "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr lang=\"en-US\" b=\"1\"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang=\"en-US\" i=\"1\"/><a:t>big</a:t></a:r>"
+            + "<a:br><a:rPr lang=\"en-US\"/></a:br><a:r><a:rPr lang=\"en-US\"/><a:t>world &amp; you</a:t></a:r><a:endParaRPr lang=\"en-US\"/></a:p>"
+            + "<a:p><a:fld id=\"{1}\" type=\"slidenum\"><a:rPr lang=\"en-US\"/><a:t>3</a:t></a:fld><a:r><a:rPr sz=\"1200\"/><a:t> of 9</a:t></a:r></a:p>"
+            + "<a:p><a:pPr lvl=\"1\"/><a:endParaRPr lang=\"en-US\" sz=\"2000\"/></a:p></p:txBody>";
+    static final char BR = Word.BREAK;
+
+    @Test public void slideTextAsLines() {
+        assertEquals("Hello big" + BR + "world & you\n3 of 9\n", SlideText.lines(TX));
+        assertEquals(TX, SlideText.apply(TX, SlideText.lines(TX))); // nothing changed: the same XML
+    }
+    @Test public void slideTextEditsKeepTheRunsLook() {
+        String l = SlideText.lines(TX);
+        // a word changed: its run takes the change, the others stay
+        String out = SlideText.apply(TX, l.replace("big", "small <b>"));
+        assertTrue(out, out.contains("<a:r><a:rPr lang=\"en-US\" b=\"1\"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang=\"en-US\" i=\"1\"/><a:t>small &lt;b&gt;</a:t></a:r><a:br><a:rPr lang=\"en-US\"/></a:br>"));
+        assertEquals(l.replace("big", "small <b>"), SlideText.lines(out));
+        // text typed into the empty paragraph: a run with its end properties
+        out = SlideText.apply(TX, l + "New");
+        assertTrue(out, out.contains("<a:p><a:pPr lvl=\"1\"/><a:r><a:rPr lang=\"en-US\" sz=\"2000\"/><a:t>New</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"2000\"/></a:p>"));
+        // a break typed, a break deleted; the field keeps its place
+        out = SlideText.apply(TX, l.replace("Hello big" + BR + "world", "Hello" + BR + "big world"));
+        assertEquals(l.replace("Hello big" + BR + "world", "Hello" + BR + "big world"), SlideText.lines(out));
+        assertTrue(out, out.contains("<a:t>Hello</a:t></a:r><a:br><a:rPr lang=\"en-US\" b=\"1\"/></a:br><a:r><a:rPr lang=\"en-US\" i=\"1\"/><a:t>big</a:t></a:r><a:r><a:rPr lang=\"en-US\"/><a:t> world &amp; you</a:t>")); // big stays italic
+        out = SlideText.apply(TX, l.replace("3 of 9", "3 of 10"));
+        assertTrue(out, out.contains("<a:fld id=\"{1}\" type=\"slidenum\"><a:rPr lang=\"en-US\"/><a:t>3</a:t></a:fld><a:r><a:rPr sz=\"1200\"/><a:t> of 10</a:t></a:r>"));
+    }
+    @Test public void slideTextLinesAddedAndDeleted() {
+        String l = SlideText.lines(TX);
+        // a line added after the first: its paragraph's properties and first run's look
+        String out = SlideText.apply(TX, l.replace("you\n", "you\nAdded\n"));
+        assertTrue(out, out.contains("</a:p><a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr lang=\"en-US\" b=\"1\"/><a:t>Added</a:t></a:r><a:endParaRPr lang=\"en-US\"/></a:p><a:p><a:fld"));
+        assertEquals(l.replace("you\n", "you\nAdded\n"), SlideText.lines(out));
+        // a line deleted: its paragraph goes; all deleted: one empty paragraph stays
+        out = SlideText.apply(TX, l.replace("3 of 9\n", ""));
+        assertFalse(out.contains("slidenum")); assertEquals(l.replace("3 of 9\n", ""), SlideText.lines(out));
+        out = SlideText.apply(TX, "");
+        assertEquals("<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr lvl=\"1\"/><a:endParaRPr lang=\"en-US\" sz=\"2000\"/></a:p></p:txBody>", out); // the empty one stays
+        // a body without paragraphs gets plain ones
+        assertEquals("<p:txBody><a:bodyPr/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody>", SlideText.apply("<p:txBody><a:bodyPr/></p:txBody>", "x"));
+        for (String e : new String[]{"", "a\nb", "Hello big world & you", BR + "\n\n" + BR}) Word.wellFormedOrThrow(SlideText.apply(TX, e).replace("<p:txBody>", "<p:txBody xmlns:p=\"p\" xmlns:a=\"a\">"));
     }
 }
