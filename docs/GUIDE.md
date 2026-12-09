@@ -270,13 +270,15 @@ PowerPoint files open **as their slides**, in a screen of their own, as office s
 
 ### Editing Word files
 Word files (`.docx`, `.docm`, `.dotx`, `.dotm`) can be edited: **⋮ → Edit text**.
-- Each paragraph of the document is one line; a table's cells are lines too, one after another. A line break inside a paragraph (Shift+Enter in Word, a page break) shows as **↵**. List numbers and footnotes are not shown while you edit.
-- Type, delete, or press Enter for a new paragraph. A new paragraph is formatted like the one before it (after a heading: plain text, as in Word).
-- **Save** (or **Done editing**) writes the changes into the file. Only the characters you changed are written: the paragraph's fonts, bold and italic, the pictures, tables, fields, headers and footers and everything else stay as they were. **Save as…** saves the edited document under another name.
-- A deleted line's paragraph goes if it held only text; if it held a picture, a field, a bookmark or a section break, only its text goes and an empty line stays.
+- The editor shows the document as it looks (v3.13): bold, italic, underline, colours, sizes and headings, centred and indented paragraphs, and its pictures and charts. Each paragraph is one line; a table's cells are lines too, one after another, each framed as its cell (a row's first cell has a thicker line above it). A line break inside a paragraph (Shift+Enter in Word, a page break) shows as **↵**. List numbers and footnotes are not shown while you edit.
+- Type, delete, or press Enter for a new paragraph. A new paragraph is formatted like the one before it (after a heading: plain text, as in Word). Text typed at the end of a word takes that word's look.
+- **Formatting:** select text, then choose **Bold**, **Italic** or **Underline** (on, or off if all of the selection has it), **Colour** (12 colours or Automatic), **Size** (8 to 72 points) or **Style** in the menu that comes up. **Style** (also **⋮ → Paragraph style…**, for the paragraph the cursor is in) makes the paragraphs Normal, Title, Heading 1, 2 or 3; they then look as the document's style says. A document that has no such style gets one, added to its styles; one with no styles at all can't take styles.
+- **Pictures** are characters of their line: delete one to delete the picture, cut and paste it (or press Enter before it) to move it. Pictures can't be added or copied: a pasted extra copy is left out when saving.
+- **Save** (or **Done editing**) writes the changes into the file. Only what you changed is written: the characters you typed or deleted, and for the look you changed, the runs of text split where it changes and only those properties set (fonts and everything else of the text stay). Pictures, tables, fields, headers and footers and the rest of the file stay as they were. **Save as…** saves the edited document under another name.
+- A deleted line's paragraph goes if it held only text; if it held a field, a bookmark or a section break, only its text goes and an empty line stays.
 - Before writing, the app reads the new document back to check it says exactly what you typed and is valid; if not, nothing is written and the reason is shown.
 - After **Done editing**, the document shows again as it is read, with list numbers and footnotes. Highlights made before editing stay where they were in the text, so after big changes they may sit on other words.
-- Old `.doc` files, OpenDocument text and RTF stay read-only; text in text boxes, footnotes, headers and footers can't be edited here. Documents over 250,000 characters are too long to edit here.
+- Not here: fonts, highlighting and shading, alignment and indents can be seen but not changed; lists, tables and pictures can't be added. Old `.doc` files, OpenDocument text and RTF stay read-only; text in text boxes, footnotes, headers and footers can't be edited here. Documents over 250,000 characters are too long to edit here.
 
 ---
 

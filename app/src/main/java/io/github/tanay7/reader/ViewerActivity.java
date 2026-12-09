@@ -115,7 +115,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             OCR = 12, COPY = 13, PAGED = 14, SPREAD = 15, TINT = 16, FOCUS = 17, AWAKE = 18, COLOR = 19, NOTES = 20, SHARE = 21, SAVE = 22,
             FLAT = 23, PRINT = 24, THEME = 25, BIGGER = 26, SMALLER = 27, EDIT = 28, SAVEAS = 29, WRAP = 30, LINES = 31, MD = 32, FONT = 33,
             ENC = 34, ABOUT = 35, BACK = 36, PAGES = 37, TURN = 38, VOL = 39, AUTO = 40, REFLOW = 41, TRIM = 42, SIG = 43, PIC = 44, STAMP = 45,
-            NOTESFILE = 46, PNG = 47, REPLACE = 48, COUNT = 49, OCRALL = 50, STOPFIND = 51, ATTACH = 52, WEBVIEW = 53, SLIDES = 54, INSERT = 97, VIEW = 98, TOOL = 99,
+            NOTESFILE = 46, PNG = 47, REPLACE = 48, COUNT = 49, OCRALL = 50, STOPFIND = 51, ATTACH = 52, WEBVIEW = 53, SLIDES = 54, WSTYLE = 55, INSERT = 97, VIEW = 98, TOOL = 99,
             RQ_SAVE = 7, RQ_FLAT = 8, RQ_SAVEAS = 9, RQ_MERGE = 10, RQ_PAGES = 11, RQ_PIC = 12, RQ_PNG = 13, RQ_NOTES = 14, RQ_OCR = 15, RQ_ATTACH = 16, MAXB = 4_000_000, LARGE = 250_000;
     static final String[] TOOLS = {"Pan / select text", "Pen", "Highlighter", "Eraser", "Sticky note", "Text box", "Line", "Arrow", "Rectangle", "Oval", "Select · move · resize", "Edit PDF text"},
             SYM = {"✋", "✎", "🖍", "⌫", "📝", "T", "╱", "➚", "▭", "◯", "⬚", "Aa"},
@@ -477,12 +477,17 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         sv.setOnScrollChangeListener((v, x, y, ox, oy) -> { if (tv.numbers) tv.invalidate(); });
         tv.setCustomSelectionActionModeCallback(new ActionMode.Callback() {
             @Override public boolean onCreateActionMode(ActionMode a, Menu m) {
+                if (word != null && editing) { // a Word document being edited: its look
+                    m.add(0, 10, 0, "Bold"); m.add(0, 11, 0, "Italic"); m.add(0, 12, 0, "Underline"); m.add(0, 13, 0, "Colour"); m.add(0, 14, 0, "Size"); m.add(0, 15, 0, "Style");
+                    return true;
+                }
                 m.add(0, 1, 0, "Highlight"); m.add(0, 2, 0, "Note"); m.add(0, 3, 0, "Unmark"); m.add(0, 4, 0, "Read aloud"); return true;
             }
             @Override public boolean onPrepareActionMode(ActionMode a, Menu m) { return false; }
             @Override public void onDestroyActionMode(ActionMode a) { }
             @Override public boolean onActionItemClicked(ActionMode a, MenuItem it) {
                 int s = Math.min(tv.getSelectionStart(), tv.getSelectionEnd()), e = Math.max(tv.getSelectionStart(), tv.getSelectionEnd()), id = it.getItemId();
+                if (id >= 10 && id <= 15) { wordFormat(id, s, e); a.finish(); return true; }
                 if (id == 1) mark(s, e, "");
                 else if (id == 2) Ui.prompt(ViewerActivity.this, "Note", "", null, n -> mark(s, e, n == null ? "" : n));
                 else if (id == 3) unmark(s, e);
@@ -971,24 +976,58 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     /** Opens a Word file's paragraphs for editing, from a copy of the file (it is also where the parts not edited come from). */
     void startWord() {
         Uri src = uri; File f = new File(getCacheDir(), "edit-" + Integer.toHexString(src.hashCode()) + ".docx");
-        Ui.toast(this, "Opening for editing…");
+        Ui.toast(this, "Opening for editing…"); int screen = screenPx();
         new Thread(() -> {
-            String err = null; Word w = null;
+            String err = null; Word w = null; CharSequence t = null;
             try {
                 try (InputStream in = getContentResolver().openInputStream(src); OutputStream o = new FileOutputStream(f)) { in.transferTo(o); }
-                try (ZipFile z = new ZipFile(f)) { w = Word.parse(Word.read(z)); }
-                if (w.text.length == 0) err = "it has no paragraphs"; else if (w.lines().length() > LARGE) err = "it is too long to edit here";
+                try (ZipFile z = new ZipFile(f)) {
+                    w = Word.open(z);
+                    if (w.text.length == 0) err = "it has no paragraphs"; else if (w.lines().length() > LARGE) err = "it is too long to edit here";
+                    else t = Rich.word(w, z, screen);
+                }
             } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
-            String m = err; Word w0 = w;
+            String m = err; Word w0 = w; CharSequence t0 = t;
             runOnUiThread(() -> {
                 if (m != null || isDestroyed() || editing) { f.delete(); if (m != null && !isDestroyed()) Ui.toast(this, "Can't edit this document: " + m); return; }
                 wordState = textState(); word = w0; wordSrc = f;
-                tv.setText(w0.lines()); tv.index(); dirty = false;
+                showWord(t0); dirty = false;
                 setEditing(true);
-                Ui.toast(this, "Each paragraph is a line (" + Word.BREAK + " is a line break inside one). Formatting and pictures are kept");
+                Ui.toast(this, "Select text to make it bold, italic, underlined, coloured or another size, or to set its paragraph's style (also in ⋮). Each paragraph is a line; " + Word.BREAK + " is a line break inside one");
             });
         }).start();
     }
+    /** Pictures in a Word document are decoded at most this wide. */
+    int screenPx() { return Math.min(2048, Math.max(320, getResources().getDisplayMetrics().widthPixels)); }
+    /** A Word document's lines with their look (Rich.word) in the editor. */
+    void showWord(CharSequence t) {
+        tv.rich = Rich.bind(t, tv);
+        if (tv.rich != null && tv.getWidth() > 0) tv.rich.avail = tv.getWidth() - tv.getCompoundPaddingLeft() - tv.getCompoundPaddingRight();
+        tv.setText(t); tv.index();
+    }
+    /** Bold, italic, underline (10-12), colour (13), size (14) or paragraph style (15) for s..e of the Word document being edited. */
+    void wordFormat(int id, int s, int e) {
+        if (word == null || !editing) return;
+        int base = word.look.base;
+        if (id <= 12) { if (e > s) { Rich.toggle(tv.getEditableText(), s, e, id - 10, base); formatted(); } return; }
+        if (id == 13) {
+            String[] n = {"Automatic", "Black", "Dark grey", "Red", "Orange", "Gold", "Green", "Teal", "Blue", "Dark blue", "Purple", "Pink"};
+            int[] c = {0, 0xFF000000, 0xFF595959, 0xFFC00000, 0xFFED7D31, 0xFFBF9000, 0xFF00B050, 0xFF00808C, 0xFF0070C0, 0xFF002060, 0xFF7030A0, 0xFFE83E8C};
+            new AlertDialog.Builder(this).setTitle("Colour").setItems(n, (d, i) -> { if (word != null) { Rich.color(tv.getEditableText(), s, e, c[i], base); formatted(); } }).show();
+        } else if (id == 14) {
+            int[] pt = {8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72}; String[] n = new String[pt.length];
+            for (int i = 0; i < pt.length; i++) n[i] = pt[i] + " pt";
+            new AlertDialog.Builder(this).setTitle("Size").setItems(n, (d, i) -> { if (word != null) { Rich.size(tv.getEditableText(), s, e, pt[i] * 2, base); formatted(); } }).show();
+        } else {
+            String[] n = {"Normal", "Title", "Heading 1", "Heading 2", "Heading 3"}, names = {null, "Title", "heading 1", "heading 2", "heading 3"};
+            new AlertDialog.Builder(this).setTitle("Paragraph style").setItems(n, (d, i) -> {
+                if (word == null) return;
+                if (Rich.style(tv.getEditableText(), s, e, word, names[i])) formatted(); else Ui.toast(this, "This document has no styles part to hold a style");
+            }).show();
+        }
+    }
+    /** The look of the text changed (not the text): it has to be saved. */
+    void formatted() { dirty = true; rev++; invalidateOptionsMenu(); }
     /** Back from editing a Word file to its reading view, read again from the file. */
     void endWord() {
         JSONObject o = wordState; word = null; wordState = null;
@@ -1001,25 +1040,27 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (word == null || wordSrc == null) return;
         boolean own = dest.equals(uri);
         if (!own && Ui.sameFile(this, uri, null, dest)) { Ui.toast(this, "That is the file that is open here: use Save"); return; }
-        Word w = word; File src = wordSrc; String s = all(); int r = rev;
+        Word w = word; File src = wordSrc; String s = all(); int r = rev, screen = screenPx();
+        Word.Fmt fmt = Rich.fmt(tv.getText(), w); String styles = w.stylesChanged ? w.styles : null; // what the editor shows, read now
         Runnable job = () -> {
-            String err = null; Word now = null;
+            String err = null; Word now = null; CharSequence fresh = null;
             try {
-                String x = w.apply(s); now = Word.parse(x);
+                String x = w.apply(s, fmt); now = w.again(x);
                 try (ZipFile z = new ZipFile(src); Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) {
                     BufferedOutputStream b = new BufferedOutputStream(o, 1 << 16);
-                    Word.write(z, b, x); b.flush();
+                    Word.write(z, b, x, styles); b.flush();
                     o.done();
                 }
+                if (own && !now.lines().equals(s)) try (ZipFile z = new ZipFile(src)) { fresh = Rich.word(now, z, screen); } // what was written differs: show that
             } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
             if (err != null && !own) Ui.dropEmpty(getContentResolver(), dest);
-            String m = err; Word w1 = now;
+            String m = err; Word w1 = now; CharSequence t1 = fresh;
             runOnUiThread(() -> {
                 if (m != null && own) writable = false; // offer "Save as…" from now on
                 Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
                 if (m == null && own && word == w) {
                     word = w1;
-                    if (r == rev) { dirty = false; if (!w1.lines().equals(all())) { int c = tv.getSelectionStart(); tv.setText(w1.lines()); tv.setSelection(Math.max(0, Math.min(c, tv.length()))); dirty = false; } }
+                    if (r == rev) { dirty = false; if (t1 != null && !w1.lines().equals(all())) { int c = tv.getSelectionStart(); showWord(t1); tv.setSelection(Math.max(0, Math.min(c, tv.length()))); dirty = false; } }
                     if (finish && !editing) endWord();
                 }
                 invalidateOptionsMenu();
@@ -1494,7 +1535,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             item(m, PAGES, "Pages (thumbnails, rotate, delete, merge…)", false); item(m, TOC, "Contents…", false); item(m, GOTO, "Go to page…", false);
         } else if (huge != null) { item(m, GOTO, "Go to line…", false); item(m, SAVEAS, "Save as…", false); }
         else if (converted) { // e-books, office files, e-mail: Save as copies the file itself (a Word file being edited: with the changes)
-            if (big == null && WORDX.contains(ext())) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); if (word != null) item(m, SAVE, "Save", false); }
+            if (big == null && WORDX.contains(ext())) { item(m, EDIT, editing ? "Done editing" : "Edit text", false); if (word != null) item(m, SAVE, "Save", false); if (word != null && editing) item(m, WSTYLE, "Paragraph style…", false); }
             item(m, SAVEAS, "Save as…", false);
             if (!attach.isEmpty()) item(m, ATTACH, "Attachments (" + attach.size() + ")…", false);
             if (SlidesActivity.TYPES.contains(ext())) item(m, SLIDES, "View as slides", false);
@@ -1610,6 +1651,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (rv != null) ((BaseAdapter) rv.getAdapter()).notifyDataSetChanged();
             } break;
             case EDIT: setEditing(!editing); break;
+            case WSTYLE: { int a = Math.max(0, tv.getSelectionStart()), b = Math.max(0, tv.getSelectionEnd()); wordFormat(15, Math.min(a, b), Math.max(a, b)); break; }
             case WRAP: case LINES: case MD: {
                 toggle(id == WRAP ? "wrap" : id == LINES ? "lines" : "md", id != LINES);
                 tv.numbers = pref("lines", false);

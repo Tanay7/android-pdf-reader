@@ -444,6 +444,22 @@ final class Docs {
                 rels.put(id, part(t));
             }
         }
+        /** The picture or chart a drawing holds (w:drawing, w:pict, w:object or mc:AlternateContent XML), as the reading view finds it, or null. */
+        Pic pic(String x) {
+            Pic p = new Pic();
+            Matcher m = Pattern.compile("<(wp:extent|a:blip|c:chart|v:imagedata|v:shape)\\b([^>]*)>").matcher(x);
+            while (m.find()) {
+                String a = m.group(2);
+                switch (m.group(1)) {
+                    case "wp:extent": if (p.w == 0) { p.w = toLong(attr(a, "cx")) / 12700f; p.h = toLong(attr(a, "cy")) / 12700f; } break;
+                    case "a:blip": if (p.part == null) p.part = rels.get(attr(a, "r:embed")); break;
+                    case "c:chart": if (p.part == null) { p.part = rels.get(attr(a, "r:id")); p.chart = p.part != null; } break;
+                    case "v:imagedata": if (p.part == null) p.part = rels.get(attr(a, "r:id")); break;
+                    default: if (p.w == 0) { String st = String.valueOf(attr(a, "style")); p.w = length(st, "width"); p.h = length(st, "height"); } // v:shape
+                }
+            }
+            return p.part != null ? p : null;
+        }
         /** A target of word/document.xml's relationships as a part name. */
         static String part(String t) {
             ArrayDeque<String> p = new ArrayDeque<>();

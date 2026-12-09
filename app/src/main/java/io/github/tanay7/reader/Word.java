@@ -322,6 +322,12 @@ final class Word {
         while (m.find()) { if (!m.group(1).isEmpty()) { if (--d == 0) return m.end(); } else if (m.group(2).isEmpty()) d++; }
         return x.length();
     }
+    /** The drawings of paragraph i, in the order of the pictures of its line. */
+    List<String> drawings(int i) {
+        String p = xml.substring(ps[i], pe[i]); ArrayList<String> o = new ArrayList<>();
+        for (int[] a : atoms(p)) if (a[0] == OBJ) o.add(p.substring(a[1], a[3]));
+        return o;
+    }
     // ---- the look of characters and paragraphs
     /** Kinds of look a character has in the editor: bold, italic, underline (1 or 0), colour (0xAARRGGBB, 0: automatic), size (half-points). */
     static final int B = 0, I = 1, U = 2, COLOR = 3, SIZE = 4, KINDS = 5;

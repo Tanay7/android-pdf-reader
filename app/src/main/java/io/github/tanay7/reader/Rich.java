@@ -10,12 +10,14 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.text.Layout;
 import android.text.SpannableStringBuilder;
+import android.text.Spannable;
 import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.style.AlignmentSpan;
 import android.text.style.CharacterStyle;
 import android.text.style.LeadingMarginSpan;
+import android.text.style.LineBackgroundSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.ReplacementSpan;
 import android.text.style.StrikethroughSpan;
@@ -30,6 +32,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * A Word document's look in the reading view: the marks Docs reads with its text (Docs.docx) as Android spans. Bold,
@@ -258,5 +265,170 @@ final class Rich {
                 }
             }
         }
+    }
+
+    // ---- editing a Word document (Word): its lines with their look, changed and read back here
+    static final int EI = Spanned.SPAN_EXCLUSIVE_INCLUSIVE; // typed at the end of a run: takes its look, as in Word
+    static final class Bold extends StyleSpan { Bold() { super(Typeface.BOLD); } }
+    static final class Italic extends StyleSpan { Italic() { super(Typeface.ITALIC); } }
+    static final class Under extends UnderlineSpan { }
+    /** A size in half-points, shown as a share of the document's own size. */
+    static final class Size extends RelativeSizeSpan { final int sz; Size(int sz, int base) { super(Math.max(.5f, Math.min(3f, sz / (float) base))); this.sz = sz; } }
+    /** A paragraph style the editor set ("": the default). */
+    static final class Para implements android.text.style.ParagraphStyle { final String id; Para(String id) { this.id = id; } }
+    /** A picture that can't be shown, in the editor: a small framed box, so it can be seen, moved and deleted. */
+    static final class Box extends ReplacementSpan {
+        @Override public int getSize(Paint p, CharSequence text, int start, int end, Paint.FontMetricsInt fm) { return Math.round(p.getTextSize()); }
+        @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint p) {
+            Paint b = new Paint(p); b.setStyle(Paint.Style.STROKE); b.setStrokeWidth(Math.max(1, p.getTextSize() / 16)); float s = p.getTextSize() * .8f;
+            c.drawRect(x + s * .1f, y - s, x + s * .9f, y, b);
+        }
+    }
+    /** A paragraph of a table cell, in the editor: framed as its cell, shaded lightly (its own shading would hide text in a dark theme). */
+    static final class CellLine implements LineBackgroundSpan, LeadingMarginSpan, Bound {
+        final Doc doc; final int flags, fill;
+        CellLine(Doc doc, int flags, int fill) { this.doc = doc; this.flags = flags; this.fill = fill; }
+        @Override public Doc doc() { return doc; }
+        @Override public int getLeadingMargin(boolean first) { return Math.round(doc.em() * .5f); }
+        @Override public void drawLeadingMargin(Canvas c, Paint p, int x, int dir, int top, int baseline, int bottom, CharSequence text, int start, int end, boolean first, Layout l) { }
+        @Override public void drawBackground(Canvas c, Paint p, int left, int right, int top, int baseline, int bottom, CharSequence text, int start, int end, int n) {
+            Spanned t = (Spanned) text; boolean first = start <= t.getSpanStart(this), last = end >= t.getSpanEnd(this);
+            int color = p.getColor(); Paint.Style st = p.getStyle(); float w = p.getStrokeWidth();
+            if (fill != 0) { p.setStyle(Paint.Style.FILL); p.setColor(fill & 0xFFFFFF | 0x50000000); c.drawRect(left, top, right, bottom, p); }
+            p.setStyle(Paint.Style.STROKE); p.setColor(color & 0xFFFFFF | 0x66000000); float k = Math.max(1, doc.em() / 24); p.setStrokeWidth(k);
+            c.drawLine(left + k / 2, top, left + k / 2, bottom, p); c.drawLine(right - k / 2, top, right - k / 2, bottom, p);
+            if (first && (flags & 2) != 0) { p.setStrokeWidth((flags & 8) != 0 ? 3 * k : k); c.drawLine(left, top, right, top, p); p.setStrokeWidth(k); }
+            if (last && (flags & 4) != 0) c.drawLine(left, bottom - k / 2, right, bottom - k / 2, p);
+            p.setColor(color); p.setStyle(st); p.setStrokeWidth(w);
+        }
+    }
+    static Object look(int kind, int v, int base) {
+        switch (kind) {
+            case Word.B: return v == 1 ? new Bold() : null;
+            case Word.I: return v == 1 ? new Italic() : null;
+            case Word.U: return v == 1 ? new Under() : null;
+            case Word.COLOR: return v != 0 ? new Ink(v) : null;
+            default: return v != base && v > 0 ? new Size(v, base) : null;
+        }
+    }
+    static byte[] read(ZipFile z, String part) {
+        try { ZipEntry e = part == null ? null : z.getEntry(part); if (e == null || e.getSize() > 64L << 20) return null; try (java.io.InputStream in = z.getInputStream(e)) { return in.readAllBytes(); } }
+        catch (java.io.IOException | OutOfMemoryError e) { return null; }
+    }
+    /** A Word document's lines for editing (w.lines()), looking as they do: its runs' and paragraphs' look, pictures and charts from z, table cells framed. */
+    static SpannableStringBuilder word(Word w, ZipFile z, int screen) {
+        Doc doc = new Doc(w.look.base / 2f); int base = w.look.base;
+        SpannableStringBuilder t = new SpannableStringBuilder(w.lines());
+        int[][] cells = w.cells(); long budget = 96L << 20; byte[] theme = null;
+        Matcher th = Pattern.compile("<Relationship\\b[^>]*Type=\"[^\"]*/theme\"[^>]*>").matcher(w.rels);
+        if (th.find()) theme = read(z, Docs.Look.part(String.valueOf(Docs.attr(th.group(), "Target"))));
+        int at = 0;
+        for (int i = 0; i < w.text.length; i++) {
+            String p = w.xml.substring(w.ps[i], w.pe[i]), line = w.text[i]; int n = line.length();
+            int[][] f = w.looks(p);
+            for (int j = 0; j < Word.KINDS; j++) for (int k = 0; k < n; ) {
+                int e = k + 1; while (e < n && f[j][e] == f[j][k]) e++;
+                Object s = look(j, f[j][k], base); if (s != null) t.setSpan(s, at + k, at + e, EI);
+                k = e;
+            }
+            int end = Math.min(t.length(), at + n + 1); int[] pl = w.paraLook(p);
+            if (end > at) {
+                if (pl[0] != 0) t.setSpan(new AlignmentSpan.Standard(pl[0] == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE), at, end, Spanned.SPAN_PARAGRAPH);
+                if ((cells[0][i] & 1) != 0) t.setSpan(new CellLine(doc, cells[0][i], cells[1][i]), at, end, Spanned.SPAN_PARAGRAPH);
+                else if (pl[1] > 0 || pl[2] != 0) t.setSpan(new Indent(doc, pl[1] / 20f, pl[2] / 20f), at, end, Spanned.SPAN_PARAGRAPH);
+            }
+            List<String> d = n > 0 && line.indexOf(Word.PIC) >= 0 ? w.drawings(i) : List.of(); int q = 0;
+            for (int k = 0; k < n; k++) if (line.charAt(k) == Word.PIC) {
+                Docs.Pic pic = q < d.size() ? w.look.pic(d.get(q)) : null; q++;
+                byte[] b = pic == null || budget <= 0 ? null : read(z, pic.part);
+                Bitmap bm = b == null ? null : picture(pic, b, theme, screen);
+                if (bm != null) budget -= bm.getAllocationByteCount();
+                t.setSpan(bm != null ? new Pic(doc, bm, pic.w, pic.h) : new Box(), at + k, at + k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            at += n + 1;
+        }
+        return t;
+    }
+    /** What the editor's text t wants of each line of w's document, for Word.apply: each character's look, and the styles set here. */
+    static Word.Fmt fmt(Spanned t, Word w) {
+        String[] lines = t.toString().split("\n", -1); int base = w.look.base;
+        int[][][] want = new int[lines.length][][]; String[] style = new String[lines.length];
+        int at = 0;
+        for (int i = 0; i < lines.length; i++) {
+            int n = lines[i].length(); int[][] f = new int[Word.KINDS][n];
+            Arrays.fill(f[Word.SIZE], base);
+            for (Bold x : t.getSpans(at, at + n, Bold.class)) fill(f[Word.B], t, x, at, n, 1);
+            for (Italic x : t.getSpans(at, at + n, Italic.class)) fill(f[Word.I], t, x, at, n, 1);
+            for (Under x : t.getSpans(at, at + n, Under.class)) fill(f[Word.U], t, x, at, n, 1);
+            for (Ink x : t.getSpans(at, at + n, Ink.class)) fill(f[Word.COLOR], t, x, at, n, x.color);
+            for (Size x : t.getSpans(at, at + n, Size.class)) fill(f[Word.SIZE], t, x, at, n, x.sz);
+            want[i] = f;
+            for (Para x : t.getSpans(at, at + n, Para.class)) if (t.getSpanStart(x) <= at && (t.getSpanEnd(x) > at || n == 0)) style[i] = x.id;
+            at += n + 1;
+        }
+        return new Word.Fmt() {
+            @Override public int[][] want(int line) { return line < want.length ? want[line] : null; }
+            @Override public String style(int line) { return line < style.length ? style[line] : null; }
+        };
+    }
+    static void fill(int[] a, Spanned t, Object x, int at, int n, int v) {
+        int s = Math.max(0, t.getSpanStart(x) - at), e = Math.min(n, t.getSpanEnd(x) - at);
+        for (int k = s; k < e; k++) a[k] = v;
+    }
+    /** Spans of a kind on s..e of t taken off there (the parts outside stay). */
+    static void cut(Spannable t, int s, int e, Class<?> kind, int base) {
+        for (Object x : t.getSpans(s, e, kind)) {
+            int a = t.getSpanStart(x), b = t.getSpanEnd(x), f = t.getSpanFlags(x);
+            if (b <= s || a >= e) continue;
+            t.removeSpan(x);
+            if (a < s) t.setSpan(copy(x, base), a, s, f);
+            if (b > e) t.setSpan(copy(x, base), e, b, f);
+        }
+    }
+    static Object copy(Object x, int base) {
+        if (x instanceof Bold) return new Bold();
+        if (x instanceof Italic) return new Italic();
+        if (x instanceof Under) return new Under();
+        if (x instanceof Ink) return new Ink(((Ink) x).color);
+        return new Size(((Size) x).sz, base);
+    }
+    /** Bold, italic or underline (Word.B, I, U) on s..e of t: taken off if every character there has it, else put on. */
+    static void toggle(Spannable t, int s, int e, int kind, int base) {
+        if (e <= s) return;
+        Class<?> c = kind == Word.B ? Bold.class : kind == Word.I ? Italic.class : Under.class;
+        boolean[] on = new boolean[e - s];
+        for (Object x : t.getSpans(s, e, c)) for (int k = Math.max(s, t.getSpanStart(x)); k < Math.min(e, t.getSpanEnd(x)); k++) on[k - s] = true;
+        boolean all = true; for (int k = s; k < e; k++) if (!on[k - s] && t.charAt(k) != '\n') all = false;
+        cut(t, s, e, c, base);
+        if (!all) t.setSpan(look(kind, 1, base), s, e, EI);
+    }
+    /** A colour (0: automatic) on s..e of t. */
+    static void color(Spannable t, int s, int e, int color, int base) { if (e <= s) return; cut(t, s, e, Ink.class, base); if (color != 0) t.setSpan(new Ink(color), s, e, EI); }
+    /** A size (half-points) on s..e of t. */
+    static void size(Spannable t, int s, int e, int sz, int base) { if (e <= s) return; cut(t, s, e, Size.class, base); if (sz != base) t.setSpan(new Size(sz, base), s, e, EI); }
+    /**
+     * The paragraph style named name (as Word.STYLES names it; null: the default) for the lines s..e touch, which then
+     * look as the style says. False if the document has no styles part to hold it.
+     */
+    static boolean style(Spannable t, int s, int e, Word w, String name) {
+        String id = name == null ? "" : w.styleId(name);
+        if (id == null) return false;
+        Map<String, String> m = w.look.styled(2, id.isEmpty() ? null : id, null); int base = w.look.base;
+        String x = t.toString();
+        for (int a = x.lastIndexOf('\n', Math.max(0, s - 1)) + 1; a <= Math.max(s, e) && a <= x.length(); ) {
+            if (s > 0 && x.charAt(s - 1) == '\n' && a < s) { a = s; continue; }
+            int b = x.indexOf('\n', a); if (b < 0) b = x.length();
+            for (Para p : t.getSpans(a, b, Para.class)) t.removeSpan(p);
+            int end = Math.min(x.length(), b + 1);
+            t.setSpan(new Para(id), a, end, end > a ? Spanned.SPAN_PARAGRAPH : Spanned.SPAN_INCLUSIVE_INCLUSIVE);
+            for (Class<?> c : new Class<?>[]{Bold.class, Italic.class, Under.class, Ink.class, Size.class}) cut(t, a, b, c, base);
+            if (b > a) {
+                int[] v = {"1".equals(m.get("b")) ? 1 : 0, "1".equals(m.get("i")) ? 1 : 0, "1".equals(m.get("u")) ? 1 : 0, Docs.Look.rgb(m.get("color")), Docs.toInt(m.get("sz"), base)};
+                for (int j = 0; j < Word.KINDS; j++) { Object o = look(j, v[j], base); if (o != null) t.setSpan(o, a, b, EI); }
+            }
+            a = b + 1;
+            if (b >= x.length()) break;
+        }
+        return true;
     }
 }

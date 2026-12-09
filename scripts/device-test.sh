@@ -182,8 +182,18 @@ adb shell cp "$DL/sample.docx" "$DL/edit.docx"
 view edit.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4
 adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLean%sReader%s"; shot word-editing 1
 adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
+tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; shot word-style 1 # v3.13: the first paragraph (where the cursor is) made a heading
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
+rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1
+[ -s edit-saved.docx ] || echo "word-edit: the saved file could not be copied from the device to check its style"
+if [ -s edit-saved.docx ]; then python3 -c "
+import re, sys, zipfile
+d = zipfile.ZipFile(sys.argv[1]).read('word/document.xml').decode()
+p = re.search(r'<w:p\\b.*?</w:p>', d, re.S).group(0)
+ok = 'Typed in Lean Reader' in re.sub(r'<[^>]+>', '', p) and '<w:pStyle w:val=\"Heading1\"/>' in p
+print('word-edit: first paragraph saved as a Heading 1' if ok else 'word-edit: first paragraph NOT saved as a Heading 1: ' + p[:300])
+sys.exit(0 if ok else 1)" edit-saved.docx || { echo "FAIL: the Word file's paragraph style was not saved"; exit 1; }; fi
 # Photo Studio (v3.11): the editor from the picture viewer, then its gallery
 pic picture.png image/png; ui | grep -q 'Edit (Photo Studio)' || tap_text "More options"; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
 adb shell input keyevent KEYCODE_BACK; sleep 2
