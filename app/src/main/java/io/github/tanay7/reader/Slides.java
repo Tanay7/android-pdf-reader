@@ -66,7 +66,8 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * from a .pptx file (a zip) or from parts made from an old .ppt file (Src). One thread at a time (synchronized).
  * Shapes take their outlines from the preset definitions of ECMA-376 (Geom); Calibri, Cambria, Arial and Times New
  * Roman are drawn with fonts of the same widths bundled with the app (Carlito, Caladea, Liberation).
- * Not drawn: animations, video and audio (their poster picture is drawn), EMF/WMF pictures, 3-D effects, glow.
+ * Not drawn: animations, video and audio (their poster picture is drawn), 3-D effects, glow. EMF and WMF pictures are
+ * played by Metafile.
  */
 final class Slides {
     static final Set<String> TYPES = Set.of("pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot");
@@ -657,17 +658,26 @@ final class Slides {
         if (size < 0 || size > 256L << 20) return null;
         try {
             byte[] data; try (InputStream in = z.open(part)) { data = in.readAllBytes(); }
-            BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(data, 0, data.length, o);
-            if (o.outWidth <= 0 || o.outHeight <= 0) return null;
-            dims.put(part, new int[]{o.outWidth, o.outHeight});
             int want = Math.max(64, Math.min(2400, Math.round(Math.max(r.width(), r.height()) * 2.5f)));
-            int sample = 1; while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= want) sample *= 2;
-            String key = part + "@" + sample;
-            Bitmap b = pics.get(key);
-            if (b != null) return b;
-            o = new BitmapFactory.Options(); o.inSampleSize = sample;
-            b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            String key; Bitmap b;
+            if (Metafile.is(data)) { // a Windows metafile (EMF, WMF): played at about the size a photo is decoded at
+                float[] ms = Metafile.size(data);
+                if (ms == null) return null;
+                dims.put(part, new int[]{Math.max(1, Math.round(ms[0])), Math.max(1, Math.round(ms[1]))});
+                key = part + "@m" + want;
+                if ((b = pics.get(key)) != null) return b;
+                b = Metafile.bitmap(data, want);
+            } else {
+                BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+                dims.put(part, new int[]{o.outWidth, o.outHeight});
+                int sample = 1; while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= want) sample *= 2;
+                key = part + "@" + sample;
+                if ((b = pics.get(key)) != null) return b;
+                o = new BitmapFactory.Options(); o.inSampleSize = sample;
+                b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            }
             if (b == null) return null;
             pics.put(key, b); picBytes += b.getAllocationByteCount();
             while (picBytes > 48L << 20 && pics.size() > 1) { // the pictures used most recently are kept (logos on every slide)

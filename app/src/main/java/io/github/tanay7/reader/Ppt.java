@@ -243,7 +243,7 @@ final class Ppt implements Slides.Src {
             String n = null;
             try {
                 long[] w = end(e) - e >= 18 ? blip(p, e + 10, 0) : null; // past the two picture kinds, a picture record
-                if (w != null) { n = "ppt/media/bullet" + bulletPics.size() + (w[3] != 0 ? ".bmp" : w[4] == 0xF01E ? ".png" : ".jpeg"); media.put(n, w); }
+                if (w != null) { n = "ppt/media/bullet" + bulletPics.size() + ext(w); media.put(n, w); }
             } catch (RuntimeException ex) { n = null; }
             bulletPics.add(n);
         }
@@ -1203,7 +1203,7 @@ final class Ppt implements Slides.Src {
     }
 
     // ---------- pictures ----------
-    /** The part for picture pib (its number in the file's picture store), or null if there is none Android can draw (metafiles, TIFF). */
+    /** The part for picture pib (its number in the file's picture store), or null if there is none Android can draw (TIFF, Mac PICT). */
     private String media(int pib) {
         if (pics.containsKey(pib)) return pics.get(pib);
         String name = null;
@@ -1218,22 +1218,51 @@ final class Ppt implements Slides.Src {
                     byte[] pic = st.get("Pictures");
                     if (pic != null && fo >= 0 && fo <= pic.length - 8) where = blip(pic, fo, 1);
                 }
-                if (where != null) { name = "ppt/media/image" + pib + (where[3] != 0 ? ".bmp" : where[4] == 0xF01E ? ".png" : ".jpeg"); media.put(name, where); }
+                if (where != null) { name = "ppt/media/image" + pib + ext(where); media.put(name, where); }
             }
         } catch (RuntimeException e) { name = null; }
         pics.put(pib, name);
         return name;
     }
-    /** A picture record at q: {stream, offset, length of the picture's own bytes, 1 for a DIB, record type}, or null for a kind Android can't draw. */
+    /** A picture part's file name extension, for a picture record as blip gives it. */
+    private static String ext(long[] w) { return w[3] == 1 ? ".bmp" : w[4] == 0xF01E ? ".png" : w[4] == 0xF01A ? ".emf" : w[4] == 0xF01B ? ".wmf" : ".jpeg"; }
+    /**
+     * A picture record at q: {stream, offset, length of the picture's own bytes, how it is kept (0 as it is, 1 a DIB,
+     * 2 a metafile compressed with deflate, 3 a metafile as it is), record type, and for a metafile: the offset of its
+     * header, its own length, 1 if it is a WMF that needs a placeable header}, or null for a kind Android can't draw.
+     */
     private static long[] blip(byte[] src, int q, int stream) {
         ByteBuffer bb = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN);
         int ty = bb.getShort(q + 2) & 0xFFFF, in = (bb.getShort(q) & 0xFFFF) >>> 4;
         long len = bb.getInt(q + 4) & 0xffffffffL;
+        if (ty == 0xF01A || ty == 0xF01B) { // EMF, WMF: one or two ids, a header of 34 bytes, the file
+            long h = q + 8L + 16 + ((in & 1) != 0 ? 16 : 0), end = q + 8L + len;
+            if (end > src.length || h + 34 > end) return null;
+            long save = bb.getInt((int) h + 28) & 0xffffffffL, size = bb.getInt((int) h) & 0xffffffffL; int comp = src[(int) h + 32] & 255;
+            if (save <= 0 || h + 34 + save > end || comp != 0 && comp != 0xFE || size > 256L << 20) return null;
+            long place = ty == 0xF01B && placeable(bb, (int) h) != null ? 1 : 0;
+            return new long[]{stream, h + 34, save, comp == 0 ? 2 : 3, ty, h, comp == 0 ? size : save, place};
+        }
         if (ty != 0xF01D && ty != 0xF02A && ty != 0xF01E && ty != 0xF01F) return null; // JPEG, PNG, DIB
         int head = 17 + ((in & 1) != 0 ? 16 : 0); // one or two ids, a tag
         long dl = len - head;
         if (dl <= 0 || q + 8L + len > src.length) return null;
         return new long[]{stream, q + 8 + head, dl, ty == 0xF01F ? 1 : 0, ty};
+    }
+    /**
+     * The placeable header a WMF picture is stored without, from the box and size in its record's header at h (the box
+     * in its own units, the size in EMU: so many units an inch), or null if they can't make one.
+     */
+    private static byte[] placeable(ByteBuffer bb, int h) {
+        int l = bb.getInt(h + 4), t = bb.getInt(h + 8), r = bb.getInt(h + 12), b = bb.getInt(h + 16), cx = bb.getInt(h + 20);
+        if (r <= l || b <= t || cx <= 0 || Math.max(Math.max(Math.abs(l), Math.abs(t)), Math.max(Math.abs(r), Math.abs(b))) > Short.MAX_VALUE) return null;
+        long inch = Math.round((r - l) * 914400.0 / cx);
+        if (inch < 1 || inch > 0xFFFF) return null;
+        ByteBuffer o = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN);
+        o.putInt(0x9AC6CDD7).putShort((short) 0).putShort((short) l).putShort((short) t).putShort((short) r).putShort((short) b).putShort((short) inch).putInt(0);
+        int sum = 0; for (int i = 0; i < 20; i += 2) sum ^= o.getShort(i) & 0xFFFF;
+        o.putShort(20, (short) sum);
+        return o.array();
     }
     private byte[] picture(long[] m) throws IOException {
         byte[] src = p;
@@ -1242,6 +1271,22 @@ final class Ppt implements Slides.Src {
         int off = (int) m[1], len = (int) m[2];
         if (off < 0 || len < 0 || off + (long) len > src.length) throw new IOException("a damaged picture");
         if (m[3] == 0) return Arrays.copyOfRange(src, off, off + len);
+        if (m[3] >= 2) { // a metafile
+            byte[] f;
+            if (m[3] == 3) f = Arrays.copyOfRange(src, off, off + len);
+            else {
+                java.util.zip.Inflater z = new java.util.zip.Inflater(); z.setInput(src, off, len);
+                f = new byte[(int) m[6]]; int n = 0;
+                try { while (n < f.length && !z.finished()) { int k = z.inflate(f, n, f.length - n); if (k == 0 && (z.needsInput() || z.needsDictionary())) break; n += k; } }
+                catch (java.util.zip.DataFormatException e) { throw new IOException("a damaged picture"); }
+                finally { z.end(); }
+                if (n < f.length) f = Arrays.copyOf(f, n);
+            }
+            byte[] h = m[7] == 1 ? placeable(ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN), (int) m[5]) : null;
+            if (h == null) return f;
+            byte[] out = Arrays.copyOf(h, h.length + f.length); System.arraycopy(f, 0, out, h.length, f.length);
+            return out;
+        }
         // a DIB: with a .bmp file's header, which says where its pixels start
         ByteBuffer d = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN);
         if (len < 16) throw new IOException("a damaged picture");
@@ -1262,7 +1307,7 @@ final class Ppt implements Slides.Src {
         if (x != null) return x.length;
         if (later.containsKey(part)) return 0;
         long[] m = media.get(part);
-        return m == null ? -1 : m[2] + (m[3] != 0 ? 14 : 0);
+        return m == null ? -1 : m[3] >= 2 ? m[6] + m[7] * 22 : m[2] + (m[3] != 0 ? 14 : 0);
     }
     @Override public synchronized InputStream open(String part) throws IOException {
         byte[] x = parts.get(part);

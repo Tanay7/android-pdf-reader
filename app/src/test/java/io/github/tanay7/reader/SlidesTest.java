@@ -194,6 +194,34 @@ public class SlidesTest {
         assertEquals(p.size("ppt/media/bullet0.png"), png.length);
         assertEquals("\u0089PNG", new String(png, 0, 4, StandardCharsets.ISO_8859_1));
     }
+    @Test public void oldPowerPointObjectsShowTheirMetafilePictures() throws IOException {
+        Slides.Src p = ppt("charts.ppt"); // our charts.pptx as LibreOffice saves it in the PowerPoint 97-2003 format: each chart an embedded object
+        String x = part(p, "ppt/slides/slide1.xml"), rels = part(p, "ppt/slides/_rels/slide1.xml.rels");
+        assertEquals(4, x.split("<p:pic>", -1).length - 1); // the object's picture, not a box saying it can't be shown
+        assertTrue(!x.contains("not shown"));
+        for (int i = 1; i <= 4; i++) {
+            assertTrue(rels.contains("Target=\"../media/image" + i + ".emf\""));
+            byte[] emf; try (java.io.InputStream in = p.open("ppt/media/image" + i + ".emf")) { emf = in.readAllBytes(); } // kept compressed in the file
+            assertEquals(p.size("ppt/media/image" + i + ".emf"), emf.length);
+            assertTrue(Metafile.emf(emf));
+            float[] sz = Metafile.size(emf);
+            assertTrue(sz != null && sz[0] > 100 && sz[1] > 50);
+        }
+    }
+    @Test public void metafileSizes() {
+        byte[] w = new byte[40]; // a placeable WMF header: box 0,0-2880,1440 at 1440 units an inch, then a standard header
+        int[] v = {0xD7, 0xCD, 0xC6, 0x9A, 0, 0, 0, 0, 0, 0, 0x40, 0x0B, 0xA0, 0x05, 0xA0, 0x05};
+        for (int i = 0; i < v.length; i++) w[i] = (byte) v[i];
+        w[22] = 1; w[24] = 9; w[26] = 0; w[27] = 3;
+        assertTrue(Metafile.wmf(w) && !Metafile.emf(w));
+        float[] s = Metafile.size(w);
+        assertEquals(192, s[0], 0.01); assertEquals(96, s[1], 0.01); // two inches by one, at 96 dots an inch
+        byte[] n = new byte[18 + 10 + 6]; n[0] = 1; n[2] = 9; // no placeable header: the window it sets, in its own units
+        n[18] = 5; n[22] = 0x0C; n[23] = 0x02; n[24] = (byte) 200; n[26] = (byte) 144; n[27] = 1; // SETWINDOWEXT y=200, x=400
+        s = Metafile.size(n);
+        assertEquals(400, s[0], 0.01); assertEquals(200, s[1], 0.01);
+        assertEquals(null, Metafile.size(new byte[64]));
+    }
     @Test public void oldPowerPointSlideNumbersInTheMastersPlace() throws IOException {
         java.util.Map<String, byte[]> st;
         try (java.io.FileInputStream in = new java.io.FileInputStream(testdata("show.ppt"))) { st = new java.util.HashMap<>(Docs.cfb(PdfLite.Buf.map(in.getChannel()))); }
