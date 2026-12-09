@@ -65,6 +65,8 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -83,7 +85,7 @@ public class SlidesActivity extends Activity {
     /** The file types this screen shows (ViewerActivity sends them here, except with "astext": "View as text"). */
     static final Set<String> TYPES = Slides.TYPES;
     static final int PLAY = 1, PLAYSTART = 2, GRID = 3, NOTES = 4, TITLES = 5, FIND = 6, GOTO = 7, PDF = 8, PRINT = 9, SHARE = 10, TEXT = 11, AWAKE = 12, ABOUT = 13,
-            RQ_PDF = 1, MP = ViewGroup.LayoutParams.MATCH_PARENT, WC = ViewGroup.LayoutParams.WRAP_CONTENT;
+            EDIT = 14, SAVE = 15, SAVEAS = 16, RQ_PDF = 1, RQ_SAVEAS = 2, MP = ViewGroup.LayoutParams.MATCH_PARENT, WC = ViewGroup.LayoutParams.WRAP_CONTENT;
     static final String TAG = PdfView.TAG;
 
     Uri uri; String name, ext, query; int[] th; File side, copy; ZipFile zip;
@@ -93,6 +95,7 @@ public class SlidesActivity extends Activity {
     final ArrayList<Runnable> afterIndex = new ArrayList<>();
     Pages pages; Show show; TextView msg, noteHead, noteText; ScrollView notePane;
     boolean notesOn; int start; long t0;
+    boolean editing, dirty, writable = true; // editing slide text: a tap on a text box opens its text
     final Worker work = new Worker();
     final LruCache<Integer, Bitmap> thumbs = new LruCache<>(16 << 20) { @Override protected int sizeOf(Integer k, Bitmap b) { return b.getAllocationByteCount(); } };
 
@@ -163,6 +166,110 @@ public class SlidesActivity extends Activity {
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= TRIM_MEMORY_BACKGROUND && pages != null) { pages.cache.trimToSize(pages.cache.maxSize() / 3); thumbs.evictAll(); }
+    }
+
+    // ---------- editing text ----------
+    static final String MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    /** Whether this presentation's text can be edited here: a .pptx kind of file (a zip), not an old .ppt. */
+    boolean canEdit() { return deck != null && zip != null; }
+    /** A tap at x, y while editing: the topmost text box or table cell there, its text in a dialog to change. */
+    void tapped(float x, float y) {
+        Slides s = deck; if (s == null || n == 0) return;
+        int i = pages.at(y); float left = pages.ox() + pages.m * pages.zoom - pages.sx, top = pages.top(i), w = pages.fitW * pages.zoom, h = pages.fitH * pages.zoom;
+        if (x < left || x > left + w || y < top || y > top + h) return;
+        float px = (x - left) / w * s.w, py = (y - top) / h * s.h;
+        work.add(0, "edit", () -> {
+            org.w3c.dom.Element hit = null;
+            List<Object[]> b = s.boxes(i);
+            for (int k = b.size() - 1; k >= 0 && hit == null; k--) if (((RectF) b.get(k)[1]).contains(px, py)) hit = (org.w3c.dom.Element) b.get(k)[0];
+            String t = null, err = null;
+            if (hit != null) try { t = s.text(i, hit); } catch (IOException e) { err = Ui.why(e); }
+            org.w3c.dom.Element tx = hit; String text = t, m = err;
+            runOnUiThread(() -> {
+                if (Ui.gone(this) || deck != s) return;
+                if (tx == null || text == null) { Ui.toast(this, m != null ? "Can't edit this text: " + m : "Tap a text box or a table cell"); return; }
+                editText(s, i, tx, text);
+            });
+        });
+    }
+    void editText(Slides s, int i, org.w3c.dom.Element tx, String text) {
+        android.widget.EditText e = new android.widget.EditText(this);
+        e.setText(text); e.setSelection(text.length()); e.setMinLines(2); e.setMaxLines(12);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        int pad = Ui.dp(this, 20); FrameLayout box = new FrameLayout(this); box.setPadding(pad, Ui.dp(this, 8), pad, 0); box.addView(e);
+        new AlertDialog.Builder(this).setTitle("Slide " + (i + 1) + " text").setMessage("Each paragraph is a line (" + Word.BREAK + " is a line break inside one). Its formatting is kept.").setView(box)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    String now = e.getText().toString();
+                    if (now.equals(text)) return;
+                    work.add(0, "edit", () -> {
+                        String err = null;
+                        try { s.edit(i, tx, now); } catch (IOException | RuntimeException ex) { err = Ui.why(ex); }
+                        String m = err, t = m == null ? s.title(i) : null, x = m == null ? s.text(i) : null;
+                        runOnUiThread(() -> {
+                            if (Ui.gone(this) || deck != s) return;
+                            if (m != null) { Ui.toast(this, "Can't change this text: " + m); return; }
+                            dirty = true; titles[i] = t; texts[i] = x;
+                            pages.cache.remove(i); thumbs.remove(i); pages.detail = null; pages.invalidate();
+                            invalidateOptionsMenu();
+                        });
+                    });
+                }).setNegativeButton(android.R.string.cancel, null).show();
+        e.requestFocus();
+    }
+    /** Unsaved changes: save them, leave them, or stay (then nothing happens). */
+    void askSave(Runnable then) {
+        new AlertDialog.Builder(this).setTitle("Save the changes to this presentation?")
+                .setPositiveButton("Save", (d, w) -> save(uri, then))
+                .setNegativeButton("Don't save", (d, w) -> { if (then != null) then.run(); })
+                .setNeutralButton(android.R.string.cancel, null).show();
+    }
+    /** The presentation with its edited slides, to dest (the open file: Save); then the file is read again from where it is saved. */
+    void save(Uri dest, Runnable then) {
+        Slides s = deck; ZipFile z = zip; if (s == null || z == null) return;
+        boolean own = dest.equals(uri);
+        if (own && !writable) { Ui.toast(this, "This file can't be saved in place: use Save as…"); return; }
+        Ui.toast(this, "Saving…");
+        work.add(0, "save", () -> {
+            String err = null; File tmp = new File(getCacheDir(), "save-" + Long.toHexString(System.nanoTime()) + ".pptx");
+            try {
+                Map<String, byte[]> ed; synchronized (s) { ed = new java.util.LinkedHashMap<>(s.edits); }
+                try (OutputStream o = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16)) { write(z, ed, o); }
+                try (InputStream in = new java.io.FileInputStream(tmp); Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) { in.transferTo(o); o.done(); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); if (!own) Ui.dropEmpty(getContentResolver(), dest); }
+            tmp.delete();
+            String m = err;
+            runOnUiThread(() -> {
+                if (Ui.gone(this)) return;
+                if (m != null) { if (own) writable = false; Ui.toast(this, "Save failed: " + m); invalidateOptionsMenu(); return; }
+                Ui.toast(this, "Saved");
+                if (own) { dirty = false; reopen(); } // what is in the file now
+                if (then != null) then.run();
+                invalidateOptionsMenu();
+            });
+        });
+    }
+    /** A .pptx file z to out with the parts in edits replaced; every other part copied as it is. */
+    static void write(ZipFile z, Map<String, byte[]> edits, OutputStream out) throws IOException {
+        java.util.zip.ZipOutputStream zo = new java.util.zip.ZipOutputStream(out);
+        for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+            java.util.zip.ZipEntry e = en.nextElement(); java.util.zip.ZipEntry o = new java.util.zip.ZipEntry(e.getName());
+            if (e.getTime() != -1) o.setTime(e.getTime());
+            zo.putNextEntry(o);
+            byte[] b = edits.get(e.getName());
+            if (b != null) zo.write(b); else try (InputStream in = z.getInputStream(e)) { in.transferTo(zo); }
+            zo.closeEntry();
+        }
+        zo.finish();
+    }
+    /** The presentation read again from its file (after it was saved there), at the same slide. */
+    void reopen() {
+        start = pages.cur; Slides old = deck; deck = null; n = 0;
+        pages.cache.evictAll(); thumbs.evictAll(); pages.detail = null; pages.invalidate();
+        work.add(0, "open", () -> {
+            if (old != null) old.release();
+            try { if (zip != null) zip.close(); } catch (IOException ignored) { }
+            zip = null; open();
+        });
     }
 
     // ---------- reading ----------
@@ -315,7 +422,10 @@ public class SlidesActivity extends Activity {
                     flinging = true; postInvalidateOnAnimation(); return true;
                 }
                 @Override public boolean onDoubleTap(MotionEvent e) { zoomAt(zoom > 1.2f ? 1 : 2.5f, e.getX(), e.getY()); settle(); return true; }
-                @Override public boolean onSingleTapConfirmed(MotionEvent e) { ActionBar b = getActionBar(); if (b != null) { if (b.isShowing()) b.hide(); else b.show(); } return true; }
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                    if (editing) { tapped(e.getX(), e.getY()); return true; }
+                    ActionBar b = getActionBar(); if (b != null) { if (b.isShowing()) b.hide(); else b.show(); } return true;
+                }
             });
             sg = new ScaleGestureDetector(getContext(), new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScaleBegin(ScaleGestureDetector d) { scaling = true; return true; }
@@ -828,6 +938,10 @@ public class SlidesActivity extends Activity {
         ViewerActivity.check(m, NOTES, "Speaker notes", notesOn);
         ViewerActivity.item(m, TITLES, "Slide titles…", false);
         ViewerActivity.item(m, GOTO, "Go to slide…", false);
+        if (canEdit()) {
+            ViewerActivity.item(m, EDIT, editing ? "Done editing" : "Edit text", false);
+            if (dirty) { ViewerActivity.item(m, SAVE, "Save", false); ViewerActivity.item(m, SAVEAS, "Save as…", false); }
+        }
         ViewerActivity.item(m, PDF, "Save as PDF…", false);
         ViewerActivity.item(m, PRINT, "Print…", false);
         ViewerActivity.item(m, SHARE, "Share…", false);
@@ -862,16 +976,24 @@ public class SlidesActivity extends Activity {
                 invalidateOptionsMenu(); break;
             }
             case ABOUT: Ui.about(this); break;
+            case EDIT: editing = !editing; if (editing) Ui.toast(this, "Tap a text box or a table cell to change its text"); else if (dirty) askSave(null); invalidateOptionsMenu(); break;
+            case SAVE: save(uri, null); break;
+            case SAVEAS: startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(MIME).putExtra(Intent.EXTRA_TITLE, base() + ".pptx"), RQ_SAVEAS); break;
             default:
         }
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
-        if (rq != RQ_PDF || rs != RESULT_OK || d == null || d.getData() == null) return;
+        if (rs != RESULT_OK || d == null || d.getData() == null) return;
+        if (rq == RQ_SAVEAS) {
+            if (Ui.sameFile(this, uri, held[0], d.getData())) { Ui.toast(this, "That is the presentation itself: use Save"); return; }
+            save(d.getData(), null); return;
+        }
+        if (rq != RQ_PDF) return;
         Uri out = d.getData();
         if (Ui.sameFile(this, uri, held[0], out)) { Ui.toast(this, "That is the presentation itself: pick another file"); return; }
         exportPdf(out);
     }
-    void back() { if (show != null) endShow(); else finish(); }
+    void back() { if (show != null) endShow(); else if (dirty) askSave(this::finish); else finish(); }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (show != null) return show.key(k) || super.onKeyDown(k, e);
         if (deck != null) {

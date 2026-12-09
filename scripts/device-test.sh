@@ -129,6 +129,31 @@ for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || { echo "FAIL
 grep "LeanReader: chart: " logcat.txt && { echo "FAIL: a chart could not be drawn"; exit 1; }
 c=$(python3 scripts/colours.py "$(ls shots/*-charts.ppt.png | tail -1)" 4F81BD C0504D 9BBB59 2>&1); echo "charts.ppt colours: $c" # its charts are EMF pictures
 python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['C0504D']) > 100 and int(d['9BBB59']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: charts.ppt's charts (EMF pictures) were not drawn"; exit 1; }
+# v3.13: slide text editing: the first slide's title tapped, " edited" typed, saved; the saved file is checked
+adb shell cp "$DL/slides.pptx" "$DL/edit.pptx"
+view edit.pptx 6; tap_text "More options"; tap_menu "Edit text"; sleep 1
+read -r X0 Y0 X1 Y1 <<< "$(ui | python3 scripts/uinode.py --view)"
+DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
+if [ -n "$X1" ] && [ -n "$DEN" ]; then
+  XY=$(python3 -c "
+vw, vh, d = $X1 - $X0, $Y1 - $Y0, $DEN
+m = round(10 * d / 160); ar = 405 / 720
+fw = min(vw - 2 * m, (vh - 2 * m) / ar); fh = fw * ar
+oy = max(0, (vh - (2 * m + 2 * fh + m)) / 2); ox = max(0, (vw - (fw + 2 * m)) / 2)
+print(round($X0 + ox + m + fw / 2), round($Y0 + oy + m + fh * .12))")  # the middle of the title box (4-21% down the slide)
+  adb shell input tap $XY; sleep 2; shot slide-edit-dialog 0
+  adb shell input keyevent KEYCODE_MOVE_END; adb shell input text "%sedited"; tap_menu OK; sleep 2
+  tap_text "More options"; tap_menu Save; sleep 4; shot slide-edit-saved 0
+  rm -f edit-saved.pptx; adb pull "$DL/edit.pptx" edit-saved.pptx >/dev/null 2>&1
+  if [ -s edit-saved.pptx ]; then
+    python3 -c "
+import sys, zipfile
+x = zipfile.ZipFile(sys.argv[1]).read('ppt/slides/slide1.xml').decode()
+ok = '<a:t>First slide edited</a:t>' in x
+print('slide-edit: the title saved as \"First slide edited\"' if ok else 'slide-edit: the edited title NOT in the saved file')
+sys.exit(0 if ok else 1)" edit-saved.pptx || { echo "FAIL: the slide's edited text was not saved"; exit 1; }
+  else echo "slide-edit: the saved file could not be copied from the device to check"; fi
+else echo "slide-edit: the slides view was not found"; fi
 view show.pptx 5
 tap_text "More options"; tap_menu "Speaker notes"; shot slides-notes 3
 tap_text "More options"; tap_menu "Play from the start"; shot show-1 3

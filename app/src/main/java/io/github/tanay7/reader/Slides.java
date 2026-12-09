@@ -99,6 +99,11 @@ final class Slides {
     private final Map<String, Bitmap> pics = new LinkedHashMap<>(16, .75f, true);
     private final Map<String, int[]> dims = new HashMap<>(); // a picture's own size in pixels
     private long picBytes;
+    /** Parts whose text was edited here, as they are now (read before the file's own). */
+    final Map<String, byte[]> edits = new LinkedHashMap<>();
+    /** Where the text boxes and table cells of each slide drawn were: {txBody, box in points}, in the order drawn (topmost last). */
+    private final Map<Integer, List<Object[]>> boxes = new HashMap<>();
+    private ArrayList<Object[]> rec; private android.graphics.Matrix recBase; private String recPart;
 
     Slides(ZipFile z) throws IOException { this(zip(z)); }
     Slides(Src z) throws IOException {
@@ -170,6 +175,8 @@ final class Slides {
     }
     Element xml(String part) {
         if (part == null) return null;
+        byte[] e = edits.get(part);
+        if (e != null) try { return parse(new ByteArrayInputStream(e)); } catch (Exception ex) { return null; }
         long n = z.size(part);
         if (n < 0 || n > 64L << 20) return null;
         try (InputStream in = z.open(part)) { return parse(in); } catch (Exception ex) { return null; }
@@ -285,6 +292,45 @@ final class Slides {
         return t < 1 / 6f ? p + (q - p) * 6 * t : t < .5f ? q : t < 2 / 3f ? p + (q - p) * (2 / 3f - t) * 6 : p;
     }
 
+    // ---------- editing text ----------
+    /** A text box (txBody) of the slide being drawn, at r on c: where it is on the slide, kept for editing. */
+    void record(Canvas c, Element tx, RectF r, Part p) {
+        if (rec == null || tx == null || p == null || !p.name.equals(recPart)) return;
+        try { android.graphics.Matrix k = c.getMatrix(); k.postConcat(recBase); RectF b = new RectF(r); k.mapRect(b); rec.add(new Object[]{tx, b}); }
+        catch (RuntimeException ignored) { } // a canvas that keeps no matrix
+    }
+    /** The text boxes of slide i as last drawn, {txBody, box in points}: the topmost last. */
+    synchronized List<Object[]> boxes(int i) { List<Object[]> b = boxes.get(i); return b == null ? Collections.emptyList() : new ArrayList<>(b); }
+    /** A part's XML as it is now. */
+    String raw(String part) throws IOException {
+        byte[] e = edits.get(part);
+        if (e != null) return new String(e, java.nio.charset.StandardCharsets.UTF_8);
+        try (InputStream in = z.open(part)) { return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
+    }
+    /** Where text box tx (an element of part's XML as read) is in its XML x: {start, end}, or null. */
+    static int[] locate(String x, Element tx) {
+        org.w3c.dom.NodeList all = tx.getOwnerDocument().getElementsByTagNameNS("*", "txBody"); int n = -1;
+        for (int k = 0; k < all.getLength(); k++) if (all.item(k) == tx) { n = k; break; }
+        if (n < 0) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<([\\w.-]+:)?txBody(?=[\\s/>])").matcher(x);
+        for (int k = 0; m.find(); k++) if (k == n) return new int[]{m.start(), Word.end(x, m.start(), (m.group(1) == null ? "" : m.group(1)) + "txBody")};
+        return null;
+    }
+    /** The text of text box tx of slide i, as lines (SlideText), or null if it can't be found. */
+    synchronized String text(int i, Element tx) throws IOException {
+        String x = raw(slides.get(i)); int[] at = locate(x, tx);
+        return at == null ? null : SlideText.lines(x.substring(at[0], at[1]));
+    }
+    /** Text box tx of slide i with its text changed to edited (lines): the slide's XML rewritten, in edits. */
+    synchronized void edit(int i, Element tx, String edited) throws IOException {
+        String name = slides.get(i), x = raw(name); int[] at = locate(x, tx);
+        if (at == null) throw new IOException("this text box could not be found");
+        String now = x.substring(0, at[0]) + SlideText.apply(x.substring(at[0], at[1]), edited) + x.substring(at[1]);
+        Word.wellFormed(now);
+        edits.put(name, now.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        recent.remove(name); boxes.remove(i);
+    }
+
     // ---------- drawing ----------
     int count() { return slides.size(); }
 
@@ -292,6 +338,11 @@ final class Slides {
     synchronized void draw(int i, Canvas c) {
         Part s = part(slides.get(i)), l = s == null ? null : s.up, m = l == null ? null : l.up;
         if (s == null) return;
+        rec = new ArrayList<>(); recPart = s.name; recBase = new android.graphics.Matrix();
+        if (!c.getMatrix().invert(recBase)) rec = null;
+        try { drawParts(i, c, s, l, m); } finally { if (rec != null) boxes.put(i, rec); rec = null; }
+    }
+    private void drawParts(int i, Canvas c, Part s, Part l, Part m) {
         c.save(); c.clipRect(0, 0, w, h);
         background(c, s);
         boolean show = !"0".equals(at(s.root, "showMasterSp"));
@@ -407,6 +458,7 @@ final class Slides {
         RectF r = rect(x);
         Element style = kid(sp, "style");
         c.save(); turn(c, x, r);
+        record(c, kid(sp, "txBody"), r, p);
         Element geo = kid(pr, "prstGeom") != null || kid(pr, "custGeom") != null ? pr : null;
         for (int i = 0; geo == null && i < inh.size(); i++) { Element q = kid(inh.get(i), "spPr"); if (kid(q, "prstGeom") != null || kid(q, "custGeom") != null) geo = q; }
         Geom g = Geom.of(geo, r);
@@ -812,6 +864,7 @@ final class Slides {
                 j += span;
             }
         }
+        for (Object[] o : cells) record(c, kid((Element) o[1], "txBody"), (RectF) o[0], p);
         for (Object[] o : cells) {
             RectF cell = (RectF) o[0]; Element pr = kid((Element) o[1], "tcPr"), f = fillOf(pr); int ph = 0;
             if (f == null) for (Element part : (List<Element>) o[2]) {
