@@ -117,6 +117,9 @@ fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
 for f in sample.docx look.docx sample.epub; do view $f 5; shot "$f" 0; done                # office files and e-books open as text; a Word file with its look (v3.13)
+# the screenshots can't be kept: count the colours of look.docx's picture (blue, yellow), table header shading and chart instead
+c=$(python3 scripts/colours.py "$(ls shots/*-look.docx.png | tail -1)" 285AA0 FAC828 1F4E79 4F81BD C0504D 9BBB59 2>&1); echo "look.docx colours: $c"
+python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['FAC828']) > 100 and int(d['1F4E79']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: look.docx's picture or table shading was not drawn"; exit 1; }
 # PowerPoint (v3.13): the slides screen (slides drawn as they come into view; charts of every kind; old .ppt files too), notes, a slide show, all slides; View as text and back.
 for f in slides.pptx shapes.pptx show.pptx charts.pptx show.ppt shapes.ppt bullets.ppt charts.ppt; do view $f 6; shot "$f" 0; done
 echo "slides: $(grep -o "slides: [0-9]* slides opened in [0-9]* ms\|slides: slide [0-9]* drawn in [0-9]* ms, [0-9]* ms after opening" logcat.txt | tr '\n' ' ')"
@@ -124,6 +127,8 @@ for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || { echo "FAIL
 [ "$(grep -c "slides: slide [0-9]* drawn in" logcat.txt)" -ge 3 ] || { echo "FAIL: the slides were not drawn"; exit 1; }
 [ "$(grep -c "slides: [0-9]* slides opened" logcat.txt)" -ge 8 ] || { echo "FAIL: an old PowerPoint file (.ppt) was not opened as slides"; exit 1; }
 grep "LeanReader: chart: " logcat.txt && { echo "FAIL: a chart could not be drawn"; exit 1; }
+c=$(python3 scripts/colours.py "$(ls shots/*-charts.ppt.png | tail -1)" 4F81BD C0504D 9BBB59 2>&1); echo "charts.ppt colours: $c" # its charts are EMF pictures
+python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['C0504D']) > 100 and int(d['9BBB59']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: charts.ppt's charts (EMF pictures) were not drawn"; exit 1; }
 view show.pptx 5
 tap_text "More options"; tap_menu "Speaker notes"; shot slides-notes 3
 tap_text "More options"; tap_menu "Play from the start"; shot show-1 3
