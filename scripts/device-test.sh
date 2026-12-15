@@ -82,10 +82,10 @@ if [ -n "${Y1:-}" ]; then
   P=$(pt 135 74); adb shell input swipe $P $P 900; shot select-word 2                            # long-press "Reader" in the title
   tap_text Highlight; shot highlighted 1
   ui | grep -q 'text="Copy"' && { adb shell input tap $(pt 300 700); sleep 1; } # toolbar taps can miss (Android 17): a page tap clears the selection
-  HLN=$(python3 scripts/colours.py "$(ls shots/*-highlighted.png | tail -1)" FEED99 2>/dev/null | cut -d= -f2) # the highlight's yellow on screen: it was made
-  if [ "${HLN:-0}" -gt 50 ] 2>/dev/null; then HL="Highlight,"; else HL=""; echo "edit check (pdf): no highlight on screen (the toolbar tap missed, as on Android 17 it can): the highlight is not checked"; fi
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
+  HLN=$(python3 scripts/colours.py "$(ls shots/*-pen-stroke.png | tail -1)" FEED99 --tolerance 16 2>/dev/null | cut -d= -f2) # the highlight's yellow, the page drawn again by now: it was made
+  if [ "${HLN:-0}" -gt 50 ] 2>/dev/null; then HL="Highlight,"; else HL=""; echo "edit check (pdf): no highlight on screen (the toolbar tap missed, as on Android 17 it can): the highlight is not checked"; fi
   # new tools on the same page: edit text (cover and replace on Android 16 without QPR2), a stamp with its handles
   tap_text "✎"; tap_text "Edit PDF text"; adb shell input tap $(pt 135 74); sleep 3; adb shell input text "Edited"
   adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; } # hide the keyboard only
@@ -251,13 +251,8 @@ view edit.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4
 adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLean%sReader%s"; shot word-editing 1
 adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; shot word-style 1 # v3.13: the first paragraph (where the cursor is) made a heading
-read -r EX0 EY0 EX1 EY1 <<< "$(ui | python3 scripts/uinode.py --edit)"; DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
-if [ -n "${EX1:-}" ] && [ -n "$DEN" ]; then # v3.13: the first word long-pressed (past the 18 dp padding), then Italic from the selection's menu
-  WP=$(( (18 * DEN + 80) / 160 )); adb shell input swipe $((EX0 + WP + 20)) $((EY0 + WP + 30)) $((EX0 + WP + 20)) $((EY0 + WP + 30)) 900; sleep 1; shot word-select 0
-  if ui | grep -q 'text="Italic"'; then tap_text Italic; shot word-italic 1
-    if ui | grep -q 'text="Italic"'; then IT=0; echo "word-edit: the Italic tap missed (toolbar taps can miss on Android 17): italic not checked"; adb shell input keyevent KEYCODE_BACK; sleep 1; else IT=1; fi
-  else IT=0; echo "word-edit: no Italic in the selection's menu (the long press selected nothing?): italic not checked"; fi
-else IT=0; echo "word-edit: the text field was not found"; fi
+# v3.13: the first word made italic from the keyboard (the selection's floating menu can't be read by uiautomator here): Home, Shift+Ctrl+Right, Ctrl+I
+adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input keycombination SHIFT_LEFT CTRL_LEFT DPAD_RIGHT; sleep 1; adb shell input keycombination CTRL_LEFT I; sleep 1; shot word-italic 0; IT=1
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
 rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1

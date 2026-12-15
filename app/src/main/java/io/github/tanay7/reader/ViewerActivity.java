@@ -1767,6 +1767,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
     }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
+        if (e.isCtrlPressed() && word != null && editing && tv != null && (k == KeyEvent.KEYCODE_B || k == KeyEvent.KEYCODE_I || k == KeyEvent.KEYCODE_U)) { // as in Word
+            int a = Math.min(tv.getSelectionStart(), tv.getSelectionEnd()), b = Math.max(tv.getSelectionStart(), tv.getSelectionEnd());
+            if (b > a) wordFormat(k == KeyEvent.KEYCODE_B ? 10 : k == KeyEvent.KEYCODE_I ? 11 : 12, a, b); else Ui.toast(this, "Select some text first");
+            return true;
+        }
         if (e.isCtrlPressed()) {
             int a = k == KeyEvent.KEYCODE_F ? FIND : k == KeyEvent.KEYCODE_G ? (e.isShiftPressed() ? PREV : NEXT) : k == KeyEvent.KEYCODE_Z ? (e.isShiftPressed() ? REDO : UNDO)
                     : k == KeyEvent.KEYCODE_Y ? REDO : k == KeyEvent.KEYCODE_S ? (e.isShiftPressed() ? SAVEAS : SAVE) : k == KeyEvent.KEYCODE_P ? PRINT : k == KeyEvent.KEYCODE_B ? BMARK : 0;
