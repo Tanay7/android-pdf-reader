@@ -4,30 +4,5 @@ fixtures in /sdcard/Download: README animated.gif annotated-editable.pdf annotat
 upgraded to old-3.2.apk
 Performing Streamed Install
 Success
-save as: exact copy (cbf79216413013def8d8bd933f43a05e)
-look.docx colours: 285AA0=5222 FAC828=781 1F4E79=1488 4F81BD=1461 C0504D=1148 9BBB59=1147
-slides: slides: 2 slides opened in 9 ms slides: slide 1 drawn in 124 ms, 193 ms after opening slides: 6 slides opened in 11 ms slides: slide 1 drawn in 33 ms, 104 ms after opening slides: 4 slides opened in 9 ms slides: slide 1 drawn in 19 ms, 153 ms after opening slides: 4 slides opened in 16 ms slides: slide 1 drawn in 312 ms, 405 ms after opening slides: 4 slides opened in 21 ms slides: slide 1 drawn in 8 ms, 72 ms after opening slides: 6 slides opened in 25 ms slides: slide 1 drawn in 35 ms, 134 ms after opening slides: 4 slides opened in 24 ms slides: slide 1 drawn in 11 ms, 119 ms after opening slides: 4 slides opened in 17 ms slides: slide 1 drawn in 126 ms, 225 ms after opening 
-charts.ppt colours: 4F81BD=3776 C0504D=1534 9BBB59=1382
-slides: the slide show ran
-shots: "All slides" not on screen
-slides: View as text shows the text
-sheet edit: first row now: ItemEdited,Price,Bought,Note
-big PDF: opened 1700 pages in 48 ms; measured all 1700 pages in 529 ms
-big log: big text: first part shown 116 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 434 ms 
-LeanReader: edit: covered and replaced on page 1 (this Android has no text-object editing)
-LeanReader: edge touch at y 60, thumb 13+144 shown, grabbed
-LeanReader: thumb released on page 5 of 5
-LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
-LeanReader: thumb released on page 1699 of 1700
-word-edit: saved text shown again
-screenshots: 69
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-crashes=0 anrs=0 monkey-reports=0
-DEVICE TEST PASSED
+edit check (pdf): NOT RIGHT: page 1 has no Stamp annotation (it has ['FreeText', 'Highlight', 'Ink'])
+FAIL: the PDF saved with annotations lacks an edit
