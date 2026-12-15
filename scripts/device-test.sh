@@ -95,7 +95,7 @@ if [ -n "${Y1:-}" ]; then
   tap_text "More options"; tap_menu "Save copy with annotations…"; sleep 1; tap_text "Editable annotations"; sleep 3; shot save-annotated 0; tap_menu Save; sleep 5
   SA=$(adb shell "ls -t /sdcard/Download/sample-annotated*.pdf '$DL'/sample-annotated*.pdf 2>/dev/null" | tr -d '\r' | head -1)
   rm -f saved-annotated.pdf; [ -n "$SA" ] && adb pull "$SA" saved-annotated.pdf >/dev/null 2>&1
-  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf Edited "${HL}Ink,FreeText=APPROVED")" # a stamp is a framed text box (FreeText) | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || { echo "FAIL: the PDF saved with annotations lacks an edit"; exit 1; }
+  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf Edit "${HL}Ink,FreeText=APPROVED")" # "Edit...": the typed word (the emulator's typing has doubled a letter), not in the page before # a stamp is a framed text box (FreeText) | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || { echo "FAIL: the PDF saved with annotations lacks an edit"; exit 1; }
   else echo "edit check (pdf): the saved copy was not found where the save screen put it"; fi
 else echo "shots: PDF view not found"; fi
 tap_text "More options"; tap_menu "Pen & highlighter…"; shot pen-dialog 1; tap_menu OK
@@ -249,13 +249,10 @@ view notes.md 4; shot dark-text 0
 adb shell cp "$DL/sample.docx" "$DL/edit.docx"
 view edit.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4
 adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLean%sReader%s"; shot word-editing 1
+# v3.13: the first word made italic from the keyboard while the text has the focus (the selection's floating menu can't be read here): Home, Shift+Right x5, Ctrl+I
+adb shell input keyevent KEYCODE_MOVE_HOME; for i in 1 2 3 4 5; do adb shell input keycombination SHIFT_LEFT DPAD_RIGHT; done; sleep 1; adb shell input keycombination CTRL_LEFT I; sleep 1; shot word-italic 0; IT=1
 adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; shot word-style 1 # v3.13: the first paragraph (where the cursor is) made a heading
-# v3.13: the first word made italic from the keyboard (the selection's floating menu can't be read by uiautomator here): Home, Shift+Ctrl+Right, Ctrl+I
-read -r EX0 EY0 EX1 EY1 <<< "$(ui | python3 scripts/uinode.py --edit)"; DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
-[ -n "${EX1:-}" ] && [ -n "$DEN" ] && { WP=$(( (18 * DEN + 80) / 160 )); adb shell input tap $((EX0 + WP + 40)) $((EY0 + WP + 30)); sleep 1; } # the first line: the text field has the focus
-adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input keycombination SHIFT_LEFT CTRL_LEFT DPAD_RIGHT; sleep 1; adb shell input keycombination CTRL_LEFT I; sleep 1; shot word-italic 0; IT=1
-adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
 rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1

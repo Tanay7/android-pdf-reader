@@ -453,28 +453,45 @@ final class Rich {
     /** A size (half-points) on s..e of t. */
     static void size(Spannable t, int s, int e, int sz, int base) { if (e <= s) return; cut(t, s, e, Size.class, base); if (sz != base) t.setSpan(new Size(sz, base), s, e, EI); }
     /**
-     * The paragraph style named name (as Word.STYLES names it; null: the default) for the lines s..e touch, which then
-     * look as the style says. False if the document has no styles part to hold it.
+     * The paragraph style named name (as Word.STYLES names it; null: the default) for the lines s..e touch. As in Word,
+     * what a character had from the old style becomes what the new style gives, and what was set on it directly (an
+     * italic word in a plain paragraph) stays. False if the document has no styles part to hold the style.
      */
     static boolean style(Spannable t, int s, int e, Word w, String name) {
         String id = name == null ? "" : w.styleId(name);
         if (id == null) return false;
-        Map<String, String> m = w.look.styled(2, id.isEmpty() ? null : id, null); int base = w.look.base;
-        String x = t.toString();
-        for (int a = x.lastIndexOf('\n', Math.max(0, s - 1)) + 1; a <= Math.max(s, e) && a <= x.length(); ) {
-            if (s > 0 && x.charAt(s - 1) == '\n' && a < s) { a = s; continue; }
-            int b = x.indexOf('\n', a); if (b < 0) b = x.length();
-            for (Para p : t.getSpans(a, b, Para.class)) t.removeSpan(p);
+        int base = w.look.base; int[] now = look(w.look.styled(2, id.isEmpty() ? null : id, null), base);
+        String x = t.toString(); String[] lines = x.split("\n", -1);
+        int first = 0, at = 0; while (first < lines.length - 1 && at + lines[first].length() < s) { at += lines[first].length() + 1; first++; }
+        for (int i = first; i < lines.length; i++) {
+            int a = at, b = at + lines[i].length(), n = b - a;
+            if (i > first && a > Math.max(s, e)) break;
+            String was = null; for (Para p : t.getSpans(a, b, Para.class)) { if (t.getSpanStart(p) <= a) was = p.id; t.removeSpan(p); }
+            if (was == null) was = lines.length == w.text.length ? Word.styleOf(w.xml.substring(w.ps[i], w.pe[i])) : null; // its style in the file (the lines are the paragraphs while none was added or deleted)
+            int[] old = look(w.look.styled(2, was == null || was.isEmpty() ? null : was, null), base);
             int end = Math.min(x.length(), b + 1);
             t.setSpan(new Para(id), a, end, end > a ? Spanned.SPAN_PARAGRAPH : Spanned.SPAN_INCLUSIVE_INCLUSIVE);
-            for (Class<?> c : new Class<?>[]{Bold.class, Italic.class, Under.class, Ink.class, Size.class}) cut(t, a, b, c, base);
-            if (b > a) {
-                int[] v = {"1".equals(m.get("b")) ? 1 : 0, "1".equals(m.get("i")) ? 1 : 0, "1".equals(m.get("u")) ? 1 : 0, Docs.Look.rgb(m.get("color")), Docs.toInt(m.get("sz"), base)};
-                for (int j = 0; j < Word.KINDS; j++) { Object o = look(j, v[j], base); if (o != null) t.setSpan(o, a, b, EI); }
+            if (n > 0) {
+                int[][] f = new int[Word.KINDS][n]; java.util.Arrays.fill(f[Word.SIZE], base); // what each character looks like now
+                for (Bold y : t.getSpans(a, b, Bold.class)) fill(f[Word.B], t, y, a, n, 1);
+                for (Italic y : t.getSpans(a, b, Italic.class)) fill(f[Word.I], t, y, a, n, 1);
+                for (Under y : t.getSpans(a, b, Under.class)) fill(f[Word.U], t, y, a, n, 1);
+                for (Ink y : t.getSpans(a, b, Ink.class)) fill(f[Word.COLOR], t, y, a, n, y.color);
+                for (Size y : t.getSpans(a, b, Size.class)) fill(f[Word.SIZE], t, y, a, n, y.sz);
+                for (int j = 0; j < Word.KINDS; j++) for (int k = 0; k < n; k++) if (f[j][k] == old[j]) f[j][k] = now[j];
+                for (Class<?> c : new Class<?>[]{Bold.class, Italic.class, Under.class, Ink.class, Size.class}) cut(t, a, b, c, base);
+                for (int j = 0; j < Word.KINDS; j++) for (int k = 0; k < n; ) {
+                    int q = k + 1; while (q < n && f[j][q] == f[j][k]) q++;
+                    Object o = look(j, f[j][k], base); if (o != null) t.setSpan(o, a + k, a + q, EI);
+                    k = q;
+                }
             }
-            a = b + 1;
-            if (b >= x.length()) break;
+            at = b + 1;
         }
         return true;
+    }
+    /** A style's run properties as the editor's looks (Word.B...SIZE). */
+    static int[] look(Map<String, String> m, int base) {
+        return new int[]{"1".equals(m.get("b")) ? 1 : 0, "1".equals(m.get("i")) ? 1 : 0, "1".equals(m.get("u")) ? 1 : 0, Docs.Look.rgb(m.get("color")), Docs.toInt(m.get("sz"), base)};
     }
 }
