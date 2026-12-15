@@ -96,7 +96,7 @@ jobs:
           python-version: "3.12"
       - name: A 1,700-page PDF and a 38 MB log for the load-time tests (every 50th page landscape, so sizes must be corrected after opening)
         run: |
-          pip install -q pymupdf
+          pip install -q pymupdf openpyxl # also for checking the files the test edits and saves
           python - <<'PY'
           import pymupdf as f
           d = f.open(); txt = "The quick brown fox jumps over the lazy dog. " * 40

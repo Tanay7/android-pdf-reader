@@ -81,7 +81,7 @@ if [ -n "${Y1:-}" ]; then
   pt() { python3 -c "f=($X1-$X0)/806; k=782/595; print(round($X0+(12+$1*k)*f), round($Y0+(12+$2*k)*f))"; }
   P=$(pt 135 74); adb shell input swipe $P $P 900; shot select-word 2                            # long-press "Reader" in the title
   tap_text Highlight; shot highlighted 1
-  ui | grep -q 'text="Copy"' && { adb shell input tap $(pt 300 700); sleep 1; } # toolbar taps can miss (Android 17): a page tap clears the selection
+  HL="Highlight,"; ui | grep -q 'text="Copy"' && { HL=""; echo "edit check (pdf): the Highlight tap missed (toolbar taps can miss on Android 17): the highlight is not checked"; adb shell input tap $(pt 300 700); sleep 1; } # a page tap clears the selection
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
   # new tools on the same page: edit text (cover and replace on Android 16 without QPR2), a stamp with its handles
@@ -89,6 +89,12 @@ if [ -n "${Y1:-}" ]; then
   adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; } # hide the keyboard only
   tap_menu Replace; shot edit-text 3
   tap_text "More options"; tap_menu Insert; tap_menu "Stamp…"; tap_menu APPROVED; shot stamp-select 2
+  # check: a copy saved with editable annotations holds every edit (highlight, pen, stamp, the replaced text), read with PyMuPDF
+  tap_text "More options"; tap_menu "Save copy with annotations…"; sleep 1; tap_text "Editable annotations"; sleep 3; shot save-annotated 0; tap_menu Save; sleep 5
+  SA=$(adb shell "ls -t /sdcard/Download/sample-annotated*.pdf '$DL'/sample-annotated*.pdf 2>/dev/null" | tr -d '\r' | head -1)
+  rm -f saved-annotated.pdf; [ -n "$SA" ] && adb pull "$SA" saved-annotated.pdf >/dev/null 2>&1
+  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf Edited "${HL}Ink,Stamp")" | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || { echo "FAIL: the PDF saved with annotations lacks an edit"; exit 1; }
+  else echo "edit check (pdf): the saved copy was not found where the save screen put it"; fi
 else echo "shots: PDF view not found"; fi
 tap_text "More options"; tap_menu "Pen & highlighter…"; shot pen-dialog 1; tap_menu OK
 tap_text "More options"; tap_menu "Pages (thumbnails, rotate, delete, merge…)"; shot pages-grid 4
@@ -116,6 +122,17 @@ if [ "$DL" = /sdcard/Download ]; then
 fi
 view annotated-editable.pdf 5; shot saved-as-annotations 0
 for f in wrap.txt notes.md latin1.txt long.log; do view $f 5; shot "$f" 0; done
+# check: text files edited and saved, "Typed " at the start of a UTF-8 and a Windows-1252 one; the saved bytes against the originals
+for f in wrap.txt latin1.txt; do
+  adb shell cp "$DL/$f" "$DL/edit-$f"
+  view "edit-$f" 4; tap_text "More options"; tap_menu "Edit text"; sleep 2
+  adb shell input keycombination CTRL_LEFT MOVE_HOME; adb shell input text "Typed%s"; sleep 1
+  adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
+  tap_text "More options"; tap_menu Save; sleep 2; tap_text "More options"; tap_menu "Done editing"; sleep 1; shot "edit-$f" 0
+  rm -f "saved-$f"; adb pull "$DL/edit-$f" "saved-$f" >/dev/null 2>&1
+  if [ -s "saved-$f" ]; then echo "edit check (txt $f): $(python3 scripts/check-edits.py txt "saved-$f" "testdata/$f" "Typed ")" | tee txt-check.txt; grep -q ": ok" txt-check.txt || { echo "FAIL: edit-$f was not saved as typed"; exit 1; }
+  else echo "edit check (txt $f): the file could not be copied from the device"; fi
+done
 for f in sample.docx look.docx sample.epub; do view $f 5; shot "$f" 0; done                # office files and e-books open as text; a Word file with its look (v3.13)
 # the screenshots can't be kept: count the colours of look.docx's picture (blue, yellow), table header shading and chart instead
 c=$(python3 scripts/colours.py "$(ls shots/*-look.docx.png | tail -1)" 285AA0 FAC828 1F4E79 4F81BD C0504D 9BBB59 2>&1); echo "look.docx colours: $c"
@@ -181,6 +198,17 @@ adb shell cp "$DL/prices.csv" "$DL/edit.csv" >/dev/null 2>&1                    
 view edit.csv 5; tap_text "More options"; tap_menu "Change cell…"; adb shell input text "Edited"; shot sheet-edit 1; tap_text OK
 tap_text "More options"; tap_menu "Save"; shot sheet-saved 3
 echo "sheet edit: first row now: $(adb shell head -1 "$DL/edit.csv" 2>/dev/null | tr -d '\r')"; adb shell input keyevent KEYCODE_BACK; sleep 2
+# check: the CSV file as saved (the cell editor starts with the cell's value: "Edited" goes after "Item"), then an Excel file the same way, read with openpyxl
+rm -f saved-edit.csv; adb pull "$DL/edit.csv" saved-edit.csv >/dev/null 2>&1
+if [ -s saved-edit.csv ]; then echo "edit check (csv): $(python3 scripts/check-edits.py csv saved-edit.csv testdata/prices.csv ItemEdited)" | tee csv-check.txt; grep -q ": ok" csv-check.txt || { echo "FAIL: the CSV cell was not saved as changed"; exit 1; }
+else echo "edit check (csv): the file could not be copied from the device"; fi
+adb shell cp "$DL/sheet.xlsx" "$DL/edit.xlsx" >/dev/null 2>&1
+view edit.xlsx 5; tap_text "More options"; tap_menu "Change cell…"; adb shell input text "Edited"; shot xlsx-edit 1; tap_text OK
+tap_text "More options"; tap_menu "Save"; sleep 4; shot xlsx-saved 0
+rm -f saved-edit.xlsx; adb pull "$DL/edit.xlsx" saved-edit.xlsx >/dev/null 2>&1
+if [ -s saved-edit.xlsx ]; then echo "edit check (xlsx): $(python3 scripts/check-edits.py xlsx saved-edit.xlsx testdata/sheet.xlsx ItemEdited 2>&1 | tail -1)" | tee xlsx-check.txt; grep -q ": ok" xlsx-check.txt || { echo "FAIL: the Excel cell was not saved as changed"; exit 1; }
+else echo "edit check (xlsx): the file could not be copied from the device"; fi
+adb shell input keyevent KEYCODE_BACK; sleep 2
 pic picture.png image/png 5; shot picture 0; pic animated.gif image/gif 5; shot animated-gif 0
 for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done                # e-mail, old Excel (grid), Kindle, a file without an extension
 pic comic.cbz application/vnd.comicbook+zip 5; shot comic 0
@@ -221,17 +249,18 @@ view edit.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4
 adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLean%sReader%s"; shot word-editing 1
 adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; shot word-style 1 # v3.13: the first paragraph (where the cursor is) made a heading
+read -r EX0 EY0 EX1 EY1 <<< "$(ui | python3 scripts/uinode.py --edit)"; DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
+if [ -n "${EX1:-}" ] && [ -n "$DEN" ]; then # v3.13: the first word long-pressed (past the 18 dp padding), then Italic from the selection's menu
+  WP=$(( (18 * DEN + 80) / 160 )); adb shell input swipe $((EX0 + WP + 20)) $((EY0 + WP + 30)) $((EX0 + WP + 20)) $((EY0 + WP + 30)) 900; sleep 1; shot word-select 0
+  if ui | grep -q 'text="Italic"'; then tap_text Italic; shot word-italic 1
+    if ui | grep -q 'text="Italic"'; then IT=0; echo "word-edit: the Italic tap missed (toolbar taps can miss on Android 17): italic not checked"; adb shell input keyevent KEYCODE_BACK; sleep 1; else IT=1; fi
+  else IT=0; echo "word-edit: no Italic in the selection's menu (the long press selected nothing?): italic not checked"; fi
+else IT=0; echo "word-edit: the text field was not found"; fi
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
 rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1
 [ -s edit-saved.docx ] || echo "word-edit: the saved file could not be copied from the device to check its style"
-if [ -s edit-saved.docx ]; then python3 -c "
-import re, sys, zipfile
-d = zipfile.ZipFile(sys.argv[1]).read('word/document.xml').decode()
-p = re.search(r'<w:p\\b.*?</w:p>', d, re.S).group(0)
-ok = 'Typed in Lean Reader' in re.sub(r'<[^>]+>', '', p) and '<w:pStyle w:val=\"Heading1\"/>' in p
-print('word-edit: first paragraph saved as a Heading 1' if ok else 'word-edit: first paragraph NOT saved as a Heading 1: ' + p[:300])
-sys.exit(0 if ok else 1)" edit-saved.docx || { echo "FAIL: the Word file's paragraph style was not saved"; exit 1; }; fi
+if [ -s edit-saved.docx ]; then echo "edit check (docx): $(python3 scripts/check-edits.py docx edit-saved.docx "Typed in Lean Reader" "${IT:-0}")" | tee docx-check.txt; grep -q ": ok" docx-check.txt || { echo "FAIL: the Word file was not saved as edited (text, Heading 1, italic)"; exit 1; }; fi
 # Photo Studio (v3.11): the editor from the picture viewer, then its gallery
 pic picture.png image/png; ui | grep -q 'Edit (Photo Studio)' || tap_text "More options"; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
 adb shell input keyevent KEYCODE_BACK; sleep 2
