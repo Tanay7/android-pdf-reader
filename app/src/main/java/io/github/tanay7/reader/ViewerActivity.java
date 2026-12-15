@@ -1151,6 +1151,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (!own && Ui.sameFile(this, uri, null, dest)) { Ui.toast(this, "That is the file that is open here: use Save"); return; }
         Word w = word; File src = wordSrc; String s = all(); int r = rev, screen = screenPx();
         Word.Fmt fmt = Rich.fmt(tv.getText(), w); String styles = w.stylesChanged ? w.styles : null; // what the editor shows, read now
+        int bold = 0, ital = 0; for (int i = 0; fmt.want(i) != null; i++) for (int k = 0; k < fmt.want(i)[0].length; k++) { bold += fmt.want(i)[Word.B][k]; ital += fmt.want(i)[Word.I][k]; }
+        android.util.Log.i(PdfView.TAG, "word: saving; characters bold " + bold + ", italic " + ital);
         Runnable job = () -> {
             String err = null; Word now = null; CharSequence fresh = null;
             try {
@@ -1769,6 +1771,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (e.isCtrlPressed() && word != null && editing && tv != null && (k == KeyEvent.KEYCODE_B || k == KeyEvent.KEYCODE_I || k == KeyEvent.KEYCODE_U)) { // as in Word
             int a = Math.min(tv.getSelectionStart(), tv.getSelectionEnd()), b = Math.max(tv.getSelectionStart(), tv.getSelectionEnd());
+            android.util.Log.i(PdfView.TAG, "word: ctrl+" + KeyEvent.keyCodeToString(k) + " on characters " + a + "-" + b);
             if (b > a) wordFormat(k == KeyEvent.KEYCODE_B ? 10 : k == KeyEvent.KEYCODE_I ? 11 : 12, a, b); else Ui.toast(this, "Select some text first");
             return true;
         }

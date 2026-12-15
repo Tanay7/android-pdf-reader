@@ -252,11 +252,15 @@ adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLea
 adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; shot word-style 1 # v3.13: the first paragraph (where the cursor is) made a heading
 # v3.13: the first word made italic from the keyboard (the selection's floating menu can't be read by uiautomator here): Home, Shift+Ctrl+Right, Ctrl+I
+read -r EX0 EY0 EX1 EY1 <<< "$(ui | python3 scripts/uinode.py --edit)"; DEN=$(adb shell wm density | grep -o '[0-9][0-9]*' | tail -1)
+[ -n "${EX1:-}" ] && [ -n "$DEN" ] && { WP=$(( (18 * DEN + 80) / 160 )); adb shell input tap $((EX0 + WP + 40)) $((EY0 + WP + 30)); sleep 1; } # the first line: the text field has the focus
 adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input keycombination SHIFT_LEFT CTRL_LEFT DPAD_RIGHT; sleep 1; adb shell input keycombination CTRL_LEFT I; sleep 1; shot word-italic 0; IT=1
+adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
 rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1
 [ -s edit-saved.docx ] || echo "word-edit: the saved file could not be copied from the device to check its style"
+grep -o "LeanReader: word: .*" logcat.txt | tail -4
 if [ -s edit-saved.docx ]; then echo "edit check (docx): $(python3 scripts/check-edits.py docx edit-saved.docx "Typed in Lean Reader" "${IT:-0}")" | tee docx-check.txt; grep -q ": ok" docx-check.txt || { echo "FAIL: the Word file was not saved as edited (text, Heading 1, italic)"; exit 1; }; fi
 # Photo Studio (v3.11): the editor from the picture viewer, then its gallery
 pic picture.png image/png; ui | grep -q 'Edit (Photo Studio)' || tap_text "More options"; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
