@@ -186,6 +186,9 @@ for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done  
 pic comic.cbz application/vnd.comicbook+zip 5; shot comic 0
 other archive.zip application/zip ArchiveActivity 5; shot archive 0
 other clip.mp4 video/mp4 MediaActivity 5; shot video 0
+WH=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${WH%x*}; H=${WH#*x} # v3.13: a double tap zooms the video in (two fingers can't be sent from here)
+if [ -n "$W" ]; then adb shell "input tap $((W / 2)) $((H / 2)); input tap $((W / 2)) $((H / 2))"; sleep 2; shot video-zoomed 0
+  grep -q "media: zoom" logcat.txt && echo "zoom: the video zoomed in on a double tap" || echo "zoom: no double tap seen (the two taps may have come too far apart)"; fi
 other tone.wav audio/wav MediaActivity 5; shot audio 0
 view notes.md 4; tap_text "More options"; tap_text "Word count"; shot word-count 1; tap_text OK
 tap_text "More options"; tap_text "Find and replace"; shot find-replace 1; tap_text Close

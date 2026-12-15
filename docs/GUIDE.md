@@ -338,6 +338,7 @@ Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and old `.xls` / `.xlt`), OpenDocumen
 Plays **MP3, AAC / M4A, Ogg, Opus, FLAC, WAV, AMR and MIDI** audio, and **MP4, WebM, MKV, 3GP and MOV** video, with Android's own player, offline. Exactly which files play depends on the phone.
 - Android's own controls show over the picture: play / pause, rewind, fast-forward and a position bar to drag. Tap the screen to show or hide them; for audio they stay up.
 - Audio shows the track's title, artist and album when the file has them.
+- **Zoom a video** (v3.13) with two fingers, up to 8×, around your fingers; while zoomed, drag with one finger to look around. Double-tap to zoom in 2.5× where you tap, or back to the whole picture. Turning the phone shows the whole picture again.
 - The screen stays on in the player. Playback pauses when you leave; when you come back it is at the same place, ready to continue. On a keyboard, Space pauses and resumes.
 
 ---
