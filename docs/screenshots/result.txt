@@ -9,9 +9,9 @@ edit check (pdf): ok: 5 pages, opened without repairs; page 1 annotations ['Free
 save as: exact copy (cbf79216413013def8d8bd933f43a05e)
 edit check (txt wrap.txt): ok: 780 bytes, "Typed " then the original's 774 bytes, still utf-8
 edit check (txt latin1.txt): ok: 53 bytes, "Typed " then the original's 47 bytes, still cp1252
-look.docx colours: 285AA0=5222 FAC828=781 1F4E79=1414 4F81BD=1289 C0504D=987 9BBB59=1042
+look.docx colours: 285AA0=5222 FAC828=781 1F4E79=1488 4F81BD=1461 C0504D=1148 9BBB59=1147
 zoom: the tapped picture opened in the picture viewer
-slides: slides: 2 slides opened in 19 ms slides: slide 1 drawn in 169 ms, 298 ms after opening slides: 6 slides opened in 34 ms slides: slide 1 drawn in 9 ms, 142 ms after opening slides: 4 slides opened in 41 ms slides: slide 1 drawn in 17 ms, 155 ms after opening slides: 4 slides opened in 33 ms slides: slide 1 drawn in 89 ms, 229 ms after opening slides: 4 slides opened in 52 ms slides: slide 1 drawn in 28 ms, 189 ms after opening slides: 6 slides opened in 56 ms slides: slide 1 drawn in 23 ms, 182 ms after opening slides: 4 slides opened in 76 ms slides: slide 1 drawn in 17 ms, 168 ms after opening slides: 4 slides opened in 61 ms slides: slide 1 drawn in 186 ms, 301 ms after opening 
+slides: slides: 2 slides opened in 24 ms slides: slide 1 drawn in 168 ms, 310 ms after opening slides: 6 slides opened in 22 ms slides: slide 1 drawn in 20 ms, 142 ms after opening slides: 4 slides opened in 26 ms slides: slide 1 drawn in 4 ms, 101 ms after opening slides: 4 slides opened in 8 ms slides: slide 1 drawn in 89 ms, 205 ms after opening slides: 4 slides opened in 27 ms slides: slide 1 drawn in 5 ms, 79 ms after opening slides: 6 slides opened in 13 ms slides: slide 1 drawn in 19 ms, 93 ms after opening slides: 4 slides opened in 20 ms slides: slide 1 drawn in 14 ms, 135 ms after opening slides: 4 slides opened in 25 ms slides: slide 1 drawn in 139 ms, 214 ms after opening 
 charts.ppt colours: 4F81BD=3776 C0504D=1534 9BBB59=1382
 slide-edit: edit.pptx saved with "First slide edited"
 slide-edit: edit.ppt saved with "Welcome edited"
@@ -21,25 +21,16 @@ slides: View as text shows the text
 sheet edit: first row now: ItemEdited,Price,Bought,Note
 edit check (csv): ok: the first cell is now 'ItemEdited', every other byte as it was (159 bytes)
 edit check (xlsx): ok: A1 is 'ItemEdited'; the other 19 cells as they were; every part well-formed
-zoom: no double tap seen (the two taps may have come too far apart)
-big PDF: opened 1700 pages in 86 ms; measured all 1700 pages in 619 ms
-big log: big text: first part shown 167 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 594 ms 
+zoom: the video zoomed in on a double tap
+big PDF: opened 1700 pages in 52 ms; measured all 1700 pages in 473 ms
+big log: big text: first part shown 152 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 304 ms 
 LeanReader: edit: covered and replaced on page 1 (this Android has no text-object editing)
-LeanReader: edge touch at y 60, thumb 13+144 shown, grabbed
+LeanReader: edge touch at y 60, thumb 14+144 shown, grabbed
 LeanReader: thumb released on page 5 of 5
 LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
 LeanReader: thumb released on page 1699 of 1700
-word-edit: no Italic in the selection's menu (the long press selected nothing?): italic not checked
 word-edit: saved text shown again
-edit check (docx): ok: the first paragraph holds 'Typed in Lean Reader', is a Heading 1; every part well-formed
-screenshots: 82
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-Events injected: 2500
-crashes=0 anrs=0 monkey-reports=0
-DEVICE TEST PASSED
+LeanReader: word: ctrl+KEYCODE_I on characters 21-21
+LeanReader: word: saving; characters bold 42, italic 6
+edit check (docx): NOT RIGHT: the run with 'Typed' is not italic: <w:r><w:t xml:space="preserve">Typed in Lean Reader Sample</w:t></w:r>
+FAIL: the Word file was not saved as edited (text, Heading 1, italic)
