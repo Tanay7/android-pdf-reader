@@ -53,14 +53,17 @@ import android.text.style.UpdateAppearance;
 import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.ActionMode;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.SubMenu;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -463,9 +466,115 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void stopSpeech() { speaking = false; ttsPage = -1; if (tts != null) tts.stop(); invalidateOptionsMenu(); }
 
+    // ---------- zoom ----------
+    /** The text size range (sp) of the reading text: A− and A+ step through it, two fingers zoom through it. */
+    static final float MINTS = 8, MAXTS = 64;
+    /** The reading text at size z (sp), here and from now on. */
+    void textSize(float z) {
+        Ui.prefs(this).edit().putFloat("ts", z).apply();
+        if (tv != null) { tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z); fitText(); refreshBig(); }
+        if (rv != null) ((BaseAdapter) rv.getAdapter()).notifyDataSetChanged();
+    }
+    /**
+     * Two fingers on the reading text (a document, a long file's list, a PDF's text): the text and its pictures zoom,
+     * shown at once by scaling what is on screen, then set as the text size when the fingers lift, with the place under
+     * them kept where it was shown. On a document's text, a tap on a picture or chart opens it in the picture viewer.
+     */
+    final class Zoom extends ScaleGestureDetector.SimpleOnScaleGestureListener {
+        final ScaleGestureDetector sd = new ScaleGestureDetector(ViewerActivity.this, this); GestureDetector taps; ViewGroup v;
+        boolean on; float f = 1, ts0, fx, fy; int anchor = -1, anchorY, first = -1, firstTop;
+        Zoom() { sd.setQuickScaleEnabled(false); }
+        /** Whether e (sent to v, in its own coordinates) is the zoom's: then v must not act on it. */
+        boolean touch(MotionEvent e) {
+            MotionEvent g = MotionEvent.obtain(e); g.transform(v.getMatrix()); sd.onTouchEvent(g); g.recycle(); // as if v were not scaled
+            if (!on && taps != null) taps.onTouchEvent(e);
+            boolean mine = on;
+            int a = e.getActionMasked(); if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) on = false;
+            return mine;
+        }
+        @Override public boolean onScaleBegin(ScaleGestureDetector d) {
+            on = true; f = 1; ts0 = Ui.prefs(ViewerActivity.this).getFloat("ts", 17); fx = d.getFocusX(); fy = d.getFocusY(); anchor = -1; first = -1;
+            v.setPivotX(fx); v.setPivotY(fy);
+            if (v == sv && tv != null && tv.getLayout() != null) { // the line under the fingers
+                Layout l = tv.getLayout(); int line = l.getLineForVertical(Math.max(0, Math.round(fy + sv.getScrollY()) - tv.getTotalPaddingTop()));
+                anchor = l.getLineStart(line); anchorY = l.getLineTop(line) + tv.getTotalPaddingTop() - sv.getScrollY();
+            } else if (v instanceof ListView) { ListView w = (ListView) v; first = w.getFirstVisiblePosition(); View c = w.getChildAt(0); firstTop = c == null ? 0 : c.getTop(); }
+            return true;
+        }
+        @Override public boolean onScale(ScaleGestureDetector d) {
+            f = Math.max(MINTS / ts0, Math.min(MAXTS / ts0, f * d.getScaleFactor()));
+            v.setScaleX(f); v.setScaleY(f);
+            return true;
+        }
+        @Override public void onScaleEnd(ScaleGestureDetector d) {
+            float z = Math.max(MINTS, Math.min(MAXTS, Math.round(ts0 * f * 2) / 2f)), k = f;
+            if (Math.abs(z - ts0) < .25f) { v.setScaleX(1); v.setScaleY(1); return; }
+            textSize(z);
+            v.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() { // laid out again: shown at the new size, where it was shown
+                @Override public boolean onPreDraw() {
+                    v.getViewTreeObserver().removeOnPreDrawListener(this);
+                    v.setScaleX(1); v.setScaleY(1);
+                    if (v == sv && anchor >= 0 && tv.getLayout() != null) {
+                        Layout l = tv.getLayout(); int top = l.getLineTop(l.getLineForOffset(Math.min(anchor, tv.length()))) + tv.getTotalPaddingTop();
+                        sv.scrollTo(sv.getScrollX(), Math.max(0, Math.round(top - (fy + (anchorY - fy) * k))));
+                    } else if (first >= 0 && v instanceof ListView) ((ListView) v).setSelectionFromTop(first, Math.round(fy + (firstTop - fy) * k));
+                    return false;
+                }
+            });
+        }
+    }
+    /** A scroller of the reading text that zooms with two fingers, and opens a picture tapped. */
+    ScrollView zoomingScroll() {
+        Zoom z = new Zoom();
+        ScrollView s = new ScrollView(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent e) {
+                boolean was = z.on;
+                if (z.touch(e)) { if (!was) { MotionEvent c = MotionEvent.obtain(e); c.setAction(MotionEvent.ACTION_CANCEL); super.dispatchTouchEvent(c); c.recycle(); } return true; } // not a scroll or a selection
+                return super.dispatchTouchEvent(e);
+            }
+        };
+        z.v = s;
+        z.taps = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) { return picture(e.getX(), e.getY()); }
+        });
+        return s;
+    }
+    /** A list of reading text that zooms with two fingers. */
+    ListView zoomingList() {
+        Zoom z = new Zoom();
+        ListView l = new ListView(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent e) {
+                boolean was = z.on;
+                if (z.touch(e)) { if (!was) { MotionEvent c = MotionEvent.obtain(e); c.setAction(MotionEvent.ACTION_CANCEL); super.dispatchTouchEvent(c); c.recycle(); } return true; }
+                return super.dispatchTouchEvent(e);
+            }
+        };
+        z.v = l;
+        return l;
+    }
+    /** A tap at x, y of the reading text's scroller: on a picture or chart of a Word document, it opens in the picture viewer, to zoom into. */
+    boolean picture(float x, float y) {
+        if (editing || tv == null || sv == null) return false;
+        View hs = (View) tv.getParent();
+        Rich.Pic p = Rich.picAt(tv, x + hs.getScrollX() - tv.getLeft(), y + sv.getScrollY() - hs.getTop() - tv.getTop());
+        if (p == null) return false;
+        File dir = new File(getCacheDir(), "pictures");
+        new Thread(() -> {
+            File f = null; String err = null;
+            try { f = p.file(dir); } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            File f0 = f; String m = err;
+            runOnUiThread(() -> {
+                if (Ui.gone(this)) return;
+                if (f0 == null) { Ui.toast(this, "Can't show this picture: " + m); return; }
+                startActivity(MainActivity.viewer(this, Uri.fromFile(f0), f0.getName()).putExtra("temp", true));
+            });
+        }).start();
+        return true;
+    }
+
     // ---------- text ----------
     void openText() {
-        tv = new TextPane(this); sv = new ScrollView(this); HorizontalScrollView hs = new HorizontalScrollView(this);
+        tv = new TextPane(this); sv = zoomingScroll(); HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.addView(tv); sv.addView(hs); sv.setFillViewport(true); sv.setBackgroundColor(th[1]); tv.sv = sv;
         tbox = new FrameLayout(this); tbox.addView(sv); tbox.addView(new Ui.Bar(this, sv, th[3]), new FrameLayout.LayoutParams(Ui.dp(this, 28), -1, Gravity.END));
         tv.setTextColor(th[2]); tv.setHighlightColor((th[3] & 0xFFFFFF) | 0x55000000); tv.setLineSpacing(0, 1.3f);
@@ -590,7 +699,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         closeHuge();
         big = s; bigHit = -1;
         cs = Core.chunks(s, 4000, 8000);
-        lv = new ListView(this); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
+        lv = zoomingList(); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
         lv.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return cs.length; }
             @Override public Object getItem(int i) { return null; }
@@ -721,7 +830,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             hugeOld[0] = hugeState.optLong("pos", 0);
             for (int i = 0; ob != null && i < ob.length(); i++) hugeOld[i + 1] = ob.optLong(i);
         }
-        lv = new ListView(this); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
+        lv = zoomingList(); lv.setDivider(null); lv.setFastScrollEnabled(true); lv.setBackgroundColor(th[1]);
         hugeN = f.count();
         lv.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return hugeN; }
@@ -1310,7 +1419,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         reflow = on;
         if (on) {
             int start = pv.curPage();
-            rv = new ListView(this); rv.setDivider(null); rv.setFastScrollEnabled(true); rv.setBackgroundColor(th[1]);
+            rv = zoomingList(); rv.setDivider(null); rv.setFastScrollEnabled(true); rv.setBackgroundColor(th[1]);
             rv.setAdapter(new BaseAdapter() {
                 @Override public int getCount() { return pv.n; }
                 @Override public Object getItem(int i) { return null; }
@@ -1644,12 +1753,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (dirty) { Ui.toast(this, "Save your changes first"); break; }
                 Ui.prefs(this).edit().putBoolean("web", !pref("web", true)).apply(); recreate(); break;
             case OCRALL: ocrAll(); break;
-            case BIGGER: case SMALLER: {
-                float z = Math.max(10, Math.min(40, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)));
-                Ui.prefs(this).edit().putFloat("ts", z).apply();
-                if (tv != null) { tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, z); fitText(); refreshBig(); }
-                if (rv != null) ((BaseAdapter) rv.getAdapter()).notifyDataSetChanged();
-            } break;
+            case BIGGER: case SMALLER: textSize(Math.max(MINTS, Math.min(MAXTS, Ui.prefs(this).getFloat("ts", 17) + (id == BIGGER ? 1 : -1)))); break;
             case EDIT: setEditing(!editing); break;
             case WSTYLE: { int a = Math.max(0, tv.getSelectionStart()), b = Math.max(0, tv.getSelectionEnd()); wordFormat(15, Math.min(a, b), Math.max(a, b)); break; }
             case WRAP: case LINES: case MD: {

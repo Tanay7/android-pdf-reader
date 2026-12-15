@@ -113,7 +113,8 @@ final class Rich {
                 Bitmap bm = d == null || budget[0] <= 0 ? null : picture(p, d, r.parts.get("theme"), screen);
                 if (bm == null) return new Gone(); // its U+FFFC stays, unseen: the text after it keeps its place
                 budget[0] -= bm.getAllocationByteCount();
-                return new Pic(doc, bm, p.w, p.h);
+                Pic s = new Pic(doc, bm, p.w, p.h); s.src = d; s.info = p; s.theme = r.parts.get("theme");
+                return s;
             }
             default: return null;
         }
@@ -179,6 +180,7 @@ final class Rich {
     /** A picture or chart on its U+FFFC: its size in the document, at most the view's width (or its table cell's). */
     static final class Pic extends ReplacementSpan implements Bound {
         final Doc doc; final Bitmap bm; final float w, h; final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG); int max;
+        byte[] src, theme; Docs.Pic info; // where it came from: for a closer look (file)
         Pic(Doc doc, Bitmap bm, float w, float h) {
             this.doc = doc; this.bm = bm;
             if (!(w > 0 && h > 0)) { w = bm.getWidth() * .75f; h = bm.getHeight() * .75f; } // as at 96 dots an inch
@@ -199,6 +201,50 @@ final class Rich {
             float[] s = size();
             c.drawBitmap(bm, null, new RectF(x, y - s[1], x + s[0], y), paint);
         }
+        /**
+         * The picture as a file in dir, for the picture viewer: its own bytes when it is a kind Android reads (as sharp as
+         * the file has it), else drawn large (a chart, an EMF or WMF picture: 2400 pixels on its longer side) as a PNG.
+         */
+        java.io.File file(java.io.File dir) throws java.io.IOException {
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("no space for the picture");
+            java.io.File[] old = dir.listFiles(); if (old != null) for (java.io.File o : old) o.delete();
+            String kind = src == null || info != null && info.chart ? null : kind(src), name = "picture-" + Long.toHexString(System.currentTimeMillis());
+            if (kind != null) {
+                java.io.File f = new java.io.File(dir, name + "." + kind);
+                try (java.io.OutputStream o = new java.io.FileOutputStream(f)) { o.write(src); }
+                return f;
+            }
+            Bitmap b = null;
+            if (src != null && info != null && info.chart) b = info.w > 0 && info.h > 0 ? Slides.chart(src, theme, info.w, info.h, 2400) : Slides.chart(src, theme, 432, 252, 2400);
+            else if (src != null && Metafile.is(src)) b = Metafile.bitmap(src, 2400);
+            if (b == null) b = bm;
+            java.io.File f = new java.io.File(dir, name + ".png");
+            try (java.io.OutputStream o = new java.io.FileOutputStream(f)) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+            return f;
+        }
+    }
+    /** The file name extension of a picture Android decodes, from its first bytes, or null. */
+    static String kind(byte[] d) {
+        if (d.length >= 8 && (d[0] & 255) == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return "png";
+        if (d.length >= 3 && (d[0] & 255) == 0xFF && (d[1] & 255) == 0xD8 && (d[2] & 255) == 0xFF) return "jpg";
+        if (d.length >= 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F' && d[3] == '8') return "gif";
+        if (d.length >= 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P') return "webp";
+        if (d.length >= 2 && d[0] == 'B' && d[1] == 'M') return "bmp";
+        return null;
+    }
+    /** The picture of tv's text at x, y (tv's own coordinates), or null. */
+    static Pic picAt(TextView tv, float x, float y) {
+        Layout l = tv.getLayout(); CharSequence cs = tv.getText();
+        if (l == null || !(cs instanceof Spanned)) return null;
+        float lx = x - tv.getTotalPaddingLeft(), ly = y - tv.getTotalPaddingTop();
+        if (ly < 0 || ly > l.getHeight()) return null;
+        int line = l.getLineForVertical(Math.round(ly)), off = l.getOffsetForHorizontal(line, lx); Spanned t = (Spanned) cs;
+        for (Pic p : t.getSpans(Math.max(0, off - 1), Math.min(t.length(), off + 1), Pic.class)) {
+            int st = t.getSpanStart(p); if (l.getLineForOffset(st) != line) continue;
+            float left = l.getPrimaryHorizontal(st), w = p.size()[0];
+            if (lx >= left - 8 && lx <= left + w + 8) return p;
+        }
+        return null;
     }
     /**
      * A table row, drawn over its line of text: its cells side by side, as wide as the table's columns (the table made

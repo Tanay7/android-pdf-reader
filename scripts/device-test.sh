@@ -120,6 +120,13 @@ for f in sample.docx look.docx sample.epub; do view $f 5; shot "$f" 0; done     
 # the screenshots can't be kept: count the colours of look.docx's picture (blue, yellow), table header shading and chart instead
 c=$(python3 scripts/colours.py "$(ls shots/*-look.docx.png | tail -1)" 285AA0 FAC828 1F4E79 4F81BD C0504D 9BBB59 2>&1); echo "look.docx colours: $c"
 python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['FAC828']) > 100 and int(d['1F4E79']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: look.docx's picture or table shading was not drawn"; exit 1; }
+# v3.13: a tap on a document's picture opens it in the picture viewer (where two fingers zoom into it); the picture is about 7-56% across and 37-48% down the screen
+view look.docx 5; WH=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${WH%x*}; H=${WH#*x}
+if [ -n "$W" ] && [ -n "$H" ]; then
+  adb shell input tap $((W * 30 / 100)) $((H * 42 / 100)); sleep 3; shot picture-tapped 0
+  adb shell dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity" | grep -q ImageActivity && echo "zoom: the tapped picture opened in the picture viewer" || echo "zoom: the tap did not open the picture viewer (it may have missed the picture)"
+  adb shell input keyevent KEYCODE_BACK; sleep 2
+fi
 # PowerPoint (v3.13): the slides screen (slides drawn as they come into view; charts of every kind; old .ppt files too), notes, a slide show, all slides; View as text and back.
 for f in slides.pptx shapes.pptx show.pptx charts.pptx show.ppt shapes.ppt bullets.ppt charts.ppt; do view $f 6; shot "$f" 0; done
 echo "slides: $(grep -o "slides: [0-9]* slides opened in [0-9]* ms\|slides: slide [0-9]* drawn in [0-9]* ms, [0-9]* ms after opening" logcat.txt | tr '\n' ' ')"
