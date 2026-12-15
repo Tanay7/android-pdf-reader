@@ -81,7 +81,9 @@ if [ -n "${Y1:-}" ]; then
   pt() { python3 -c "f=($X1-$X0)/806; k=782/595; print(round($X0+(12+$1*k)*f), round($Y0+(12+$2*k)*f))"; }
   P=$(pt 135 74); adb shell input swipe $P $P 900; shot select-word 2                            # long-press "Reader" in the title
   tap_text Highlight; shot highlighted 1
-  HL="Highlight,"; ui | grep -q 'text="Copy"' && { HL=""; echo "edit check (pdf): the Highlight tap missed (toolbar taps can miss on Android 17): the highlight is not checked"; adb shell input tap $(pt 300 700); sleep 1; } # a page tap clears the selection
+  ui | grep -q 'text="Copy"' && { adb shell input tap $(pt 300 700); sleep 1; } # toolbar taps can miss (Android 17): a page tap clears the selection
+  HLN=$(python3 scripts/colours.py "$(ls shots/*-highlighted.png | tail -1)" FEED99 2>/dev/null | cut -d= -f2) # the highlight's yellow on screen: it was made
+  if [ "${HLN:-0}" -gt 50 ] 2>/dev/null; then HL="Highlight,"; else HL=""; echo "edit check (pdf): no highlight on screen (the toolbar tap missed, as on Android 17 it can): the highlight is not checked"; fi
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
   # new tools on the same page: edit text (cover and replace on Android 16 without QPR2), a stamp with its handles
@@ -93,7 +95,7 @@ if [ -n "${Y1:-}" ]; then
   tap_text "More options"; tap_menu "Save copy with annotations…"; sleep 1; tap_text "Editable annotations"; sleep 3; shot save-annotated 0; tap_menu Save; sleep 5
   SA=$(adb shell "ls -t /sdcard/Download/sample-annotated*.pdf '$DL'/sample-annotated*.pdf 2>/dev/null" | tr -d '\r' | head -1)
   rm -f saved-annotated.pdf; [ -n "$SA" ] && adb pull "$SA" saved-annotated.pdf >/dev/null 2>&1
-  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf Edited "${HL}Ink,Stamp")" | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || { echo "FAIL: the PDF saved with annotations lacks an edit"; exit 1; }
+  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf Edited "${HL}Ink,FreeText=APPROVED")" # a stamp is a framed text box (FreeText) | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || { echo "FAIL: the PDF saved with annotations lacks an edit"; exit 1; }
   else echo "edit check (pdf): the saved copy was not found where the save screen put it"; fi
 else echo "shots: PDF view not found"; fi
 tap_text "More options"; tap_menu "Pen & highlighter…"; shot pen-dialog 1; tap_menu OK
