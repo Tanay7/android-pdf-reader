@@ -6,13 +6,13 @@ Performing Streamed Install
 Success
 shots: "Highlight" not on screen
 edit check (pdf): no highlight on screen (the toolbar tap missed, as on Android 17 it can): the highlight is not checked
-edit check (pdf): NOT RIGHT: 'Edited' is not on page 1: its text 'Lean Editted test document, page 1\nThe quick brown fox jumps over the lazy dog. Searchable text: needle.\nWeb link (asks before opening)\nInternal link to page 4\n', its annotations [('Ink', '', [98, 306, 414, 418]), ('FreeText', 'APPROVED', [223, 510, 387, 565])]
+edit check (pdf): ok: 5 pages, opened without repairs; page 1 annotations ['FreeText', 'Ink']; 'Edit' on it
 save as: exact copy (cbf79216413013def8d8bd933f43a05e)
 edit check (txt wrap.txt): ok: 780 bytes, "Typed " then the original's 774 bytes, still utf-8
 edit check (txt latin1.txt): ok: 53 bytes, "Typed " then the original's 47 bytes, still cp1252
 look.docx colours: 285AA0=5222 FAC828=781 1F4E79=1488 4F81BD=1489 C0504D=1169 9BBB59=1175
 zoom: the tapped picture opened in the picture viewer
-slides: slides: 2 slides opened in 30 ms slides: slide 1 drawn in 226 ms, 422 ms after opening slides: 6 slides opened in 38 ms slides: slide 1 drawn in 33 ms, 321 ms after opening slides: 4 slides opened in 25 ms slides: slide 1 drawn in 18 ms, 283 ms after opening slides: 4 slides opened in 19 ms slides: slide 1 drawn in 274 ms, 428 ms after opening slides: 4 slides opened in 93 ms slides: slide 1 drawn in 16 ms, 215 ms after opening slides: 6 slides opened in 46 ms slides: slide 1 drawn in 34 ms, 210 ms after opening slides: 4 slides opened in 60 ms slides: slide 1 drawn in 34 ms, 263 ms after opening slides: 4 slides opened in 52 ms slides: slide 1 drawn in 219 ms, 420 ms after opening 
+slides: slides: 2 slides opened in 11 ms slides: slide 1 drawn in 112 ms, 153 ms after opening slides: 6 slides opened in 11 ms slides: slide 1 drawn in 22 ms, 99 ms after opening slides: 4 slides opened in 12 ms slides: slide 1 drawn in 13 ms, 82 ms after opening slides: 4 slides opened in 8 ms slides: slide 1 drawn in 60 ms, 111 ms after opening slides: 4 slides opened in 22 ms slides: slide 1 drawn in 15 ms, 58 ms after opening slides: 6 slides opened in 14 ms slides: slide 1 drawn in 5 ms, 66 ms after opening slides: 4 slides opened in 15 ms slides: slide 1 drawn in 10 ms, 67 ms after opening slides: 4 slides opened in 23 ms slides: slide 1 drawn in 125 ms, 206 ms after opening 
 charts.ppt colours: 4F81BD=3776 C0504D=1534 9BBB59=1382
 slide-edit: edit.pptx saved with "First slide edited"
 slide-edit: edit.ppt saved with "Welcome edited"
@@ -22,16 +22,16 @@ slides: View as text shows the text
 sheet edit: first row now: ItemEdited,Price,Bought,Note
 edit check (csv): ok: the first cell is now 'ItemEdited', every other byte as it was (159 bytes)
 edit check (xlsx): ok: A1 is 'ItemEdited'; the other 19 cells as they were; every part well-formed
-zoom: the video zoomed in on a double tap
-big PDF: opened 1700 pages in 23 ms; measured all 1700 pages in 737 ms
-big log: big text: first part shown 196 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 519 ms 
+zoom: no double tap seen (the two taps may have come too far apart)
+big PDF: opened 1700 pages in 34 ms; measured all 1700 pages in 312 ms
+big log: big text: first part shown 105 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 190 ms 
 LeanReader: edit: changed the PDF's own text on page 1
-LeanReader: edge touch at y 60, thumb 14+157 shown, grabbed
+LeanReader: edge touch at y 60, thumb 13+157 shown, grabbed
 LeanReader: thumb released on page 5 of 5
 LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
-LeanReader: thumb released on page 1639 of 1700
+LeanReader: thumb released on page 1699 of 1700
 word-edit: saved text shown again
 LeanReader: word: ctrl+KEYCODE_I on characters 21-21
-LeanReader: word: saving; characters bold 42, italic 6
-edit check (docx): NOT RIGHT: the run with 'Typed' is not italic: <w:r><w:t xml:space="preserve">Typed in Lean Reader Sample</w:t></w:r>
+LeanReader: word: saving; characters bold 21, italic 6
+edit check (docx): NOT RIGHT: the run with 'Typed' is not italic: <w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/><w:color w:val="auto"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t xml:space="preserve">Typed in Lean Reader </w:t></w:r>
 FAIL: the Word file was not saved as edited (text, Heading 1, italic)
