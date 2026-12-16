@@ -1066,6 +1066,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             tv.setTextIsSelectable(false);
             tv.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             tv.setHorizontallyScrolling(!Ui.prefs(this).getBoolean("wrap", true));
+            tv.setMovementMethod(android.text.method.ArrowKeyMovementMethod.getInstance()); // setTextIsSelectable(false) took it away: without it there is no cursor, and arrow keys, Home and Ctrl+A do nothing
             tv.setFocusable(true); tv.setFocusableInTouchMode(true); tv.setCursorVisible(true); tv.requestFocus();
             editing = true; // only after the resets above, which re-set the text but are not user edits
             if (!canSave()) Ui.toast(this, "This file can't be saved in place; use Save as… to keep your changes");
