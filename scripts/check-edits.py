@@ -8,7 +8,8 @@ there, and nothing else may have changed. Prints what it found; exits 1 with the
                                               every XML part well-formed
   check-edits.py pdf  SAVED TEXT KINDS        (PyMuPDF) opens without repair; page 1 has an annotation of each of KINDS
                                               (Highlight,Ink,FreeText=APPROVED...: those the test saw made; Kind=words:
-                                              one whose text holds the words), and TEXT on it (in its text or an annotation's)
+                                              one whose text holds the words), and TEXT (a regular expression) on it
+                                              (in its text or an annotation's)
   check-edits.py docx SAVED TEXT ITALIC       the first paragraph holds TEXT and is a Heading 1, and with ITALIC 1 the run
                                               with TEXT's first word is italic; every XML part well-formed
 """
@@ -86,7 +87,7 @@ def pdf(saved, text, want):
         if not any(a.type[1] == kind and words in a.info.get("content", "") for a in p.annots()):
             fail(f"page 1 has no {kind} annotation{' with ' + repr(words) if words else ''} (it has {[(a.type[1], a.info.get('content', '')) for a in p.annots()]})")
     said = p.get_text() + " " + " ".join(a.info.get("content", "") for a in p.annots())
-    if text not in said: fail(f"{text!r} is not on page 1: its text {p.get_text()[:160]!r}, its annotations {[(a.type[1], a.info.get('content', ''), [round(v) for v in a.rect]) for a in p.annots()]}")
+    if not re.search(text, said): fail(f"{text!r} is not on page 1: its text {p.get_text()[:160]!r}, its annotations {[(a.type[1], a.info.get('content', ''), [round(v) for v in a.rect]) for a in p.annots()]}")
     print(f"ok: {d.page_count} pages, opened without repairs; page 1 annotations {kinds}; {text!r} on it")
 
 
