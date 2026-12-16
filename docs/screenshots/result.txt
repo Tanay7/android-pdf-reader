@@ -5,13 +5,13 @@ upgraded to old-3.2.apk
 Performing Streamed Install
 Success
 edit check (pdf): no highlight on screen (the toolbar tap missed, as on Android 17 it can): the highlight is not checked
-edit check (pdf): ok: 5 pages, opened without repairs; page 1 annotations ['FreeText', 'Highlight', 'Ink']; 'Edited' on it
+edit check (pdf): ok: 5 pages, opened without repairs; page 1 annotations ['FreeText', 'Highlight', 'Ink']; 'Edit' on it
 save as: exact copy (cbf79216413013def8d8bd933f43a05e)
 edit check (txt wrap.txt): ok: 780 bytes, "Typed " then the original's 774 bytes, still utf-8
 edit check (txt latin1.txt): ok: 53 bytes, "Typed " then the original's 47 bytes, still cp1252
 look.docx colours: 285AA0=5222 FAC828=781 1F4E79=1488 4F81BD=1461 C0504D=1148 9BBB59=1147
 zoom: the tapped picture opened in the picture viewer
-slides: slides: 2 slides opened in 24 ms slides: slide 1 drawn in 168 ms, 310 ms after opening slides: 6 slides opened in 22 ms slides: slide 1 drawn in 20 ms, 142 ms after opening slides: 4 slides opened in 26 ms slides: slide 1 drawn in 4 ms, 101 ms after opening slides: 4 slides opened in 8 ms slides: slide 1 drawn in 89 ms, 205 ms after opening slides: 4 slides opened in 27 ms slides: slide 1 drawn in 5 ms, 79 ms after opening slides: 6 slides opened in 13 ms slides: slide 1 drawn in 19 ms, 93 ms after opening slides: 4 slides opened in 20 ms slides: slide 1 drawn in 14 ms, 135 ms after opening slides: 4 slides opened in 25 ms slides: slide 1 drawn in 139 ms, 214 ms after opening 
+slides: slides: 2 slides opened in 17 ms slides: slide 1 drawn in 109 ms, 172 ms after opening slides: 6 slides opened in 92 ms slides: slide 1 drawn in 5 ms, 158 ms after opening slides: 4 slides opened in 13 ms slides: slide 1 drawn in 35 ms, 99 ms after opening slides: 4 slides opened in 16 ms slides: slide 1 drawn in 118 ms, 192 ms after opening slides: 4 slides opened in 15 ms slides: slide 1 drawn in 8 ms, 53 ms after opening slides: 6 slides opened in 43 ms slides: slide 1 drawn in 3 ms, 135 ms after opening slides: 4 slides opened in 19 ms slides: slide 1 drawn in 12 ms, 74 ms after opening slides: 4 slides opened in 29 ms slides: slide 1 drawn in 92 ms, 185 ms after opening 
 charts.ppt colours: 4F81BD=3776 C0504D=1534 9BBB59=1382
 slide-edit: edit.pptx saved with "First slide edited"
 slide-edit: edit.ppt saved with "Welcome edited"
@@ -21,9 +21,9 @@ slides: View as text shows the text
 sheet edit: first row now: ItemEdited,Price,Bought,Note
 edit check (csv): ok: the first cell is now 'ItemEdited', every other byte as it was (159 bytes)
 edit check (xlsx): ok: A1 is 'ItemEdited'; the other 19 cells as they were; every part well-formed
-zoom: the video zoomed in on a double tap
-big PDF: opened 1700 pages in 52 ms; measured all 1700 pages in 473 ms
-big log: big text: first part shown 152 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 304 ms 
+zoom: no double tap seen (the two taps may have come too far apart)
+big PDF: opened 1700 pages in 40 ms; measured all 1700 pages in 359 ms
+big log: big text: first part shown 175 ms after opening 38447670 bytes big text: read 38447670 bytes, 600000 lines in 659 ms 
 LeanReader: edit: covered and replaced on page 1 (this Android has no text-object editing)
 LeanReader: edge touch at y 60, thumb 14+144 shown, grabbed
 LeanReader: thumb released on page 5 of 5
@@ -31,6 +31,6 @@ LeanReader: edge touch at y 24, thumb 0+48 shown, grabbed
 LeanReader: thumb released on page 1699 of 1700
 word-edit: saved text shown again
 LeanReader: word: ctrl+KEYCODE_I on characters 21-21
-LeanReader: word: saving; characters bold 42, italic 6
-edit check (docx): NOT RIGHT: the run with 'Typed' is not italic: <w:r><w:t xml:space="preserve">Typed in Lean Reader Sample</w:t></w:r>
+LeanReader: word: saving; characters bold 21, italic 6
+edit check (docx): NOT RIGHT: the run with 'Typed' is not italic: <w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/><w:color w:val="auto"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t xml:space="preserve">Typed in Lean Reader </w:t></w:r>
 FAIL: the Word file was not saved as edited (text, Heading 1, italic)
