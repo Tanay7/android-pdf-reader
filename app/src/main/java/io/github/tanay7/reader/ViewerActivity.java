@@ -220,6 +220,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1, rev; Bundle state;
     boolean focus, speaking, ttsOk, ttsInit, editing, dirty, loaded, truncated, bom, inRecents, writable, editableSave, reflow, backOn, editNew, converted, asText;
+    int insAt, insN; // text just typed: in a Word document, at a line's start it takes the look of what follows (as in Word)
     final List<Object[]> attach = new ArrayList<>(); Object[] saving; // an e-mail's attachments {name, bytes}; the one being saved
     PdfView pv; TextPane tv; ScrollView sv; FrameLayout tbox; TextToSpeech tts; ArrayList<Object[]> toc; Turn frame; Pages pages; ListView rv; String ocrText;
     int pngPage; float textAuto, textAcc; long textLast;
@@ -609,12 +610,16 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         tv.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void onTextChanged(CharSequence s, int at, int before, int count) { // keep bookmarks on their text
+                if (word != null && editing && count > 0) { insAt = at; insN = count; }
                 if (!editing || before == count || tbm.isEmpty()) return;
                 TreeSet<Integer> moved = new TreeSet<>();
                 for (int b : tbm) moved.add(b >= at + before ? b + count - before : Math.min(b, at));
                 tbm.clear(); tbm.addAll(moved);
             }
-            @Override public void afterTextChanged(Editable s) { if (editing) { dirty = true; rev++; tv.index(); } }
+            @Override public void afterTextChanged(Editable s) {
+                if (insN > 0) { int a = insAt, n = insN; insN = 0; if (word != null && (a == 0 || s.charAt(a - 1) == '\n')) Rich.leading(s, a, a + n); } // typed at a line's start: the look of what follows, as in Word
+                if (editing) { dirty = true; rev++; tv.index(); }
+            }
         });
         Ui.content(this, tbox);
         JSONObject o = readSide();

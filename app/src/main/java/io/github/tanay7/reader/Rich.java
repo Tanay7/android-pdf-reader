@@ -438,6 +438,12 @@ final class Rich {
         if (x instanceof Ink) return new Ink(((Ink) x).color);
         return new Size(((Size) x).sz, base);
     }
+    /** Text a..b typed at the start of a line: the looks of the character after it start at a (they stop at the character's end else). */
+    static void leading(Spannable t, int a, int b) {
+        if (b >= t.length() || t.charAt(b) == '\n') return;
+        for (Class<?> c : new Class<?>[]{Bold.class, Italic.class, Under.class, Ink.class, Size.class})
+            for (Object x : t.getSpans(b, b + 1, c)) if (t.getSpanStart(x) == b) t.setSpan(x, a, t.getSpanEnd(x), t.getSpanFlags(x));
+    }
     /** Bold, italic or underline (Word.B, I, U) on s..e of t: taken off if every character there has it, else put on. */
     static void toggle(Spannable t, int s, int e, int kind, int base) {
         if (e <= s) return;

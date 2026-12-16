@@ -249,8 +249,8 @@ view notes.md 4; shot dark-text 0
 adb shell cp "$DL/sample.docx" "$DL/edit.docx"
 view edit.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4
 adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Typed%sin%sLean%sReader%s"; shot word-editing 1
-# v3.13: the first word made italic from the keyboard while the text has the focus (the selection's floating menu can't be read here): Home, Shift+Right x5, Ctrl+I
-adb shell input keyevent KEYCODE_MOVE_HOME; for i in 1 2 3 4 5; do adb shell input keycombination SHIFT_LEFT DPAD_RIGHT; done; sleep 1; adb shell input keycombination CTRL_LEFT I; sleep 1; shot word-italic 0; IT=1
+# v3.13: italic from the keyboard while the text has the focus (the selection's floating menu can't be read here)
+adb shell input keycombination CTRL_LEFT A; sleep 1; adb shell input keycombination CTRL_LEFT I; sleep 1; shot word-italic 0; IT=1 # all selected (the text field's own Ctrl+A; the keyboard app keeps arrow keys), then italic
 adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; shot word-style 1 # v3.13: the first paragraph (where the cursor is) made a heading
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
