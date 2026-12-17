@@ -471,7 +471,7 @@ final class Rich {
         int first = 0, at = 0; while (first < lines.length - 1 && at + lines[first].length() < s) { at += lines[first].length() + 1; first++; }
         for (int i = first; i < lines.length; i++) {
             int a = at, b = at + lines[i].length(), n = b - a;
-            if (i > first && a > Math.max(s, e)) break;
+            if (i > first && (e > s ? a >= e : a > s)) break; // a selection ending where a line starts (its line break selected) leaves that line, as in Word
             String was = null; for (Para p : t.getSpans(a, b, Para.class)) { if (t.getSpanStart(p) <= a) was = p.id; t.removeSpan(p); }
             if (was == null) was = lines.length == w.text.length ? Word.styleOf(w.xml.substring(w.ps[i], w.pe[i])) : null; // its style in the file (the lines are the paragraphs while none was added or deleted)
             int[] old = look(w.look.styled(2, was == null || was.isEmpty() ? null : was, null), base);
