@@ -406,6 +406,7 @@ public class SlidesActivity extends Activity {
     // ---------- the slides, one under another ----------
     /** The slides one under another, as large as the screen allows; pinch or double-tap to zoom; a tap hides the bar. */
     final class Pages extends View {
+        final RectF dr = new RectF(); // onDraw's slide box, reused (no allocation while drawing)
         final OverScroller fling;
         final GestureDetector gd; final ScaleGestureDetector sg;
         final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG), white = new Paint(), edge = new Paint(), veil = new Paint(), pill = new Paint(Paint.ANTI_ALIAS_FLAG), label = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -522,7 +523,7 @@ public class SlidesActivity extends Activity {
             for (int i = a; i <= b; i++) {
                 float t = top(i);
                 if (t > vh || t + h < 0) continue;
-                RectF r = new RectF(left, t, left + w, t + h);
+                RectF r = dr; r.set(left, t, left + w, t + h);
                 float e = edge.getStrokeWidth() / 2;
                 c.drawRect(r.left - e, r.top - e, r.right + e, r.bottom + e, edge);
                 Bitmap bm = cache.get(i);
@@ -531,7 +532,7 @@ public class SlidesActivity extends Activity {
             }
             if (detail != null && dz == zoom) c.drawBitmap(detail, dx - sx, dy - sy, null);
             for (int i = a; i <= b; i++) if (i < hidden.length && hidden[i]) { // left out of a slide show
-                RectF r = new RectF(left, top(i), left + w, top(i) + h);
+                RectF r = dr; r.set(left, top(i), left + w, top(i) + h);
                 c.drawRect(r, veil);
                 tag(c, "Hidden slide", r.centerX(), r.centerY());
             }
@@ -621,6 +622,7 @@ public class SlidesActivity extends Activity {
     }
     /** The slide show: a slide at a time on black, as large as the screen allows; tap, swipe or press a key to go on. */
     final class Show extends View {
+        final RectF sr = new RectF(); // onDraw's slide box, reused
         int at, sw = 1, sh = 1; boolean forward = true, blank; // at: the slide shown (n: the end); sw × sh: the size slides are drawn at
         Bitmap now, was; Slides.Move move; long t0, hint;
         final HashMap<Integer, Bitmap> got = new HashMap<>(); final HashMap<Integer, Slides.Move> moves = new HashMap<>(); final HashSet<Integer> hid = new HashSet<>();
@@ -705,7 +707,7 @@ public class SlidesActivity extends Activity {
             if (blank) return;
             int w = getWidth(), h = getHeight();
             float a = ar, W = Math.min(w, h / a), H = W * a;
-            RectF r = new RectF((w - W) / 2, (h - H) / 2, (w + W) / 2, (h + H) / 2);
+            RectF r = sr; r.set((w - W) / 2, (h - H) / 2, (w + W) / 2, (h + H) / 2);
             if (at >= n) { c.drawText("End of slide show. Tap to leave.", w / 2f, h / 2f, text); return; }
             if (now == null) {
                 Bitmap s = pages.cache.get(at);
