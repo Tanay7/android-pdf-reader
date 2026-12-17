@@ -1120,7 +1120,7 @@ final class Slides {
         if (t == null) return Typeface.create(family(font), style);
         if (t[style] != null) return t[style];
         Typeface b = t[style & Typeface.BOLD]; // no italic: the upright one slanted (the bold file asked for bold again would be made bolder still)
-        return b != null ? Typeface.create(b, style & ~Typeface.BOLD) : Typeface.create(t[0], style);
+        return b != null ? Typeface.create(b, style == Typeface.ITALIC || style == Typeface.BOLD_ITALIC ? Typeface.ITALIC : Typeface.NORMAL) : Typeface.create(t[0], style);
     }
     /** Android's nearest family to a font name. */
     static Typeface family(String f) {

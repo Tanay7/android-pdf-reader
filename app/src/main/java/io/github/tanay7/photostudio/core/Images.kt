@@ -199,7 +199,7 @@ object Images {
             bytes = item?.size ?: fileSize(context, uri),
             width = item?.width ?: probe?.width ?: 0,
             height = item?.height ?: probe?.height ?: 0,
-            date = item?.date ?: (e?.dateTimeOriginal ?: e?.dateTime ?: 0L),
+            date = item?.date ?: (e?.let { exifTime(it, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, ExifInterface.TAG_OFFSET_TIME_ORIGINAL) ?: exifTime(it, ExifInterface.TAG_DATETIME, ExifInterface.TAG_SUBSEC_TIME, ExifInterface.TAG_OFFSET_TIME) } ?: 0L),
             path = item?.let { "/" + it.relativePath + it.name } ?: uri.toString(),
             camera = camera,
             lens = tag(ExifInterface.TAG_LENS_MODEL),
@@ -361,4 +361,24 @@ object Images {
         b < 1024 * 1024 -> String.format(java.util.Locale.US, "%.0f KB", b / 1024.0)
         else -> String.format(java.util.Locale.US, "%.1f MB", b / 1048576.0)
     }
+}
+
+/**
+ * An EXIF date and time ("yyyy:MM:dd HH:mm:ss", or with dashes) in milliseconds, read as ExifInterface reads it: with
+ * its offset applied when it has one (else as UTC) and its sub-seconds added; null if there is none or it can't be read.
+ */
+internal fun exifTime(e: ExifInterface, tag: String, subTag: String, offsetTag: String): Long? {
+    val s = e.getAttribute(tag)?.trim() ?: return null
+    var t: Long? = null
+    for (p in arrayOf("yyyy:MM:dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss")) {
+        val f = java.text.SimpleDateFormat(p, java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC"); isLenient = false }
+        t = try { f.parse(s)?.time } catch (_: Exception) { null }
+        if (t != null) break
+    }
+    if (t == null) return null
+    val off = e.getAttribute(offsetTag)?.trim()?.let { Regex("([+-])(\\d{2}):(\\d{2})").matchEntire(it) }
+    if (off != null) { val ms = (off.groupValues[2].toLong() * 60 + off.groupValues[3].toLong()) * 60_000; t = if (off.groupValues[1] == "+") t - ms else t + ms }
+    val sub = e.getAttribute(subTag)?.trim()?.takeWhile { it.isDigit() }?.take(3)
+    if (!sub.isNullOrEmpty()) t += sub.padEnd(3, '0').toLong()
+    return t
 }

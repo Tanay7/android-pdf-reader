@@ -610,7 +610,8 @@ final class Metafile {
 
         // ---- text
         Typeface face(Obj f) {
-            int style = (f.weight >= 600 ? Typeface.BOLD : 0) | (f.italic ? Typeface.ITALIC : 0);
+            boolean bold = f.weight >= 600;
+            int style = bold ? (f.italic ? Typeface.BOLD_ITALIC : Typeface.BOLD) : f.italic ? Typeface.ITALIC : Typeface.NORMAL;
             String k = f.face + "/" + style; Typeface t = faces.get(k);
             if (t == null) { t = Typeface.create(f.face == null || f.face.isEmpty() ? "sans-serif" : f.face, style); faces.put(k, t); }
             return t;

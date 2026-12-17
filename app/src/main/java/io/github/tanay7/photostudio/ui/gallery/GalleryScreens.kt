@@ -365,7 +365,7 @@ private fun AlbumsPane(vm: GalleryViewModel, nav: Nav) {
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { pad ->
         if (access == Access.None) { Box(Modifier.padding(pad)) { EmptyState(AppIcons.Albums, "Allow access to your photos on the Pictures tab to see your albums.") }; return@Scaffold }
-        BoxWithConstraints(Modifier.padding(pad).fillMaxSize()) {
+        Box(Modifier.padding(pad).fillMaxSize()) {
             val px = with(LocalDensity.current) { 220.dp.roundToPx() }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(150.dp),
