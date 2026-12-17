@@ -26,8 +26,6 @@ data class EditState(
     val pixelsIdentity: Boolean
         get() = filter.isIdentity && adjust == Adjustments() && curves.isIdentity && levels.isIdentity &&
             hsl.isIdentity && grading.isIdentity && effects.pixelsIdentity
-
-    val isUnedited: Boolean get() = this == EditState()
 }
 
 /** A rectangle in normalized coordinates. */

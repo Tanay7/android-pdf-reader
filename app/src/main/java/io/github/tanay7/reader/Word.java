@@ -145,7 +145,7 @@ final class Word {
         String[] nw = edited.split("\n", -1);
         int n = text.length, m = nw.length;
         String[] put = new String[n]; boolean[] del = new boolean[n];
-        @SuppressWarnings("unchecked") ArrayList<String>[] after = new ArrayList[n + 1]; // after[i + 1]: lines added after paragraph i
+        @SuppressWarnings({"unchecked", "rawtypes"}) ArrayList<String>[] after = new ArrayList[n + 1]; // after[i + 1]: lines added after paragraph i
         int a = 0; while (a < n && a < m && text[a].equals(nw[a])) a++;
         int b = 0; while (b < n - a && b < m - a && text[n - 1 - b].equals(nw[m - 1 - b])) b++;
         int i0 = a, j0 = a;
