@@ -199,11 +199,18 @@ final class Word {
         int suf = 0; while (suf < max - pre && old.charAt(old.length() - 1 - suf) == now.charAt(now.length() - 1 - suf)) suf++;
         return new int[]{pre, old.length() - suf};
     }
-    /** Without characters a Word file can't hold. */
+    /** Without characters a Word file can't hold (control characters, U+FFFE and U+FFFF, half of a surrogate pair). */
     static String clean(String s) {
         StringBuilder b = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if ((c >= 0x20 || c == '\t' || c == '\n') && c != 0xFFFE && c != 0xFFFF) b.append(c); }
+        for (int i = 0; i < s.length(); i++) if (kept(s, i)) b.append(s.charAt(i));
         return b.toString();
+    }
+    /** Whether clean keeps character i of s. */
+    static boolean kept(CharSequence s, int i) {
+        char c = s.charAt(i);
+        if (Character.isHighSurrogate(c)) return i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1));
+        if (Character.isLowSurrogate(c)) return i > 0 && Character.isHighSurrogate(s.charAt(i - 1));
+        return (c >= 0x20 || c == '\t' || c == '\n') && c != 0xFFFE && c != 0xFFFF;
     }
     /**
      * Lines that stay, as {old index, new index} pairs in order (the longest such run when it is small enough to find,

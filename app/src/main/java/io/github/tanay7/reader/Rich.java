@@ -408,6 +408,12 @@ final class Rich {
             for (Under x : t.getSpans(at, at + n, Under.class)) fill(f[Word.U], t, x, at, n, 1);
             for (Ink x : t.getSpans(at, at + n, Ink.class)) fill(f[Word.COLOR], t, x, at, n, x.color);
             for (Size x : t.getSpans(at, at + n, Size.class)) fill(f[Word.SIZE], t, x, at, n, x.sz);
+            int keep = 0; for (int k = 0; k < n; k++) if (Word.kept(lines[i], k)) keep++;
+            if (keep < n) { // characters the file can't hold are left out when it is saved (Word.clean): so are their looks
+                int[][] g = new int[Word.KINDS][keep];
+                for (int j = 0; j < Word.KINDS; j++) for (int k = 0, q = 0; k < n; k++) if (Word.kept(lines[i], k)) g[j][q++] = f[j][k];
+                f = g;
+            }
             want[i] = f;
             for (Para x : t.getSpans(at, at + n, Para.class)) if (t.getSpanStart(x) <= at && (t.getSpanEnd(x) > at || n == 0)) style[i] = x.id;
             at += n + 1;

@@ -70,6 +70,17 @@ public class WordTest {
         assertEquals(LINES.replace("Tab\tstop" + Word.BREAK + "next", "Tabstopnext"), Word.parse(out).lines());
     }
 
+    @Test public void charactersAFileCantHoldAreLeftOut() throws IOException {
+        // half of a surrogate pair (an emoji cut in two), control characters, U+FFFF: left out, so a save never fails on them
+        assertEquals("a\uD83D\uDE00b", Word.clean("a\uD83D\uDE00b"));
+        assertEquals("ab|ab|a|b|ab|a\tb\nc", Word.clean("a\uD83Db|a\uDE00b|a\uD83D|\uDE00b|a\u0001\uFFFFb|a\tb\rc".replace("\r", "\n")));
+        assertEquals("xy", Word.clean("x\uDE00\uD83Dy")); // a low half before a high one: not a pair
+        String edited = LINES.replace("Last", "La\uD83Dst \uD83D\uDE00");
+        String out = Word.parse(DOC).apply(edited);
+        Word.wellFormed(out);
+        assertEquals(LINES.replace("Last", "Last \uD83D\uDE00"), Word.parse(out).lines());
+    }
+
     @Test public void addedLinesFollowTheParagraphBefore() throws IOException {
         // after a heading: a plain paragraph, as Word does
         String out = Word.parse(DOC).apply(LINES.replace("Title here\n", "Title here\nIntro\n"));
