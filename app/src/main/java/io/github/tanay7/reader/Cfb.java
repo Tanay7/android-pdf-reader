@@ -75,7 +75,7 @@ final class Cfb {
                 if (e == null) throw new IOException("the file has no " + want.getKey() + " stream");
                 byte[] data = want.getValue();
                 if (data.length == e[3]) { overwrite(e[2], data, root); continue; }
-                if (data.length < cutoff) throw new IOException("a stream can't be made shorter than " + cutoff + " bytes here");
+                if (data.length < cutoff) throw new IOException("a stream under " + cutoff + " bytes can't change its length here");
                 if (e[3] >= cutoff && data.length > e[3] && extend(e[2], e[3], data)) { // the old stream with more after it: only what was added is written
                     grew = true;
                     ByteBuffer x = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(data.length);
@@ -113,7 +113,7 @@ final class Cfb {
         /** If the stream at start (size bytes) is where data begins: the rest of data written after it (its last sector filled, then new ones); else false. */
         boolean extend(int start, int size, byte[] data) throws IOException {
             List<Integer> c = chain(fat, start);
-            if ((long) c.size() * ss < size) return false;
+            if (c.size() != (size + ss - 1) / ss) return false; // a chain that doesn't fit its size: written anew instead
             byte[] d = new byte[ss];
             for (int i = 0, off = 0; off < size; i++, off += ss) { // the same so far?
                 int n = Math.min(ss, size - off); r.seek(at(c.get(i))); r.readFully(d, 0, n);
