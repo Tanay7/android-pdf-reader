@@ -396,5 +396,18 @@ public class SlidesTest {
         assertEquals(pPr(was, qs.get(qs.size() - 1)), pPr(now, ps.get(ps.size() - 1)));
         assertEquals(was.substring(qs.get(qs.size() - 1)[0], qs.get(qs.size() - 1)[1]), now.substring(ps.get(ps.size() - 1)[0], ps.get(ps.size() - 1)[1]));
     }
+    @Test public void oldPowerPointEditThatCantBeSavedIsRefusedAtOnce() throws IOException {
+        // show.pptx with its table's "12" cell emptied, made a .ppt by LibreOffice: an empty cell has no text records to write
+        File f = File.createTempFile("cell", ".ppt"); f.deleteOnExit();
+        try (java.io.InputStream in = new java.util.zip.GZIPInputStream(SlidesTest.class.getResourceAsStream("/docs/emptycell.ppt.gz"))) { java.nio.file.Files.write(f.toPath(), in.readAllBytes()); }
+        Ppt p = pptOf(f); String name = "ppt/slides/slide3.xml", x = part(p, name); List<String> tb = Ppt.txBodies(x);
+        assertEquals("", SlideText.lines(tb.get(4))); assertEquals("Apples", SlideText.lines(tb.get(3)));
+        java.util.Map<String, byte[]> cell = java.util.Map.of(name, x.replace(tb.get(4), SlideText.apply(tb.get(4), "12")).getBytes(StandardCharsets.UTF_8));
+        try { p.check(cell); fail(); } catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains("empty in a .ppt file")); }
+        try { p.save(cell); fail(); } catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains("empty in a .ppt file")); }
+        p.check(java.util.Map.of(name, x.replace(tb.get(3), SlideText.apply(tb.get(3), "Pears")).getBytes(StandardCharsets.UTF_8))); // the cell next to it can
+        pptEdit(f, name, 3, "Pears");
+        assertEquals("Pears", SlideText.lines(Ppt.txBodies(part(pptOf(f), name)).get(3)));
+    }
     static String pPr(String tx, int[] para) { return SlideText.parse(tx.substring(para[0], para[1])).ppr; }
 }

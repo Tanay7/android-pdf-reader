@@ -329,7 +329,9 @@ final class Slides {
         if (at == null) throw new IOException("this text box could not be found");
         String now = x.substring(0, at[0]) + SlideText.apply(x.substring(at[0], at[1]), edited) + x.substring(at[1]);
         Word.wellFormed(now);
-        edits.put(name, now.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] x2 = now.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (z instanceof Ppt) ((Ppt) z).check(Map.of(name, x2)); // an old .ppt: refused now if it couldn't be saved (text of the master...), not when saving
+        edits.put(name, x2);
         recent.remove(name); boxes.remove(i);
     }
 

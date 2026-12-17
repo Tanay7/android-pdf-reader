@@ -1325,28 +1325,8 @@ final class Ppt implements Slides.Src {
      * by a persist directory and an edit (UserEditAtom) pointing to them, as PowerPoint's quick save writes a change.
      */
     synchronized byte[][] save(Map<String, byte[]> edits) throws IOException {
-        if (lastEdit < 0 || !ok(lastEdit) || type(lastEdit) != 0x0FF5) throw new IOException("its edit history is damaged, so changes can't be added to it");
         java.util.TreeMap<Integer, Object[]> repl = new java.util.TreeMap<>(); java.util.LinkedHashSet<Integer> owners = new java.util.LinkedHashSet<>();
-        for (Map.Entry<String, byte[]> e : edits.entrySet()) {
-            int[] k = later.get(e.getKey());
-            if (k == null || k[0] != 0) continue;
-            slide(k[1]); // made again: the text bodies as the file has them, and the texts they show
-            List<Txt> bs = bodies.get(e.getKey());
-            List<String> was = txBodies(new String(made.get(e.getKey()), StandardCharsets.UTF_8)), now = txBodies(new String(e.getValue(), StandardCharsets.UTF_8));
-            if (bs == null || was.size() != now.size()) throw new IOException("slide " + (k[1] + 1) + " could not be matched with the file");
-            for (int i = 0; i < was.size(); i++) {
-                String l0 = SlideText.lines(was.get(i)), l1 = SlideText.lines(now.get(i));
-                if (l0.equals(l1)) continue;
-                Txt t = i < bs.size() ? bs.get(i) : null;
-                if (t == null || t.owner < 0) throw new IOException("slide " + (k[1] + 1) + ": a text there comes from its master or is not text of the file's own, so it can't be saved into a .ppt file");
-                String raw = raw(t);
-                if (!t.fields.isEmpty() || !shown(raw).equals(l0)) throw new IOException("slide " + (k[1] + 1) + ": a text there holds a field or characters that can't be written back into a .ppt file");
-                String stored = Word.clean(l1).replace('\n', '\r').replace(SlideText.BREAK, (char) 11);
-                int last = t.recs.get(t.recs.size() - 1);
-                repl.put(t.head, new Object[]{end(last), group(t, raw, stored)});
-                owners.add(t.owner);
-            }
-        }
+        changes(edits, repl, owners);
         if (repl.isEmpty()) return null;
         java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(p.length + 8192); o.write(p, 0, p.length);
         java.util.TreeMap<Integer, Integer> moved = new java.util.TreeMap<>();
@@ -1367,6 +1347,32 @@ final class Ppt implements Slides.Src {
         if (cu == null || cu.length < 20) throw new IOException("its Current User stream is missing");
         cu = cu.clone(); ByteBuffer.wrap(cu).order(ByteOrder.LITTLE_ENDIAN).putInt(16, ue);
         return new byte[][]{o.toByteArray(), cu};
+    }
+    /** Whether save could write these edits: throws IOException saying why not (a text from the master, a slide number field...). */
+    synchronized void check(Map<String, byte[]> edits) throws IOException { changes(edits, new java.util.TreeMap<>(), new java.util.LinkedHashSet<>()); }
+    /** The changed texts of edits: their new records by where their old ones start ({end, bytes}), and the records (slides, the document) holding them. */
+    private void changes(Map<String, byte[]> edits, java.util.TreeMap<Integer, Object[]> repl, java.util.Set<Integer> owners) throws IOException {
+        if (lastEdit < 0 || !ok(lastEdit) || type(lastEdit) != 0x0FF5) throw new IOException("its edit history is damaged, so changes can't be added to it");
+        for (Map.Entry<String, byte[]> e : edits.entrySet()) {
+            int[] k = later.get(e.getKey());
+            if (k == null || k[0] != 0) continue;
+            slide(k[1]); // made again: the text bodies as the file has them, and the texts they show
+            List<Txt> bs = bodies.get(e.getKey());
+            List<String> was = txBodies(new String(made.get(e.getKey()), StandardCharsets.UTF_8)), now = txBodies(new String(e.getValue(), StandardCharsets.UTF_8));
+            if (bs == null || was.size() != now.size()) throw new IOException("slide " + (k[1] + 1) + " could not be matched with the file");
+            for (int i = 0; i < was.size(); i++) {
+                String l0 = SlideText.lines(was.get(i)), l1 = SlideText.lines(now.get(i));
+                if (l0.equals(l1)) continue;
+                Txt t = i < bs.size() ? bs.get(i) : null;
+                if (t == null || t.owner < 0) throw new IOException("slide " + (k[1] + 1) + (l0.isEmpty() ? ": text can't be added to a text box or table cell that is empty in a .ppt file" : ": a text there comes from its master or is not text of the file's own, so it can't be saved into a .ppt file"));
+                String raw = raw(t);
+                if (!t.fields.isEmpty() || !shown(raw).equals(l0)) throw new IOException("slide " + (k[1] + 1) + ": a text there holds a field or characters that can't be written back into a .ppt file");
+                String stored = Word.clean(l1).replace('\n', '\r').replace(SlideText.BREAK, (char) 11);
+                int last = t.recs.get(t.recs.size() - 1);
+                repl.put(t.head, new Object[]{end(last), group(t, raw, stored)});
+                owners.add(t.owner);
+            }
+        }
     }
     /** The text bodies (p:txBody elements) of a part's XML, in order. */
     static List<String> txBodies(String x) {
