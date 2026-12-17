@@ -2,7 +2,11 @@
 # On-device test, run by CI inside an Android emulator:
 #   1. upgrade test: install the previous releases in turn (oldest first), open files with each, then install the new APK over them
 #   2. smoke test: open every fixture through each entry point (VIEW, SEND, launcher)
-#   3. scripted screenshots of the main screens and gestures (evidence to look at; never fails the test)
+#   3. scripted screenshots of the main screens and gestures, with checks that fail the test: eight presentations
+#      (four .pptx, four old .ppt) open as slides and are drawn, every chart draws, a slide show starts, the Word and
+#      .ppt chart test files show their colours; every editable kind of file is edited, saved, and the saved file
+#      checked against its original (scripts/check-edits.py, scripts/slidetext.py): a PDF's annotations and text,
+#      UTF-8 and Windows-1252 text, CSV, .xlsx, .docx (typed text, Heading 1, italic), .pptx and .ppt slide titles
 #   4. a 1,700-page PDF (made by CI) must show its first page within 10 s, and a 38 MB log the start of its text within 5 s
 #   5. GUI exploration: monkey with several seeds
 # Fails if the app crashes or stops responding (ANR) at any point.
