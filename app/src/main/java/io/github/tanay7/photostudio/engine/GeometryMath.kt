@@ -1,7 +1,11 @@
 package io.github.tanay7.photostudio.engine
 
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
+
+/** What a drag on the crop frame moves: all of it, an edge or a corner. */
+enum class CropHandle { Move, L, T, R, B, LT, RT, RB, LB }
 
 /**
  * The geometry of an edit as 3×3 matrices (row-major, projective), in pure Kotlin so the editor's touch handling, the
@@ -71,6 +75,7 @@ object GeometryMath {
         }
         if (covers(1f)) return 1f
         var lo = 1f; var hi = 8f
+        while (hi < 4096f && !covers(hi)) hi *= 2f // a long panorama turned far needs more
         repeat(32) { val mid = (lo + hi) / 2f; if (covers(mid)) hi = mid else lo = mid }
         return hi
     }
@@ -162,15 +167,74 @@ object GeometryMath {
     fun cropForAspect(fw: Int, fh: Int, ratio: Float, around: NRect = NRect.Full): NRect {
         var cw = fw.toFloat(); var ch = cw / ratio
         if (ch > fh) { ch = fh.toFloat(); cw = ch * ratio }
-        val nw = cw / fw; val nh = ch / fh
-        val cx = around.centerX.coerceIn(nw / 2f, 1f - nw / 2f)
-        val cy = around.centerY.coerceIn(nh / 2f, 1f - nh / 2f)
+        val nw = min(1f, cw / fw); val nh = min(1f, ch / fh)
+        val cx = within(around.centerX, nw / 2f, 1f - nw / 2f)
+        val cy = within(around.centerY, nh / 2f, 1f - nh / 2f)
         return NRect(cx - nw / 2f, cy - nh / 2f, cx + nw / 2f, cy + nh / 2f)
     }
 
     /**
-     * A layer position after the frame is turned a quarter clockwise (`cw`) or counter-clockwise, or flipped: layers
-     * live in the frame and must turn with the picture under them.
+     * A layer position after the frame is turned a quarter clockwise (`cw`) or counter-clockwise: layers live in the
+     * frame and must turn with the picture under them.
      */
     fun turnPoint(x: Float, y: Float, cw: Boolean): Pair<Float, Float> = if (cw) (1f - y) to x else y to (1f - x)
+
+    /**
+     * The geometry after a quarter turn of the picture as the user sees it (with one flip on, the frame turns the other
+     * way). The crop and the perspective turn with it: what was narrower on the right is now narrower at the bottom.
+     */
+    fun turned(g: Geometry, clockwise: Boolean): Geometry {
+        val c = g.crop
+        val oneFlip = g.flipH != g.flipV
+        return g.copy(
+            quarterTurns = (g.quarterTurns + if (clockwise != oneFlip) 1 else 3) % 4,
+            crop = if (clockwise) NRect(1 - c.bottom, c.left, 1 - c.top, c.right) else NRect(c.top, 1 - c.right, c.bottom, 1 - c.left),
+            perspectiveH = if (clockwise) -g.perspectiveV else g.perspectiveV,
+            perspectiveV = if (clockwise) g.perspectiveH else -g.perspectiveH,
+        )
+    }
+
+    /** The geometry after mirroring the picture as the user sees it: crop, straightening and perspective mirror too. */
+    fun flipped(g: Geometry, horizontal: Boolean): Geometry {
+        val c = g.crop
+        return if (horizontal) g.copy(flipH = !g.flipH, crop = NRect(1 - c.right, c.top, 1 - c.left, c.bottom), straighten = -g.straighten, perspectiveH = -g.perspectiveH)
+        else g.copy(flipV = !g.flipV, crop = NRect(c.left, 1 - c.bottom, c.right, 1 - c.top), straighten = -g.straighten, perspectiveV = -g.perspectiveV)
+    }
+
+    /** [v] kept between [lo] and [hi]; [lo] when rounding (or too little room) puts [hi] below it, where coerceIn throws. */
+    fun within(v: Float, lo: Float, hi: Float): Float = if (hi <= lo) lo else v.coerceIn(lo, hi)
+
+    /** The crop after dragging [h] by (dx, dy) (normalized), kept inside the frame, at least 4% big (or as small as it was), and in [ratio] if set. */
+    fun resizeCrop(c: NRect, h: CropHandle, dx: Float, dy: Float, ratio: Float?): NRect {
+        val minW = min(0.04f, c.width); val minH = min(0.04f, c.height)
+        if (h == CropHandle.Move) {
+            val x = within(dx, -c.left, 1f - c.right); val y = within(dy, -c.top, 1f - c.bottom)
+            return NRect(c.left + x, c.top + y, c.right + x, c.bottom + y)
+        }
+        var l = c.left; var t = c.top; var r = c.right; var b = c.bottom
+        if (h == CropHandle.L || h == CropHandle.LT || h == CropHandle.LB) l = within(c.left + dx, 0f, r - minW)
+        if (h == CropHandle.R || h == CropHandle.RT || h == CropHandle.RB) r = within(c.right + dx, l + minW, 1f)
+        if (h == CropHandle.T || h == CropHandle.LT || h == CropHandle.RT) t = within(c.top + dy, 0f, b - minH)
+        if (h == CropHandle.B || h == CropHandle.LB || h == CropHandle.RB) b = within(c.bottom + dy, t + minH, 1f)
+        if (ratio == null) return NRect(l, t, r, b)
+        // Keep the shape: corners follow the larger change, edges resize the other side about the middle.
+        var w = r - l; var hh = b - t
+        when (h) {
+            CropHandle.L, CropHandle.R -> hh = w / ratio
+            CropHandle.T, CropHandle.B -> w = hh * ratio
+            else -> if (w / hh > ratio) w = hh * ratio else hh = w / ratio
+        }
+        val k = minOf(1f, 1f / w, 1f / hh); w = min(1f, w * k); hh = min(1f, hh * k)
+        var nl: Float; var nt: Float
+        when (h) {
+            CropHandle.L, CropHandle.R -> { nl = if (h == CropHandle.L) r - w else l; nt = c.centerY - hh / 2 }
+            CropHandle.T, CropHandle.B -> { nt = if (h == CropHandle.T) b - hh else t; nl = c.centerX - w / 2 }
+            CropHandle.LT -> { nl = c.right - w; nt = c.bottom - hh }
+            CropHandle.RT -> { nl = c.left; nt = c.bottom - hh }
+            CropHandle.RB -> { nl = c.left; nt = c.top }
+            else -> { nl = c.right - w; nt = c.top }
+        }
+        nl = within(nl, 0f, 1f - w); nt = within(nt, 0f, 1f - hh)
+        return NRect(nl, nt, nl + w, nt + hh)
+    }
 }

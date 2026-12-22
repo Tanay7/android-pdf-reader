@@ -5,6 +5,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
@@ -12,15 +13,18 @@ import kotlin.math.tanh
 /** Builders for the tables and matrices the color pass runs on. */
 object Tone {
     /**
-     * One channel's tone table: exposure and white balance in linear light (with a soft shoulder instead of a hard
-     * clip), then blacks, whites, contrast (an S-curve), brightness (midtone gamma) and fade, in display space.
+     * One channel's tone table: exposure and white balance in linear light (brightened, with a soft shoulder instead of
+     * a hard clip; white stays white when nothing is brightened), then blacks, whites, contrast (an S-curve), brightness (midtone gamma) and fade, in display space.
      */
     fun toneLut(exposure: Float, gain: Float, blacks: Float, whites: Float, contrast: Float, brightness: Float, fade: Float): IntArray {
         val k = 2f.pow(exposure * 2f) * gain
         val gamma = 2f.pow(-brightness * 0.9f)
         return IntArray(256) { v ->
             var lin = ColorMath.toLinear[v] * k
-            if (lin > 0.75f) lin = 0.75f + 0.25f * tanh((lin - 0.75f) / 0.25f)
+            if (k > 1f && lin > 0.75f) {
+                val soft = 0.75f + 0.25f * tanh((lin - 0.75f) / 0.25f)
+                lin = min(lin, 1f).let { it + (soft - it) * min(1f, (k - 1f) * 2f) }
+            }
             var x = ColorMath.linearToSrgb(lin)
             if (blacks != 0f) x += blacks * 0.3f * (1f - x).pow(4)
             if (whites != 0f) x += whites * 0.3f * x.pow(4)
@@ -73,7 +77,7 @@ object Tone {
     }
 
     /** A 3×4 matrix in 12-bit fixed point, offsets scaled to 8-bit values. */
-    fun fixed(m: FloatArray) = IntArray(12) { if (it % 4 == 3) (m[it] * 255f * 4096f).toInt() else (m[it] * 4096f).toInt() }
+    fun fixed(m: FloatArray) = IntArray(12) { if (it % 4 == 3) (m[it] * 255f * 4096f).roundToInt() else (m[it] * 4096f).roundToInt() }
 
     /**
      * Color grading (and filters' split toning) as offsets to add to r, g and b, by luma: shadows, midtones and
@@ -142,11 +146,11 @@ class HslTables(@JvmField val dHue: FloatArray, @JvmField val satMul: FloatArray
  */
 class TonePlanes(val large: Plane?, val mid: Plane?, val haze: Plane?, val atmosphere: IntArray?) {
     companion object {
-        fun build(src: PixelSource, large: Boolean, mid: Boolean, haze: Boolean, token: CancelToken? = null): TonePlanes {
+        fun build(src: PixelSource, large: Boolean, mid: Boolean, haze: Boolean): TonePlanes {
             if (!large && !mid && !haze) return TonePlanes(null, null, null, null)
-            val s768 = src.small(768, token)
+            val s768 = src.small(768)
             val midPlane = if (mid) lumaPlane(s768, 0.012f) else null
-            val s256 = if (large || haze) ArraySource(s768.pixels, s768.w, s768.h).small(256, token) else null
+            val s256 = if (large || haze) ArraySource(s768.pixels, s768.w, s768.h).small(256) else null
             val largePlane = if (large) lumaPlane(s256!!, 0.04f) else null
             var hazePlane: Plane? = null
             var atm: IntArray? = null
@@ -156,10 +160,20 @@ class TonePlanes(val large: Plane?, val mid: Plane?, val haze: Plane?, val atmos
                 val dark = FloatArray(n) { i -> val c = s.pixels[i]; min((c shr 16) and 0xFF, min((c shr 8) and 0xFF, c and 0xFF)).toFloat() }
                 val eroded = minFilter(dark, s.w, s.h, 3)
                 // The haze color: the average of the brightest 0.5% of the dark channel.
-                val order = eroded.indices.sortedByDescending { eroded[it] }.take(max(1, n / 200))
+                val count = max(1, n / 200)
+                val levels = IntArray(256)
+                for (v in eroded) levels[v.toInt()]++
+                var least = 255; var atLeast = levels[255] // how many are at the level [least] or above
+                while (atLeast < count) atLeast += levels[--least]
+                var atLevel = count - (atLeast - levels[least]) // of those at the level itself, only as many as are missing
                 var ar = 0L; var ag = 0L; var ab = 0L
-                for (i in order) { val c = s.pixels[i]; ar += (c shr 16) and 0xFF; ag += (c shr 8) and 0xFF; ab += c and 0xFF }
-                atm = intArrayOf((ar / order.size).toInt(), (ag / order.size).toInt(), (ab / order.size).toInt())
+                for (i in 0 until n) {
+                    val v = eroded[i].toInt()
+                    if (v < least || v == least && atLevel-- <= 0) continue
+                    val c = s.pixels[i]
+                    ar += (c shr 16) and 0xFF; ag += (c shr 8) and 0xFF; ab += c and 0xFF
+                }
+                atm = intArrayOf((ar / count).toInt(), (ag / count).toInt(), (ab / count).toInt())
                 val amax = max(1, max(atm[0], max(atm[1], atm[2]))).toFloat()
                 for (i in 0 until n) eroded[i] = (1f - 0.95f * eroded[i] / amax).coerceIn(0.08f, 1f)
                 Blur.plane(eroded, s.w, s.h, 4)
@@ -321,12 +335,12 @@ class ColorPass(private val p: ColorProgram, private val planes: TonePlanes?) : 
                 if (f != null) {
                     var fr = r; var fg = g; var fb = b
                     val mono = f.mono
-                    if (mono != null) { val l = (fr * mono[0] + fg * mono[1] + fb * mono[2]) shr 12; fr = l; fg = l; fb = l }
+                    if (mono != null) { val l = (fr * mono[0] + fg * mono[1] + fb * mono[2] + 2048) shr 12; fr = l; fg = l; fb = l }
                     val fm = f.matrix
                     if (fm != null) {
-                        val nr = (fm[0] * fr + fm[1] * fg + fm[2] * fb + fm[3]) shr 12
-                        val ng = (fm[4] * fr + fm[5] * fg + fm[6] * fb + fm[7]) shr 12
-                        val nb = (fm[8] * fr + fm[9] * fg + fm[10] * fb + fm[11]) shr 12
+                        val nr = (fm[0] * fr + fm[1] * fg + fm[2] * fb + fm[3] + 2048) shr 12
+                        val ng = (fm[4] * fr + fm[5] * fg + fm[6] * fb + fm[7] + 2048) shr 12
+                        val nb = (fm[8] * fr + fm[9] * fg + fm[10] * fb + fm[11] + 2048) shr 12
                         fr = ColorMath.clamp8(nr); fg = ColorMath.clamp8(ng); fb = ColorMath.clamp8(nb)
                     }
                     fr = f.lutR[fr]; fg = f.lutG[fg]; fb = f.lutB[fb]

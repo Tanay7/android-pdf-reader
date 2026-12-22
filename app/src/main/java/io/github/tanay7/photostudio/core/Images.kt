@@ -44,6 +44,14 @@ enum class SaveFormat(val label: String, val mime: String, val ext: String, val 
             else -> Jpeg
         }
     }
+
+    /** Whether a picture of type [mime] can be replaced by one in this format without its name telling a lie. */
+    fun holds(mime: String?): Boolean = when (mime?.lowercase()) {
+        this.mime -> true
+        "image/jpg" -> this == Jpeg
+        "image/heif" -> this == Heif
+        else -> false
+    }
 }
 
 data class PhotoDetails(
@@ -66,7 +74,7 @@ data class PhotoDetails(
 
 /** Decoding, probing, encoding and saving of pictures — on Android's own codecs, so every format the phone reads works. */
 object Images {
-    /** What Android 16 reads (ImageDecoder): shown in About and used for the Open file filter. */
+    /** What Android 16 reads (ImageDecoder), as About lists it. */
     val readableFormats = listOf(
         "JPEG", "PNG", "WebP (and animated WebP)", "HEIF / HEIC", "AVIF", "GIF (and animated GIF)", "BMP", "ICO",
         "WBMP", "DNG and camera RAW (ARW, CR2, NEF, NRW, ORF, PEF, RAF, RW2, SRW)",
@@ -79,7 +87,7 @@ object Images {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.supportedTypes.any { t -> t.equals(type, true) } }
     } catch (_: Exception) { false }
 
-    class Probe(val width: Int, val height: Int, val mime: String?)
+    class Probe(val width: Int, val height: Int, val mime: String?, val animated: Boolean = false)
 
     private class HeaderOnly(val probe: Probe) : RuntimeException()
 
@@ -87,7 +95,7 @@ object Images {
     fun probe(context: Context, uri: Uri): Probe {
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { _, info, _ ->
-                throw HeaderOnly(Probe(info.size.width, info.size.height, info.mimeType))
+                throw HeaderOnly(Probe(info.size.width, info.size.height, info.mimeType, info.isAnimated))
             }
         } catch (h: HeaderOnly) {
             return h.probe
@@ -215,15 +223,17 @@ object Images {
     // -----------------------------------------------------------------------------------------------------------
     // Encoding and saving
 
+    /** Writes [bitmap] to [out]. For a format without transparency its transparent areas are made white first, in place. */
     fun encode(bitmap: Bitmap, format: SaveFormat, quality: Int, out: File) {
+        val src = if (!format.alpha && bitmap.hasAlpha()) flatten(bitmap) else bitmap
         when (format) {
-            SaveFormat.Heif -> HeifWriter.Builder(out.absolutePath, bitmap.width, bitmap.height, HeifWriter.INPUT_MODE_BITMAP)
-                .setQuality(quality).setMaxImages(1).setGridEnabled(bitmap.width * bitmap.height > 4_000_000).build().use { w ->
-                    w.start(); w.addBitmap(bitmap); w.stop(30_000)
+            SaveFormat.Heif -> HeifWriter.Builder(out.absolutePath, src.width, src.height, HeifWriter.INPUT_MODE_BITMAP)
+                .setQuality(quality).setMaxImages(1).setGridEnabled(src.width.toLong() * src.height > 4_000_000).build().use { w ->
+                    w.start(); w.addBitmap(src); w.stop(30_000)
                 }
-            SaveFormat.Avif -> AvifWriter.Builder(out.absolutePath, bitmap.width, bitmap.height, AvifWriter.INPUT_MODE_BITMAP)
+            SaveFormat.Avif -> AvifWriter.Builder(out.absolutePath, src.width, src.height, AvifWriter.INPUT_MODE_BITMAP)
                 .setQuality(quality).setMaxImages(1).build().use { w ->
-                    w.start(); w.addBitmap(bitmap); w.stop(30_000)
+                    w.start(); w.addBitmap(src); w.stop(30_000)
                 }
             else -> out.outputStream().buffered().use { s ->
                 val fmt = when (format) {
@@ -232,19 +242,17 @@ object Images {
                     SaveFormat.Webp -> Bitmap.CompressFormat.WEBP_LOSSY
                     else -> Bitmap.CompressFormat.WEBP_LOSSLESS
                 }
-                val src = if (!format.alpha && bitmap.hasAlpha()) flatten(bitmap) else bitmap
                 if (!src.compress(fmt, if (format.lossy) quality else 100, s)) throw IllegalStateException("The picture could not be encoded as ${format.label}")
-                if (src !== bitmap) src.recycle()
             }
         }
+        if (src !== bitmap) src.recycle()
     }
 
-    /** JPEG has no transparency: transparent areas become white rather than black. */
+    /** White under everything transparent (which these formats would turn black), in [b] itself when it can be drawn on. */
     private fun flatten(b: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(out)
-        c.drawColor(android.graphics.Color.WHITE)
-        c.drawBitmap(b, 0f, 0f, null)
+        val out = if (b.isMutable) b else b.copy(Bitmap.Config.ARGB_8888, true)
+        android.graphics.Canvas(out).drawColor(android.graphics.Color.WHITE, android.graphics.BlendMode.DST_OVER)
+        out.setHasAlpha(false) // so the next try at another quality needn't do it again
         return out
     }
 
@@ -342,7 +350,7 @@ object Images {
         return uri
     }
 
-    /** Overwrites [uri] (the original, a file picked with Save as, or the app that asked for an edit). */
+    /** Overwrites [uri] (the original, or a file chosen with Save as). */
     fun writeTo(context: Context, uri: Uri, file: File) {
         context.contentResolver.openOutputStream(uri, "wt")?.use { out -> file.inputStream().use { it.copyTo(out) } }
             ?: throw IllegalStateException("Couldn't write to the file")
@@ -351,9 +359,31 @@ object Images {
     /** A content:// URI other apps can read, for sharing a file from the cache. */
     fun shareUri(context: Context, file: File): Uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
 
-    fun sharedDir(context: Context) = File(context.cacheDir, "shared").apply { mkdirs() }
+    /** Where pictures are written before they are saved or shared. What was shared more than a day ago is removed. */
+    fun sharedDir(context: Context) = tidy(File(context.cacheDir, "shared"))
 
-    fun baseName(name: String) = name.substringBeforeLast('.').ifBlank { "Photo" }.take(60)
+    /** A copy of the picture as it is now, for the editor to save from after writing over the picture itself. */
+    fun keepOriginal(context: Context, uri: Uri): File {
+        val f = File(tidy(File(context.cacheDir, "originals")), System.nanoTime().toString())
+        try {
+            openOriginal(context, uri)?.use { i -> f.outputStream().use { i.copyTo(it) } } ?: throw IllegalStateException("The original couldn't be read")
+        } catch (e: Exception) {
+            f.delete()
+            throw e
+        }
+        return f
+    }
+
+    private fun tidy(dir: File): File {
+        val old = System.currentTimeMillis() - 24 * 3600_000L
+        dir.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
+        dir.mkdirs()
+        return dir
+    }
+
+    /** The name without its extension, safe to make a file name from: another app gave it, and could put a path in it. */
+    fun baseName(name: String): String =
+        name.substringBeforeLast('.').replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trimStart('.').ifBlank { "Photo" }.take(60).trimEnd { it.isHighSurrogate() }
 
     fun formatBytes(b: Long): String = when {
         b < 0 -> "—"

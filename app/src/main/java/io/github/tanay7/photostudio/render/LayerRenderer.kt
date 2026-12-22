@@ -50,7 +50,7 @@ class FrameMapping(val left: Float, val top: Float, val width: Float, val height
 
 /** Draws text, stickers, shapes, placed photos and drawings with Android's Canvas — on screen and on export. */
 object LayerRenderer {
-    private val layouts = object : LruCache<String, StaticLayout>(64) {}
+    private val layouts = LruCache<Triple<String, TextStyleSpec, Int>, StaticLayout>(64)
 
     fun blendMode(b: LayerBlend): BlendMode = when (b) {
         LayerBlend.Normal -> BlendMode.SRC_OVER
@@ -85,7 +85,7 @@ object LayerRenderer {
     }
 
     private fun layout(l: TextLayer, size: Float): StaticLayout {
-        val key = "${l.text}|${l.style.hashCode()}|${(size * 4).toInt()}"
+        val key = Triple(l.text, l.style, (size * 4).toInt())
         layouts.get(key)?.let { return it }
         val paint = textPaint(l.style, size)
         val text = l.text.ifEmpty { " " }
@@ -174,26 +174,25 @@ object LayerRenderer {
         }
         c.save()
         c.translate(-w / 2, -h / 2)
-        if (s.outline > 0f) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = s.outline * size
-            paint.strokeJoin = Paint.Join.ROUND
-            paint.color = s.outlineColor
-            paint.clearShadowLayer()
+        synchronized(sl) { // the layout and its paint are shared by the screen, the Resize preview and a save
+            if (s.outline > 0f) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = s.outline * size
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.color = s.outlineColor
+                paint.clearShadowLayer()
+                sl.draw(c)
+            }
+            paint.style = Paint.Style.FILL
+            paint.color = s.color
+            if (s.shadow && !s.background) paint.setShadowLayer(size * 0.08f, 0f, size * 0.04f, 0x99000000.toInt()) else paint.clearShadowLayer()
             sl.draw(c)
         }
-        paint.style = Paint.Style.FILL
-        paint.color = s.color
-        if (s.shadow && !s.background) paint.setShadowLayer(size * 0.08f, 0f, size * 0.04f, 0x99000000.toInt()) else paint.clearShadowLayer()
-        sl.draw(c)
-        paint.clearShadowLayer()
         c.restore()
     }
 
-    private val stickerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-
     private fun drawSticker(c: Canvas, l: StickerLayer, map: FrameMapping) {
-        val p = stickerPaint
+        val p = TextPaint(Paint.ANTI_ALIAS_FLAG) // its own: a save draws at another size while the screen is drawn
         p.textSize = l.size * map.unit
         p.textAlign = Paint.Align.CENTER
         val fm = p.fontMetrics
@@ -325,7 +324,7 @@ object LayerRenderer {
                     BrushKind.Arrow -> {
                         c.drawLine(x0, y0, x1, y1, paint)
                         val a = kotlin.math.atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())
-                        val head = max(width * 3.5f, 12f)
+                        val head = max(width * 3.5f, map.unit * 0.012f)
                         for (side in listOf(-1, 1)) {
                             val b = a + Math.PI + side * 0.5
                             c.drawLine(x1, y1, x1 + (cos(b) * head).toFloat(), y1 + (sin(b) * head).toFloat(), paint)

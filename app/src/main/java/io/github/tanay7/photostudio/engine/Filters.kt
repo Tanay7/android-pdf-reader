@@ -1,5 +1,7 @@
 package io.github.tanay7.photostudio.engine
 
+import kotlin.math.roundToInt
+
 /**
  * A filter look, written as the same tone and color moves the Adjust tools make, plus optional channel mixing
  * (classic color-matrix looks) and split toning. A recipe compiles once into a [FilterStage]: three lookup tables,
@@ -65,7 +67,7 @@ class FilterStage(
                 Tone.gradingOffsets(GradeTone(f.shadowHue, f.shadowAmount), GradeTone(), GradeTone(f.highlightHue, f.highlightAmount), 0f)
             else null
             return FilterStage(
-                mono = f.mono?.let { w -> IntArray(3) { (w[it] * 4096f).toInt() } },
+                mono = f.mono?.let { w -> IntArray(3) { (w[it] * 4096f).roundToInt() } },
                 matrix = m?.let { Tone.fixed(it) },
                 lutR = channel(0, f.red), lutG = channel(1, f.green), lutB = channel(2, f.blue),
                 split = split,

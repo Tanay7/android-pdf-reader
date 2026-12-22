@@ -3,6 +3,7 @@ package io.github.tanay7.photostudio.ui
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -105,7 +106,11 @@ fun PhotoStudioApp(nav: Nav, finish: () -> Unit, returnResult: (Uri) -> Unit) {
                 else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
                 send.type = mime
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                context.startActivity(Intent.createChooser(send, null))
+                try {
+                    context.startActivity(Intent.createChooser(send, null))
+                } catch (_: RuntimeException) { // Android can't hand over thousands of addresses at once
+                    Toast.makeText(context, "That's too many pictures to share at once", Toast.LENGTH_LONG).show()
+                }
             },
         )
     }

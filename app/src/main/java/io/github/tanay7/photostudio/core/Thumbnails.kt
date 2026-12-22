@@ -12,12 +12,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -36,41 +38,37 @@ object Thumbnails {
     }
     private val io = Dispatchers.IO.limitedParallelism(6)
 
-    /** Tests and previews can supply pictures without a content provider. */
-    var override: ((Uri, Int) -> Bitmap?)? = null
+    private fun key(uri: Uri, size: Int, modified: Long) = "$uri@$size@$modified"
 
-    private fun key(uri: Uri, size: Int) = "$uri@$size"
+    fun cached(uri: Uri, size: Int, modified: Long): Bitmap? = cache.get(key(uri, size, modified))
 
-    fun cached(uri: Uri, size: Int): Bitmap? = cache.get(key(uri, size))
-
-    suspend fun load(context: Context, uri: Uri, size: Int): Bitmap? {
-        cache.get(key(uri, size))?.let { return it }
-        override?.let { f -> return f(uri, size)?.also { cache.put(key(uri, size), it) } }
+    suspend fun load(context: Context, uri: Uri, size: Int, modified: Long): Bitmap? {
+        cache.get(key(uri, size, modified))?.let { return it }
         return withContext(io) {
             val bmp = try {
                 context.contentResolver.loadThumbnail(uri, Size(size, size), null)
             } catch (_: Exception) {
                 try { Images.decode(context, uri, maxSide = size) } catch (_: Exception) { null }
             }
-            bmp?.also { cache.put(key(uri, size), it) }
+            bmp?.also { cache.put(key(uri, size, modified), it) }
         }
     }
-
-    fun clear() = cache.evictAll()
 }
 
-/** A thumbnail that fades in when it arrives; [sizePx] is the size asked of Android (rounded for cache hits). */
+/** The thumbnail of [item], fading in when it arrives; [sizePx] is the size asked of Android (rounded for cache hits). */
 @Composable
-fun Thumbnail(uri: Uri, sizePx: Int, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+fun Thumbnail(item: MediaItem, sizePx: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val bucket = when { sizePx <= 192 -> 192; sizePx <= 320 -> 320; sizePx <= 512 -> 512; else -> 768 }
-    val image by produceState<ImageBitmap?>(Thumbnails.cached(uri, bucket)?.asImageBitmap(), uri, bucket) {
-        if (value == null) value = Thumbnails.load(context, uri, bucket)?.asImageBitmap()
+    // Kept per picture and per change of it: an album's cover can become another picture, and a picture can be edited.
+    var image by remember(item.uri, item.modified, bucket) { mutableStateOf(Thumbnails.cached(item.uri, bucket, item.modified)?.asImageBitmap()) }
+    LaunchedEffect(item.uri, item.modified, bucket) {
+        if (image == null) image = Thumbnails.load(context, item.uri, bucket, item.modified)?.asImageBitmap()
     }
     val alpha by animateFloatAsState(if (image != null) 1f else 0f, tween(160), label = "thumb")
     Box(modifier.background(Color(0x14808080))) {
         image?.let {
-            Image(it, null, Modifier.matchParentSize().alpha(alpha), contentScale = contentScale, filterQuality = FilterQuality.Low)
+            Image(it, null, Modifier.matchParentSize().alpha(alpha), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Low)
         }
     }
 }

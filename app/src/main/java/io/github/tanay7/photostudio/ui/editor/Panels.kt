@@ -63,6 +63,7 @@ import io.github.tanay7.photostudio.engine.EditState
 import io.github.tanay7.photostudio.engine.FilterChoice
 import io.github.tanay7.photostudio.engine.Filters
 import io.github.tanay7.photostudio.engine.FocusMode
+import io.github.tanay7.photostudio.engine.GeometryMath
 import io.github.tanay7.photostudio.engine.GradeTone
 import io.github.tanay7.photostudio.engine.Histogram
 import io.github.tanay7.photostudio.engine.HslAdjust
@@ -236,6 +237,9 @@ private fun DrawScope.drawHistogram(h: IntArray?, color: Color) {
 @Composable
 fun CurveEditor(points: List<CurvePoint>, histogram: IntArray?, tint: Color, onChange: (List<CurvePoint>) -> Unit, onDone: () -> Unit) {
     val pts by rememberUpdatedState(points)
+    // The gesture outlives these: called as they were at first, they would undo what was changed since (another channel).
+    val change by rememberUpdatedState(onChange)
+    val done by rememberUpdatedState(onDone)
     val lut = remember(points) { ToneCurves.lut(points) }
     val grid = MaterialTheme.colorScheme.outlineVariant
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -248,7 +252,7 @@ fun CurveEditor(points: List<CurvePoint>, histogram: IntArray?, tint: Color, onC
                         val p = toCurve(down.position)
                         val list = pts.sortedBy { it.x }.toMutableList()
                         var idx = list.indexOfFirst { abs(it.x - p.x) * size.width < 36f && abs(it.y - p.y) * size.height < 36f }
-                        if (idx < 0) { list.add(p); list.sortBy { it.x }; idx = list.indexOf(p); onChange(list.toList()) }
+                        if (idx < 0) { list.add(p); list.sortBy { it.x }; idx = list.indexOf(p); change(list.toList()) }
                         var removed = false
                         do {
                             val ev = awaitPointerEvent()
@@ -258,18 +262,18 @@ fun CurveEditor(points: List<CurvePoint>, histogram: IntArray?, tint: Color, onC
                                 val o = ch.position
                                 val outside = o.x < -40f || o.x > size.width + 40f || o.y < -40f || o.y > size.height + 40f
                                 val cur = list.toMutableList()
-                                if (outside && cur.size > 2) { cur.removeAt(idx); removed = true; onChange(cur) }
+                                if (outside && cur.size > 2) { cur.removeAt(idx); removed = true; change(cur) }
                                 else if (!removed) {
                                     val lo = if (idx > 0) cur[idx - 1].x + 0.01f else 0f
                                     val hi = if (idx < cur.size - 1) cur[idx + 1].x - 0.01f else 1f
                                     val q = toCurve(o)
-                                    cur[idx] = CurvePoint(q.x.coerceIn(lo, hi), q.y)
+                                    cur[idx] = CurvePoint(GeometryMath.within(q.x, lo, hi), q.y) // two points can be too close for a third
                                     list.clear(); list.addAll(cur)
-                                    onChange(cur.toList())
+                                    change(cur.toList())
                                 }
                             }
                         } while (ch.pressed)
-                        onDone()
+                        done()
                     }
                 },
         ) {
@@ -421,12 +425,12 @@ fun EffectsPanel(vm: EditorViewModel, ui: EditorUi) {
                 OptionRow {
                     items(ArtEffect.entries) { fx ->
                         OptionButton(fx.icon, fx.label, fx == a.effect, {
-                            vm.apply("Effect: ${fx.label}") { it.copy(effects = it.effects.copy(art = Art(fx, if (fx == ArtEffect.Invert || fx == ArtEffect.Duotone) 1f else 0.5f, a.color1, a.color2))) }
+                            vm.apply("Effect: ${fx.label}") { it.copy(effects = it.effects.copy(art = Art(fx, fx.usual, a.color1, a.color2))) }
                         })
                     }
                 }
                 if (a.effect != ArtEffect.None) {
-                    LabeledSlider("Amount", a.amount, { preview(ui.state.copy(effects = e.copy(art = a.copy(amount = it)))) }, { vm.commit("Effect amount") }, range = 0f..1f, default = 0.5f)
+                    LabeledSlider("Amount", a.amount, { preview(ui.state.copy(effects = e.copy(art = a.copy(amount = it)))) }, { vm.commit("Effect amount") }, range = 0f..1f, default = a.effect.usual)
                 }
                 if (a.effect == ArtEffect.Duotone) {
                     Text("Shadows", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp))

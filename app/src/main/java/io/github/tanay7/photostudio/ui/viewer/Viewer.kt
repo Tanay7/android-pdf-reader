@@ -1,8 +1,10 @@
 package io.github.tanay7.photostudio.ui.viewer
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.util.LruCache
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -72,7 +75,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.tanay7.photostudio.core.Images
 import io.github.tanay7.photostudio.core.MediaItem
 import io.github.tanay7.photostudio.core.PhotoDetails
-import io.github.tanay7.photostudio.core.Thumbnails
 import io.github.tanay7.photostudio.ui.LocalActions
 import io.github.tanay7.photostudio.ui.Nav
 import io.github.tanay7.photostudio.ui.Screen
@@ -107,6 +109,7 @@ fun ViewerScreen(vm: GalleryViewModel, nav: Nav, screen: Screen.Viewer) {
     val page = pager.currentPage.coerceIn(0, count - 1)
     val item = items.getOrNull(page)
     val uri = single ?: item!!.uri
+    LaunchedEffect(uri) { zoomed = false } // a zoomed photo that is deleted leaves another one, not zoomed, in its place
     var menu by remember { mutableStateOf(false) }
 
     Row(Modifier.fillMaxSize().background(Color.Black)) {
@@ -192,8 +195,9 @@ private fun BarButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 @Composable
 private fun DetailsContent(uri: Uri, item: MediaItem?) {
     val context = LocalContext.current
-    val d by produceState<PhotoDetails?>(null, uri) { value = withContext(Dispatchers.IO) { runCatching { Images.details(context, uri, item) }.getOrNull() } }
-    val details = d
+    val read by produceState<Result<PhotoDetails>?>(null, uri) { value = withContext(Dispatchers.IO) { runCatching { Images.details(context, uri, item) } } }
+    val details = read?.getOrNull()
+    if (read?.isFailure == true) { Text("The details of this picture couldn't be read.", modifier = Modifier.padding(20.dp)); return }
     if (details == null) { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (details.date > 0) DetailRow(AppIcons.Calendar, DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT).format(Date(details.date)), null)
@@ -209,7 +213,11 @@ private fun DetailsContent(uri: Uri, item: MediaItem?) {
         }
         details.latLong?.let { ll ->
             DetailRow(AppIcons.Location, String.format(java.util.Locale.US, "%.5f, %.5f", ll[0], ll[1]), "Open in maps") {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${ll[0]},${ll[1]}?q=${ll[0]},${ll[1]}")))
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${ll[0]},${ll[1]}?q=${ll[0]},${ll[1]}")))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, "No maps app is installed", Toast.LENGTH_SHORT).show()
+                }
             }
         }
         HorizontalDivider()
@@ -219,7 +227,7 @@ private fun DetailsContent(uri: Uri, item: MediaItem?) {
 
 @Composable
 private fun DetailRow(icon: ImageVector, title: String, subtitle: String?, onClick: (() -> Unit)? = null) {
-    Row(verticalAlignment = Alignment.Top, modifier = if (onClick != null) Modifier.fillMaxWidth().padding(vertical = 2.dp).let { m -> m } else Modifier.fillMaxWidth()) {
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(22.dp))
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
@@ -239,10 +247,12 @@ fun ZoomableImage(uri: Uri, cache: LruCache<Uri, ImageBitmap>, onTap: () -> Unit
     val cfg = LocalConfiguration.current
     val density = LocalDensity.current
     val maxSide = with(density) { (max(cfg.screenWidthDp, cfg.screenHeightDp).dp.toPx() * 1.6f).toInt() }.coerceIn(1024, 4096)
+    var broken by remember(uri) { mutableStateOf(false) }
     val image by produceState(cache.get(uri), uri) {
         if (value == null) value = withContext(Dispatchers.IO) {
-            runCatching { (Thumbnails.override?.invoke(uri, maxSide) ?: Images.decode(context, uri, maxSide = maxSide)).asImageBitmap() }.getOrNull()
+            runCatching { Images.decode(context, uri, maxSide = maxSide).asImageBitmap() }.getOrNull()
         }?.also { cache.put(uri, it) }
+        broken = value == null
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -250,7 +260,11 @@ fun ZoomableImage(uri: Uri, cache: LruCache<Uri, ImageBitmap>, onTap: () -> Unit
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val cw = constraints.maxWidth.toFloat(); val ch = constraints.maxHeight.toFloat()
         val img = image
-        if (img == null) { CircularProgressIndicator(color = Color.White); return@BoxWithConstraints }
+        if (img == null) {
+            if (broken) Icon(AppIcons.BrokenImage, "This picture can't be shown", tint = Color.White, modifier = Modifier.size(56.dp))
+            else CircularProgressIndicator(color = Color.White)
+            return@BoxWithConstraints
+        }
         val aspect = img.width.toFloat() / img.height
         val fitW = min(cw, ch * aspect); val fitH = fitW / aspect
         fun clamp(o: Offset, s: Float) = Offset(
@@ -268,16 +282,18 @@ fun ZoomableImage(uri: Uri, cache: LruCache<Uri, ImageBitmap>, onTap: () -> Unit
                         do {
                             val ev = awaitPointerEvent()
                             val pressed = ev.changes.count { it.pressed }
-                            if (pressed >= 2 || scale > 1.01f) {
+                            val middle = ev.calculateCentroid(useCurrent = true)
+                            // There is no middle, only a position without numbers, once the last finger is up.
+                            if ((pressed >= 2 || scale > 1.01f) && middle.isSpecified) {
                                 val z = ev.calculateZoom()
                                 val pan = ev.calculatePan()
-                                val c = ev.calculateCentroid(useCurrent = true) - Offset(cw / 2, ch / 2)
+                                val c = middle - Offset(cw / 2, ch / 2)
                                 val ns = (scale * z).coerceIn(1f, 8f)
                                 val k = ns / scale
                                 offset = clamp(c * (1 - k) + offset * k + pan, ns)
                                 scale = ns
                                 onZoom(scale > 1.01f)
-                                if (pressed >= 2 || scale > 1.01f) ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
                                 if (z != 1f || pan.getDistance() > 1f) moved = true
                             } else if (ev.changes.any { (it.position - down.position).getDistance() > viewConfiguration.touchSlop }) {
                                 moved = true

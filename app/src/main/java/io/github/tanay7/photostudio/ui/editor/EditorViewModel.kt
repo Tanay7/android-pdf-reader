@@ -12,14 +12,12 @@ import io.github.tanay7.photostudio.core.SaveFormat
 import io.github.tanay7.photostudio.engine.AspectPreset
 import io.github.tanay7.photostudio.engine.AutoEnhance
 import io.github.tanay7.photostudio.engine.BrushStroke
-import io.github.tanay7.photostudio.engine.CancelToken
 import io.github.tanay7.photostudio.engine.DrawLayer
 import io.github.tanay7.photostudio.engine.EditState
 import io.github.tanay7.photostudio.engine.GeometryMath
 import io.github.tanay7.photostudio.engine.History
 import io.github.tanay7.photostudio.engine.ImageLayer
 import io.github.tanay7.photostudio.engine.Layer
-import io.github.tanay7.photostudio.engine.NRect
 import io.github.tanay7.photostudio.engine.OutputSpec
 import io.github.tanay7.photostudio.engine.Retouch
 import io.github.tanay7.photostudio.engine.RetouchStroke
@@ -41,13 +39,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.min
 
@@ -84,6 +79,8 @@ data class EditorUi(
     val error: String? = null,
     val name: String = "",
     val mime: String? = null,
+    /** A moving GIF or WebP: only its first picture is edited, so it can't be replaced without losing the others. */
+    val animated: Boolean = false,
     /** The original's size, as displayed. */
     val origW: Int = 0,
     val origH: Int = 0,
@@ -102,7 +99,6 @@ data class EditorUi(
     val saving: Boolean = false,
     val progress: Float = 0f,
     val message: String? = null,
-    val saved: Uri? = null,
     /** The edit as last saved: leaving with anything else asks first. */
     val savedState: EditState = EditState(),
 ) {
@@ -134,40 +130,36 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val requests = MutableStateFlow<Pair<EditState, Boolean>?>(null)
     private var nextId = 1L
     private var saveJob: Job? = null
+    /** The picture as it was before a save wrote over it; null while it hasn't been. */
+    private var original: File? = null
 
     init {
+        // One render at a time. While it runs only the newest request waits (a StateFlow holds one value), so dragging a
+        // slider never queues up work, and the picture always ends on the slider's last position.
         viewModelScope.launch(render) {
-            requests.collectLatest { r ->
-                val e = engine ?: return@collectLatest
-                if (r == null) return@collectLatest
-                val token = CancelToken()
-                val handle = kotlin.coroutines.coroutineContext.job.invokeOnCompletion { token.cancel() }
-                try {
-                    _frame.value = e.render(r.first, r.second, token)
-                } catch (_: CancellationException) {
-                } finally {
-                    handle.dispose()
-                }
+            requests.collect { r ->
+                val e = engine
+                if (r != null && e != null) _frame.value = e.render(r.first, r.second)
             }
         }
     }
 
-    /** Opens [u] (once per screen). [preview] lets tests hand in a picture. */
-    fun open(u: Uri, mime: String?, previewMaxSide: Int, preview: Bitmap? = null) {
+    override fun onCleared() { original?.delete() }
+
+    /** Opens [u] (once per screen). */
+    fun open(u: Uri, mime: String?, previewMaxSide: Int) {
         if (uri == u) return
         uri = u
         val saved = settings.int("retouch_tool", 0)
         viewModelScope.launch {
             try {
                 val (bmp, name, probe) = withContext(Dispatchers.IO) {
-                    val b = preview ?: Images.decode(context, u, maxSide = previewMaxSide)
-                    val p = if (preview != null) Images.Probe(b.width, b.height, mime) else Images.probe(context, u)
-                    Triple(b, if (preview != null) "Sample.jpg" else Images.displayName(context, u), p)
+                    Triple(Images.decode(context, u, maxSide = previewMaxSide), Images.displayName(context, u), Images.probe(context, u))
                 }
                 engine = PreviewEngine(bmp)
                 _ui.update {
                     it.copy(
-                        loading = false, name = name, mime = mime ?: probe.mime, origW = max(1, probe.width), origH = max(1, probe.height),
+                        loading = false, name = name, mime = probe.mime ?: mime, animated = probe.animated, origW = max(1, probe.width), origH = max(1, probe.height),
                         previewW = bmp.width, previewH = bmp.height, retouch = it.retouch.copy(tool = RetouchTool.entries.getOrElse(saved) { RetouchTool.Heal }),
                     )
                 }
@@ -239,19 +231,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return GeometryMath.frameSize(u.previewW, u.previewH, s.geometry)
     }
 
-    /** A quarter turn of the picture as the user sees it (so with one flip on, the frame turns the other way). */
-    private fun turned(s: EditState, clockwise: Boolean): EditState {
-        val g = s.geometry
-        val c = g.crop
-        val oneFlip = g.flipH != g.flipV
-        val dq = if (clockwise != oneFlip) 1 else 3
-        val crop = if (clockwise) NRect(1 - c.bottom, c.left, 1 - c.top, c.right) else NRect(c.top, 1 - c.right, c.bottom, 1 - c.left)
-        return s.copy(geometry = g.copy(quarterTurns = (g.quarterTurns + dq) % 4, crop = crop), layers = s.layers.map { turnLayer(it, clockwise) })
-    }
+    /** A quarter turn of the picture as the user sees it, with its layers. */
+    private fun turned(s: EditState, clockwise: Boolean): EditState =
+        s.copy(geometry = GeometryMath.turned(s.geometry, clockwise), layers = s.layers.map { turnLayer(it, clockwise) })
 
+    /** The picture as the user sees it mirrored, with its layers. */
     private fun flipped(s: EditState, horizontal: Boolean): EditState {
-        val g = s.geometry; val c = g.crop
-        val crop = if (horizontal) NRect(1 - c.right, c.top, 1 - c.left, c.bottom) else NRect(c.left, 1 - c.bottom, c.right, 1 - c.top)
         val layers = s.layers.map { l ->
             if (l is DrawLayer) l.copy(strokes = l.strokes.map { st ->
                 BrushStroke(st.kind, st.color, st.size, st.opacity, FloatArray(st.points.size) { i ->
@@ -262,7 +247,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 l.withCommon(transform = if (horizontal) t.copy(cx = 1 - t.cx, rotation = -t.rotation) else t.copy(cy = 1 - t.cy, rotation = -t.rotation))
             }
         }
-        return s.copy(geometry = if (horizontal) g.copy(flipH = !g.flipH, crop = crop) else g.copy(flipV = !g.flipV, crop = crop), layers = layers)
+        return s.copy(geometry = GeometryMath.flipped(s.geometry, horizontal), layers = layers)
     }
 
     fun turn(clockwise: Boolean) {
@@ -422,7 +407,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var thumbsKey: Any? = null
     private fun refreshThumbs() {
         val e = engine ?: return
-        val key = _ui.value.state.let { it.geometry to it.retouch.size }
+        val key = _ui.value.state.let { it.geometry to it.retouch }
         if (key == thumbsKey && _thumbs.value.isNotEmpty()) return
         thumbsKey = key
         viewModelScope.launch(render) {
@@ -433,7 +418,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // Saving -----------------------------------------------------------------------------------------------------
 
-    fun defaultFormat(): SaveFormat = SaveFormat.entries.getOrNull(settings.int("format", -1)) ?: SaveFormat.forMime(_ui.value.mime)
+    private fun defaultFormat(): SaveFormat = SaveFormat.entries.getOrNull(settings.int("format", -1)) ?: SaveFormat.forMime(_ui.value.mime)
     fun lastOptions() = SaveOptions(
         format = defaultFormat(), quality = settings.int("quality", 92), maxKb = settings.int("max_kb", 0),
         keepMetadata = settings.bool("keep_meta", true), removeLocation = settings.bool("strip_gps", false),
@@ -447,21 +432,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val s = _ui.value.state
         _ui.update { it.copy(saving = true, progress = 0f) }
         saveJob = viewModelScope.launch(Dispatchers.Default) {
-            val token = CancelToken()
+            val name = "${Images.baseName(_ui.value.name)}_edited.${o.format.ext}"
+            val file = File(Images.sharedDir(context), name)
             try {
-                val bmp = Exporter(context).render(src, s, { overlays[it] }, token) { p -> _ui.update { it.copy(progress = p) } }
-                val base = Images.baseName(_ui.value.name)
-                val name = "${base}_edited.${o.format.ext}"
-                val file = File(Images.sharedDir(context), name)
+                val from = original?.let(Uri::fromFile) ?: src
+                val bmp = Exporter(context).render(from, s, { overlays[it] }) { p -> _ui.update { it.copy(progress = p) } }
                 val written = if (o.maxKb > 0) Images.encodeWithin(bmp, o.format, o.quality, o.maxKb * 1024L, file) else { Images.encode(bmp, o.format, o.quality, file); bmp }
-                if (o.keepMetadata) Images.copyMetadata(context, src, file, o.format, o.removeLocation, written.width, written.height)
+                if (o.keepMetadata) Images.copyMetadata(context, from, file, o.format, o.removeLocation, written.width, written.height)
                 else Images.copyMetadata(context, null, file, o.format, true, written.width, written.height)
                 val out: Uri = withContext(Dispatchers.IO) {
                     when (target) {
                         SaveTarget.Copy -> Images.saveToGallery(context, file, name, o.format)
                         SaveTarget.Share -> Images.shareUri(context, file)
-                        is SaveTarget.To -> { Images.writeTo(context, target.uri, file); target.uri }
-                        SaveTarget.Replace -> { Images.writeTo(context, src, file); src }
+                        is SaveTarget.To -> { writeOver(target.uri, file); target.uri }
+                        SaveTarget.Replace -> { writeOver(src, file); src }
                     }
                 }
                 val msg = when (target) {
@@ -470,12 +454,29 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     is SaveTarget.To -> "Saved · ${Images.formatBytes(file.length())}"
                     SaveTarget.Replace -> "Original replaced · ${Images.formatBytes(file.length())}"
                 }
-                _ui.update { it.copy(saving = false, progress = 1f, message = msg, saved = out, savedState = s) }
+                _ui.update { it.copy(saving = false, progress = 1f, message = msg, savedState = if (target == SaveTarget.Share) it.savedState else s) }
                 withContext(Dispatchers.Main) { onDone(out) }
             } catch (e: Throwable) {
                 _ui.update { it.copy(saving = false, message = "Couldn't save: ${e.message ?: e.javaClass.simpleName}") }
                 withContext(Dispatchers.Main) { onDone(null) }
+            } finally {
+                if (target != SaveTarget.Share) file.delete()
             }
+        }
+    }
+
+    /**
+     * Writes [file] over what is at [to]. The editor stays open after a save, and the next one must start from the
+     * picture as it was, not from the edited one: so it is copied first (also for Save as, whose file can be the picture
+     * itself under another address). If writing the original fails halfway, for lack of space say, it is put back.
+     */
+    private fun writeOver(to: Uri, file: File) {
+        val kept = original ?: Images.keepOriginal(context, uri!!).also { original = it }
+        try {
+            Images.writeTo(context, to, file)
+        } catch (e: Exception) {
+            if (to == uri) runCatching { Images.writeTo(context, to, kept) }
+            throw e
         }
     }
 

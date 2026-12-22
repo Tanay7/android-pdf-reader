@@ -1,6 +1,7 @@
 package io.github.tanay7.photostudio.ui.gallery
 
 import android.Manifest
+import android.app.PendingIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -143,14 +144,16 @@ private fun PicturesPane(vm: GalleryViewModel, nav: Nav) {
 
 @Composable
 private fun FavoritesPane(vm: GalleryViewModel, nav: Nav) {
-    val items by vm.items.collectAsStateWithLifecycle()
-    PhotoGridPane(vm, nav, "Favorites", items.filter { it.favorite }, ViewerSource.Favorites, emptyText = "Tap the heart on a picture to add it here.")
+    val all by vm.items.collectAsStateWithLifecycle()
+    val items = remember(all) { all.filter { it.favorite } }
+    PhotoGridPane(vm, nav, "Favorites", items, ViewerSource.Favorites, emptyText = "Tap the heart on a picture to add it here.")
 }
 
 @Composable
 fun AlbumScreen(vm: GalleryViewModel, nav: Nav, screen: Screen.Album) {
-    val items by vm.items.collectAsStateWithLifecycle()
-    PhotoGridPane(vm, nav, screen.name, items.filter { it.bucketId == screen.id }, ViewerSource.Album(screen.id), back = true)
+    val all by vm.items.collectAsStateWithLifecycle()
+    val items = remember(all, screen.id) { all.filter { it.bucketId == screen.id } }
+    PhotoGridPane(vm, nav, screen.name, items, ViewerSource.Album(screen.id), back = true)
 }
 
 /** A titled grid of pictures by date, with selection (long press), sharing, favorites and the recycle bin. */
@@ -175,8 +178,14 @@ private fun PhotoGridPane(
     var settings by remember { mutableStateOf(false) }
     val pickToEdit = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { nav.push(Screen.Editor(it)) } }
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { nav.push(Screen.Viewer(ViewerSource.Single(it), 0)) } }
-    val selecting = selected.isNotEmpty()
-    val chosen = items.filter { it.id in selected }
+    // Only pictures that are still there: one can be deleted elsewhere while it is selected.
+    val chosen = remember(items, selected) { if (selected.isEmpty()) emptyList() else items.filter { it.id in selected } }
+    val selecting = chosen.isNotEmpty()
+    /** Asks Android for [request] of the selected pictures, and deselects those it was done for. */
+    fun change(request: (List<MediaItem>) -> PendingIntent) {
+        val part = vm.batch(chosen)
+        actions.requestConsent(request(part)) { ok -> if (ok) selected = selected - part.map { it.id }.toSet() }
+    }
     androidx.activity.compose.BackHandler(enabled = selecting) { selected = emptySet() }
 
     Scaffold(
@@ -184,16 +193,16 @@ private fun PhotoGridPane(
         topBar = {
             if (selecting) {
                 TopAppBar(
-                    title = { Text("${selected.size} selected") },
+                    title = { Text("${chosen.size} selected") },
                     navigationIcon = { IconButton({ selected = emptySet() }) { Icon(AppIcons.Close, "Cancel selection") } },
                     actions = {
-                        IconButton({ selected = if (selected.size == items.size) emptySet() else items.map { it.id }.toSet() }) { Icon(AppIcons.SelectAll, "Select all") }
+                        IconButton({ selected = if (chosen.size == items.size) emptySet() else items.map { it.id }.toSet() }) { Icon(AppIcons.SelectAll, "Select all") }
                         IconButton({ actions.share(chosen.map { it.uri }, "image/*") }) { Icon(AppIcons.Share, "Share") }
                         IconButton({
                             val fav = !chosen.all { it.favorite }
-                            actions.requestConsent(vm.favoriteRequest(chosen, fav)) { if (it) selected = emptySet() }
+                            change { vm.favoriteRequest(it, fav) }
                         }) { Icon(if (chosen.all { it.favorite }) AppIcons.FavoriteFilled else AppIcons.Favorite, "Favorite") }
-                        IconButton({ actions.requestConsent(vm.trashRequest(chosen)) { if (it) selected = emptySet() } }) { Icon(AppIcons.Delete, "Move to recycle bin") }
+                        IconButton({ change { vm.trashRequest(it) } }) { Icon(AppIcons.Delete, "Move to recycle bin") }
                     },
                 )
             } else {
@@ -278,11 +287,17 @@ fun PhotoGrid(
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val out = ArrayList<GridRow>(items.size + 64)
+        var day: LocalDate? = null
         var last: String? = null
         items.forEachIndexed { i, it ->
             if (showHeaders) {
-                val label = dateLabel(Instant.ofEpochMilli(it.date).atZone(zone).toLocalDate(), today, byMonth)
-                if (label != last) { out += Header(label); last = label }
+                // Written out once a day, not once a picture: with thousands of them that is most of the work.
+                val date = Instant.ofEpochMilli(it.date).atZone(zone).toLocalDate()
+                if (date != day) {
+                    day = date
+                    val label = dateLabel(date, today, byMonth)
+                    if (label != last) { out += Header(label); last = label }
+                }
             }
             out += Cell(i, it)
         }
@@ -330,7 +345,7 @@ fun PhotoGrid(
 @Composable
 private fun GridCell(item: MediaItem, sizePx: Int, isSelected: Boolean, selecting: Boolean, badge: String?, onClick: () -> Unit, onLongClick: () -> Unit) {
     Box(Modifier.aspectRatio(1f).combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
-        Thumbnail(item.uri, sizePx, Modifier.fillMaxSize().then(if (isSelected) Modifier.padding(10.dp).clip(RoundedCornerShape(10.dp)) else Modifier))
+        Thumbnail(item, sizePx, Modifier.fillMaxSize().then(if (isSelected) Modifier.padding(10.dp).clip(RoundedCornerShape(10.dp)) else Modifier))
         if (selecting) {
             Icon(
                 if (isSelected) AppIcons.CheckCircle else AppIcons.Unchecked, null,
@@ -341,7 +356,6 @@ private fun GridCell(item: MediaItem, sizePx: Int, isSelected: Boolean, selectin
         if (item.favorite && !selecting) Icon(AppIcons.FavoriteFilled, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(5.dp).size(16.dp))
         val kind = badge ?: when {
             item.mime.contains("gif") -> "GIF"
-            item.mime.contains("heic") || item.mime.contains("heif") -> null
             item.mime.contains("dng") || item.mime.contains("raw") -> "RAW"
             else -> null
         }
@@ -356,7 +370,7 @@ private fun AlbumsPane(vm: GalleryViewModel, nav: Nav) {
     val items by vm.items.collectAsStateWithLifecycle()
     val access by vm.access.collectAsStateWithLifecycle()
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val favorites = items.filter { it.favorite }
+    val favorites = remember(items) { items.filter { it.favorite } }
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = { LargeTopAppBar(title = { Text("Albums") }, scrollBehavior = scroll) },
@@ -389,7 +403,7 @@ private fun AlbumsPane(vm: GalleryViewModel, nav: Nav) {
 private fun AlbumCard(name: String, count: Int?, cover: MediaItem?, px: Int, icon: ImageVector? = null, onClick: () -> Unit) {
     Column(Modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-            if (cover != null) Thumbnail(cover.uri, px, Modifier.fillMaxSize())
+            if (cover != null) Thumbnail(cover, px, Modifier.fillMaxSize())
             if (icon != null) {
                 Icon(icon, null, tint = if (cover != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(if (cover != null) Alignment.TopEnd else Alignment.Center).padding(10.dp).size(if (cover != null) 20.dp else 40.dp))
@@ -407,7 +421,13 @@ fun RecycleBinScreen(vm: GalleryViewModel, nav: Nav) {
     val actions = LocalActions.current
     var selected by remember { mutableStateOf(setOf<Long>()) }
     LaunchedEffect(Unit) { vm.loadTrash() }
-    val chosen = trash.filter { it.id in selected }.ifEmpty { trash }
+    androidx.activity.compose.BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
+    // With nothing selected the buttons are for all of it; a selection whose pictures are gone is not that.
+    val chosen = if (selected.isEmpty()) trash else trash.filter { it.id in selected }
+    fun change(request: (List<MediaItem>) -> PendingIntent) {
+        if (chosen.isEmpty()) { selected = emptySet(); vm.loadTrash(); return }
+        actions.requestConsent(request(vm.batch(chosen))) { ok -> if (ok) selected = emptySet(); vm.loadTrash() }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -415,10 +435,10 @@ fun RecycleBinScreen(vm: GalleryViewModel, nav: Nav) {
                 navigationIcon = { IconButton({ if (selected.isNotEmpty()) selected = emptySet() else nav.pop() }) { Icon(if (selected.isNotEmpty()) AppIcons.Close else AppIcons.Back, "Back") } },
                 actions = {
                     if (trash.isNotEmpty()) {
-                        TextButton({ actions.requestConsent(vm.trashRequest(chosen, trash = false)) { selected = emptySet(); vm.loadTrash() } }) {
+                        TextButton({ change { vm.trashRequest(it, trash = false) } }) {
                             Text(if (selected.isEmpty()) "Restore all" else "Restore")
                         }
-                        TextButton({ actions.requestConsent(vm.deleteRequest(chosen)) { selected = emptySet(); vm.loadTrash() } }) {
+                        TextButton({ change { vm.deleteRequest(it) } }) {
                             Text(if (selected.isEmpty()) "Empty" else "Delete", color = MaterialTheme.colorScheme.error)
                         }
                     }

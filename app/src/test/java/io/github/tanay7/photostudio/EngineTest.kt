@@ -1,11 +1,15 @@
 package io.github.tanay7.photostudio
 
 import io.github.tanay7.photostudio.engine.Adjustments
+import io.github.tanay7.photostudio.core.Images
+import io.github.tanay7.photostudio.core.SaveFormat
 import io.github.tanay7.photostudio.engine.Art
 import io.github.tanay7.photostudio.engine.ArtEffect
 import io.github.tanay7.photostudio.engine.AutoEnhance
+import io.github.tanay7.photostudio.engine.Blur
 import io.github.tanay7.photostudio.engine.ColorBand
 import io.github.tanay7.photostudio.engine.ColorGrading
+import io.github.tanay7.photostudio.engine.CropHandle
 import io.github.tanay7.photostudio.engine.CurvePoint
 import io.github.tanay7.photostudio.engine.Curves
 import io.github.tanay7.photostudio.engine.EditState
@@ -26,7 +30,6 @@ import io.github.tanay7.photostudio.engine.Levels
 import io.github.tanay7.photostudio.engine.LevelsSet
 import io.github.tanay7.photostudio.engine.NRect
 import io.github.tanay7.photostudio.engine.OutputSpec
-import io.github.tanay7.photostudio.engine.Pass
 import io.github.tanay7.photostudio.engine.PassEnv
 import io.github.tanay7.photostudio.engine.Pipeline
 import io.github.tanay7.photostudio.engine.Retouch
@@ -36,6 +39,7 @@ import io.github.tanay7.photostudio.engine.SizePresets
 import io.github.tanay7.photostudio.engine.TonePlanes
 import io.github.tanay7.photostudio.engine.ArraySource
 import io.github.tanay7.photostudio.engine.ToneCurves
+import io.github.tanay7.photostudio.render.Exporter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -54,7 +58,7 @@ class EngineTest {
 
     private fun render(s: EditState, src: IntArray = photo, rw: Int = w, rh: Int = h): IntArray {
         val passes = Pipeline.passes(s) { p -> TonePlanes.build(ArraySource(src, rw, rh), p.needsLarge, p.needsMid, p.needsHaze) }
-        return InMemoryRunner(rw, rh).run(passes, src, null).copyOf()
+        return InMemoryRunner(rw, rh).run(passes, src).copyOf()
     }
 
     /** Runs passes in bands of [band] rows with padding, as the export does, to compare with the in-memory result. */
@@ -62,7 +66,7 @@ class EngineTest {
         val passes = Pipeline.passes(s) { p -> TonePlanes.build(ArraySource(photo, w, h), p.needsLarge, p.needsMid, p.needsHaze) }
         var input = photo.copyOf()
         for (p in passes) {
-            val env = PassEnv(w, h, null)
+            val env = PassEnv(w, h)
             p.prepare(ArraySource(input, w, h), env)
             val out = IntArray(w * h)
             val pad = p.pad(env)
@@ -192,78 +196,165 @@ class EngineTest {
         assertTrue(SizePresets.all.map { it.id }.toSet().size == SizePresets.all.size)
     }
 
-    /** Contact sheets for review, in app/build/engine-previews (not assertions). */
-    @Test fun writeContactSheets() {
-        val out = File("build/engine-previews").apply { mkdirs() }
-        val sources = listOfNotNull(photo to (w to h), loadJpeg("/tmp/samples/fruits.jpg"))
-        for ((n, src) in sources.withIndex()) {
-            val (sw, sh) = src.second
-            sheet(File(out, "filters_$n.png"), Filters.all.map { it.name to EditState(filter = FilterChoice(it.id)) }, src.first, sw, sh)
-            val looks = listOf(
-                "Original" to EditState(),
-                "Auto" to EditState(adjust = AutoEnhance.suggest(src.first, sw, sh)),
-                "Exposure +" to EditState(adjust = Adjustments(exposure = 0.35f)),
-                "Contrast +" to EditState(adjust = Adjustments(contrast = 0.6f)),
-                "Highlights −" to EditState(adjust = Adjustments(highlights = -0.8f)),
-                "Shadows +" to EditState(adjust = Adjustments(shadows = 0.8f)),
-                "Whites +" to EditState(adjust = Adjustments(whites = 0.7f)),
-                "Blacks −" to EditState(adjust = Adjustments(blacks = -0.7f)),
-                "Saturation +" to EditState(adjust = Adjustments(saturation = 0.6f)),
-                "Vibrance +" to EditState(adjust = Adjustments(vibrance = 0.8f)),
-                "Warmth +" to EditState(adjust = Adjustments(temperature = 0.6f)),
-                "Tint +" to EditState(adjust = Adjustments(tint = 0.6f)),
-                "Hue" to EditState(adjust = Adjustments(hue = 0.3f)),
-                "Clarity +" to EditState(adjust = Adjustments(clarity = 0.8f)),
-                "Dehaze +" to EditState(adjust = Adjustments(dehaze = 0.7f)),
-                "Sharpen" to EditState(adjust = Adjustments(sharpness = 0.8f)),
-                "Denoise" to EditState(adjust = Adjustments(noiseReduction = 0.8f)),
-                "Vignette" to EditState(adjust = Adjustments(vignette = 0.7f)),
-                "Grain" to EditState(adjust = Adjustments(grain = 0.7f)),
-                "Fade" to EditState(adjust = Adjustments(fade = 0.7f)),
-                "HSL blue→teal" to EditState(hsl = HslMix().with(ColorBand.Blue, HslAdjust(hue = -0.6f, saturation = 0.4f))),
-                "Grading" to EditState(grading = ColorGrading(shadows = GradeTone(200f, 0.6f), highlights = GradeTone(35f, 0.5f))),
-                "Levels" to EditState(levels = LevelsSet(rgb = Levels(inBlack = 0.1f, inWhite = 0.85f, gamma = 1.3f))),
-                "Curves S" to EditState(curves = Curves(master = listOf(CurvePoint(0f, 0f), CurvePoint(0.25f, 0.18f), CurvePoint(0.75f, 0.84f), CurvePoint(1f, 1f)))),
-            )
-            sheet(File(out, "adjust_$n.png"), looks, src.first, sw, sh)
-            val effects = ArtEffect.entries.drop(1).map { it.label to EditState(effects = Effects(art = Art(it, if (it == ArtEffect.Invert || it == ArtEffect.Duotone) 1f else 0.5f))) } +
-                listOf(
-                    "Radial blur" to EditState(effects = Effects(focus = FocusBlur(FocusMode.Radial, strength = 0.8f))),
-                    "Tilt-shift" to EditState(effects = Effects(focus = FocusBlur(FocusMode.Linear, cy = 0.6f, size = 0.1f, strength = 0.8f))),
-                )
-            sheet(File(out, "effects_$n.png"), effects, src.first, sw, sh)
-            sheet(File(out, "crop_$n.png"), listOf("Crop" to EditState(geometry = Geometry(crop = NRect(0.1f, 0.1f, 0.6f, 0.9f)))), src.first, sw, sh)
+    /** A blur of a plain color is that color, at every radius: each pass used to darken it a little. */
+    @Test fun blurKeepsPlainColors() {
+        for (c in intArrayOf(-1, 0xFF808080.toInt(), 0xFF000000.toInt(), 0x80FEDC01.toInt())) for (r in intArrayOf(1, 2, 7, 40, 300)) {
+            val px = IntArray(60 * 40) { c }
+            assertTrue("radius $r of ${Integer.toHexString(c)}", Blur.argb(px, 60, 40, r).all { it == c })
+            Blur.argbRegion(px, 60, 40, r)
+            assertTrue("region, radius $r of ${Integer.toHexString(c)}", px.all { it == c })
         }
     }
 
-    private fun sheet(file: File, looks: List<Pair<String, EditState>>, src: IntArray, sw: Int, sh: Int) {
+    /** White and black stay so through a filter's color tables (a black-and-white one made white 254). */
+    @Test fun filterMathKeepsWhiteAndBlack() {
+        val ends = intArrayOf(-1, 0xFF000000.toInt())
+        assertArrayEquals(ends, render(EditState(filter = FilterChoice("mono")), ends, 2, 1))
+        assertArrayEquals(ends, render(EditState(adjust = Adjustments(saturation = 0.5f, hue = 0.3f)), ends, 2, 1))
+    }
+
+    /** A picture turned by up to 45 degrees still covers its frame, however long it is. */
+    @Test fun straightenedPanoramasCoverTheFrame() {
+        for ((fw, fh) in listOf(1200f to 800f, 12000f to 600f, 300f to 9000f, 20000f to 200f)) for (a in floatArrayOf(-45f, -12f, 3f, 45f)) {
+            val quad = GeometryMath.warpQuad(fw, fh, Geometry(straighten = a, perspectiveH = 0.5f))
+            assertEquals("$fw × $fh at $a", 1f, GeometryMath.coverScale(quad, fw, fh), 1e-3f)
+        }
+    }
+
+    /** Turning and mirroring happen to the picture as it is seen: straightening, perspective and crop go with it. */
+    @Test fun turnsAndFlipsMoveTheWholeEdit() {
+        val g0 = Geometry(straighten = 9f, perspectiveH = 0.6f, perspectiveV = -0.3f, crop = NRect(0.1f, 0.2f, 0.7f, 0.9f))
+        val starts = listOf(g0, GeometryMath.flipped(g0, true), GeometryMath.flipped(g0, false), GeometryMath.turned(g0, true))
+        val pw = 900; val ph = 600
+        for (g in starts) {
+            val (fw, fh) = GeometryMath.frameSize(pw, ph, g)
+            val was = GeometryMath.toOutput(pw, ph, g, 1f)
+            val cw = g.crop.width * fw; val ch = g.crop.height * fh
+            fun check(name: String, n: Geometry, move: (Float, Float) -> Pair<Float, Float>) {
+                val now = GeometryMath.toOutput(pw, ph, n, 1f)
+                for ((x, y) in listOf(0f to 0f, 900f to 0f, 450f to 300f, 120f to 510f)) {
+                    val a = GeometryMath.map(was, x, y); val b = GeometryMath.map(now, x, y); val (ex, ey) = move(a[0], a[1])
+                    assertEquals("$name x", ex, b[0], 0.2f); assertEquals("$name y", ey, b[1], 0.2f)
+                }
+            }
+            check("right", GeometryMath.turned(g, true)) { x, y -> ch - y to x }
+            check("left", GeometryMath.turned(g, false)) { x, y -> y to cw - x }
+            check("mirror", GeometryMath.flipped(g, true)) { x, y -> cw - x to y }
+            check("upside down", GeometryMath.flipped(g, false)) { x, y -> x to ch - y }
+        }
+    }
+
+    /** Crops stay inside the picture, whatever its shape and wherever the frame is dragged (rounding used to throw). */
+    @Test fun cropsStayInsideThePicture() {
+        fun inside(c: NRect, what: String) = assertTrue("$what: $c", c.left >= 0f && c.top >= 0f && c.right <= 1.0001f && c.bottom <= 1.0001f && c.width > 0f && c.height > 0f)
+        for (fw in 1..400 step 7) for (fh in 1..400 step 3) {
+            inside(GeometryMath.cropForAspect(fw, fh, fw.toFloat() / fh), "$fw × $fh as it is")
+            inside(GeometryMath.cropForAspect(fw, fh, 16f / 9f, NRect(0.9f, 0.9f, 1f, 1f)), "$fw × $fh as 16:9")
+        }
+        val rnd = kotlin.random.Random(3)
+        val shapes = listOf(1080 to 30000, 30000 to 400, 1000 to 1000, 4000 to 3000)
+        repeat(20000) {
+            val (fw, fh) = shapes[it % shapes.size]
+            val aspect = listOf(null, 1f, 16f / 9f, 3f / 4f)[rnd.nextInt(4)]
+            var c = GeometryMath.cropForAspect(fw, fh, aspect ?: 1.3f, NRect(rnd.nextFloat(), rnd.nextFloat(), 1f, 1f))
+            for (h in CropHandle.entries.shuffled(rnd).take(3)) {
+                c = GeometryMath.resizeCrop(c, h, rnd.nextFloat() * 3 - 1.5f, rnd.nextFloat() * 3 - 1.5f, aspect?.let { a -> a * fh / fw })
+                inside(c, "$fw × $fh, $h, aspect $aspect")
+            }
+        }
+    }
+
+    /** End points moved in along the diagonal leave a curve flat beyond them: that changes the picture. */
+    @Test fun aCurveWithItsEndsMovedInIsNotIdentity() {
+        assertTrue(Curves().isIdentity)
+        assertTrue(Curves(master = listOf(CurvePoint(0f, 0f), CurvePoint(0.4f, 0.4f), CurvePoint(1f, 1f))).isIdentity)
+        val cut = Curves(master = listOf(CurvePoint(0.2f, 0.2f), CurvePoint(0.8f, 0.8f)))
+        assertTrue(!cut.isIdentity)
+        assertEquals(51, render(EditState(curves = cut), intArrayOf(0xFF000000.toInt()), 1, 1)[0] and 0xFF)
+        // Points at the same place, as after a tap right beside another, still make a table.
+        assertEquals(256, ToneCurves.lut(listOf(CurvePoint(0f, 0f), CurvePoint(0f, 0.8f), CurvePoint(1f, 1f))).size)
+    }
+
+    /** A percentage is of the original, not of the smaller copy decoded for it (25% used to save 9%). */
+    @Test fun percentagesAreOfTheOriginal() {
+        for (p in SizePresets.percents) {
+            val s = EditState(output = OutputSpec(scalePercent = p))
+            val want = Exporter.outputSize(4000, 3000, s)
+            assertEquals(4000 * p / 100 to 3000 * p / 100, want)
+            val k = minOf(1f, p / 100f * 1.5f) // what the export decodes for it
+            assertEquals("$p%", want, Exporter.savedSize(4000, 3000, s, (4000 * k).toInt(), (3000 * k).toInt()))
+        }
+        // Too big for the memory: what could be rendered is saved, not enlarged.
+        assertEquals(2000 to 1500, Exporter.savedSize(4000, 3000, EditState(), 2000, 1500))
+        assertEquals(1080 to 1350, Exporter.savedSize(4000, 3000, EditState(output = OutputSpec(width = 1080, height = 1350)), 900, 700))
+    }
+
+    /** Names from other apps become safe file names, and only a format the name fits may replace the original. */
+    @Test fun savedNamesAndFormats() {
+        assertEquals("IMG_1", Images.baseName("IMG_1.jpg"))
+        assertEquals("_.._databases_x", Images.baseName("../../databases/x.png"))
+        assertEquals("Photo", Images.baseName(".png"))
+        assertEquals(59, Images.baseName("a".repeat(59) + "😀.jpg").length) // no half of a sign
+        assertTrue(SaveFormat.Jpeg.holds("image/jpeg") && SaveFormat.Jpeg.holds("image/jpg") && SaveFormat.Png.holds("image/PNG") && SaveFormat.Heif.holds("image/heif"))
+        for (m in listOf("image/x-adobe-dng", "image/gif", "image/bmp", "image/*", null)) assertTrue("$m", SaveFormat.entries.none { it.holds(m) })
+    }
+
+    /** Every look drawn once, as contact sheets for review in app/build/engine-previews. */
+    @Test fun writeContactSheets() {
+        val out = File("build/engine-previews").apply { mkdirs() }
+        sheet(File(out, "filters.png"), Filters.all.map { it.name to EditState(filter = FilterChoice(it.id)) })
+        val looks = listOf(
+            "Original" to EditState(),
+            "Auto" to EditState(adjust = AutoEnhance.suggest(photo, w, h)),
+            "Exposure +" to EditState(adjust = Adjustments(exposure = 0.35f)),
+            "Contrast +" to EditState(adjust = Adjustments(contrast = 0.6f)),
+            "Highlights −" to EditState(adjust = Adjustments(highlights = -0.8f)),
+            "Shadows +" to EditState(adjust = Adjustments(shadows = 0.8f)),
+            "Whites +" to EditState(adjust = Adjustments(whites = 0.7f)),
+            "Blacks −" to EditState(adjust = Adjustments(blacks = -0.7f)),
+            "Saturation +" to EditState(adjust = Adjustments(saturation = 0.6f)),
+            "Vibrance +" to EditState(adjust = Adjustments(vibrance = 0.8f)),
+            "Warmth +" to EditState(adjust = Adjustments(temperature = 0.6f)),
+            "Tint +" to EditState(adjust = Adjustments(tint = 0.6f)),
+            "Hue" to EditState(adjust = Adjustments(hue = 0.3f)),
+            "Clarity +" to EditState(adjust = Adjustments(clarity = 0.8f)),
+            "Dehaze +" to EditState(adjust = Adjustments(dehaze = 0.7f)),
+            "Sharpen" to EditState(adjust = Adjustments(sharpness = 0.8f)),
+            "Denoise" to EditState(adjust = Adjustments(noiseReduction = 0.8f)),
+            "Vignette" to EditState(adjust = Adjustments(vignette = 0.7f)),
+            "Grain" to EditState(adjust = Adjustments(grain = 0.7f)),
+            "Fade" to EditState(adjust = Adjustments(fade = 0.7f)),
+            "HSL blue→teal" to EditState(hsl = HslMix().with(ColorBand.Blue, HslAdjust(hue = -0.6f, saturation = 0.4f))),
+            "Grading" to EditState(grading = ColorGrading(shadows = GradeTone(200f, 0.6f), highlights = GradeTone(35f, 0.5f))),
+            "Levels" to EditState(levels = LevelsSet(rgb = Levels(inBlack = 0.1f, inWhite = 0.85f, gamma = 1.3f))),
+            "Curves S" to EditState(curves = Curves(master = listOf(CurvePoint(0f, 0f), CurvePoint(0.25f, 0.18f), CurvePoint(0.75f, 0.84f), CurvePoint(1f, 1f)))),
+        )
+        sheet(File(out, "adjust.png"), looks)
+        val effects = ArtEffect.entries.drop(1).map { it.label to EditState(effects = Effects(art = Art(it, it.usual))) } +
+            listOf(
+                "Radial blur" to EditState(effects = Effects(focus = FocusBlur(FocusMode.Radial, strength = 0.8f))),
+                "Tilt-shift" to EditState(effects = Effects(focus = FocusBlur(FocusMode.Linear, cy = 0.6f, size = 0.1f, strength = 0.8f))),
+            )
+        sheet(File(out, "effects.png"), effects)
+    }
+
+    private fun sheet(file: File, looks: List<Pair<String, EditState>>) {
         val cols = 5
         val rows = (looks.size + cols - 1) / cols
-        val img = BufferedImage(sw * cols, sh * rows, BufferedImage.TYPE_INT_ARGB)
+        val img = BufferedImage(w * cols, h * rows, BufferedImage.TYPE_INT_ARGB)
         val g = img.createGraphics()
-        g.font = g.font.deriveFont(maxOf(12f, sh / 18f))
+        g.font = g.font.deriveFont(maxOf(12f, h / 18f))
         for ((i, look) in looks.withIndex()) {
-            val px = render(look.second, src, sw, sh)
-            val x0 = (i % cols) * sw; val y0 = (i / cols) * sh
-            img.setRGB(x0, y0, sw, sh, px, 0, sw)
-            g.color = java.awt.Color(0, 0, 0, 150); g.fillRect(x0, y0, sw, g.font.size + 10)
+            val px = render(look.second)
+            val x0 = (i % cols) * w; val y0 = (i / cols) * h
+            img.setRGB(x0, y0, w, h, px, 0, w)
+            g.color = java.awt.Color(0, 0, 0, 150); g.fillRect(x0, y0, w, g.font.size + 10)
             g.color = java.awt.Color.WHITE; g.drawString(look.first, x0 + 6, y0 + g.font.size + 2)
         }
         g.dispose()
         ImageIO.write(img, "png", file)
     }
 
-    private fun loadJpeg(path: String): Pair<IntArray, Pair<Int, Int>>? {
-        val f = File(path)
-        if (!f.exists()) return null
-        val img = ImageIO.read(f) ?: return null
-        val px = img.getRGB(0, 0, img.width, img.height, null, 0, img.width)
-        return px to (img.width to img.height)
-    }
-
     private fun meanLuma(px: IntArray): Int = (px.sumOf { ColorMathLuma(it).toLong() } / px.size).toInt()
     private fun ColorMathLuma(c: Int) = io.github.tanay7.photostudio.engine.ColorMath.luma(c)
-
-    @Suppress("unused")
-    private val unusedPass: Pass? = null
 }

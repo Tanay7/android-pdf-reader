@@ -163,7 +163,7 @@ private fun CustomSizeDialog(w: Int, h: Int, current: OutputSpec, onDismiss: () 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(SizePresets.longEdges) { e ->
                         FilterChip(selected = false, onClick = {
-                            val (nw, nh) = if (w >= h) e to (e / ratio).roundToInt() else (e * ratio).roundToInt() to e
+                            val (nw, nh) = if (w >= h) e to (e / ratio).roundToInt().coerceAtLeast(1) else (e * ratio).roundToInt().coerceAtLeast(1) to e
                             onSet(OutputSpec(width = nw, height = nh, fit = FitMode.Stretch))
                         }, label = { Text("$e px") })
                     }
@@ -193,7 +193,7 @@ private fun CustomSizeDialog(w: Int, h: Int, current: OutputSpec, onDismiss: () 
 @Composable
 fun SaveDialog(vm: EditorViewModel, ui: EditorUi, canReplace: Boolean, onDismiss: () -> Unit, onSave: (SaveOptions, SaveTargetKind) -> Unit) {
     var o by remember { mutableStateOf(vm.lastOptions()) }
-    val needsAlpha = ui.state.output.saveRound || (ui.state.output.fit == FitMode.Fit && ui.state.output.backdrop == Backdrop.Transparent && ui.state.output.presetId != null) ||
+    val needsAlpha = ui.state.output.saveRound || (ui.state.output.fit == FitMode.Fit && ui.state.output.backdrop == Backdrop.Transparent && ui.state.output.width > 0) ||
         (ui.state.effects.border.radius > 0f && ui.state.effects.border.width == 0f)
     if (needsAlpha && !o.format.alpha) o = o.copy(format = SaveFormat.Png)
     val formats = SaveFormat.entries.filter { (it != SaveFormat.Heif || Images.heifEncoder) && (it != SaveFormat.Avif || Images.avifEncoder) }
@@ -218,7 +218,8 @@ fun SaveDialog(vm: EditorViewModel, ui: EditorUi, canReplace: Boolean, onDismiss
                         OutlinedButton({ onSave(o, SaveTargetKind.Share) }, Modifier.weight(1f)) { Text("Share") }
                         OutlinedButton({ onSave(o, SaveTargetKind.SaveAs) }, Modifier.weight(1f)) { Text("Save as…") }
                     }
-                    if (canReplace) TextButton({ onSave(o, SaveTargetKind.Replace) }, Modifier.fillMaxWidth()) { Text("Replace original") }
+                    // Only in the format the picture has: its name says what it is.
+                    if (canReplace && !ui.animated && o.format.holds(ui.mime)) TextButton({ onSave(o, SaveTargetKind.Replace) }, Modifier.fillMaxWidth()) { Text("Replace original") }
                 }
             }
         }

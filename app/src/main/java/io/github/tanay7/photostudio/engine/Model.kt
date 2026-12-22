@@ -135,7 +135,8 @@ data class Curves(
 
     companion object {
         val Identity = listOf(CurvePoint(0f, 0f), CurvePoint(1f, 1f))
-        fun isIdentity(p: List<CurvePoint>) = p.all { kotlin.math.abs(it.x - it.y) < 1e-4f }
+        /** Every point on the diagonal, and the ends at its ends: beyond the first and last point a curve is flat. */
+        fun isIdentity(p: List<CurvePoint>) = p.all { kotlin.math.abs(it.x - it.y) < 1e-4f } && p.any { it.x < 1e-4f } && p.any { it.x > 1f - 1e-4f }
     }
 }
 
@@ -226,7 +227,10 @@ data class FocusBlur(
 
 enum class ArtEffect(val label: String) {
     None("None"), Pixelate("Pixelate"), Halftone("Halftone"), Posterize("Posterize"), Cartoon("Cartoon"),
-    Sketch("Sketch"), Emboss("Emboss"), Glow("Glow"), Duotone("Duotone"), Invert("Invert"), Solarize("Solarize"),
+    Sketch("Sketch"), Emboss("Emboss"), Glow("Glow"), Duotone("Duotone"), Invert("Invert"), Solarize("Solarize");
+
+    /** The amount it starts with: these two replace every color, and by half they would only turn the photo gray. */
+    val usual: Float get() = if (this == Duotone || this == Invert) 1f else 0.5f
 }
 
 data class Art(val effect: ArtEffect = ArtEffect.None, val amount: Float = 0.5f, val color1: Int = 0xFF1A237E.toInt(), val color2: Int = 0xFFFFC1E3.toInt()) {

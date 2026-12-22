@@ -9,7 +9,6 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -17,8 +16,6 @@ import androidx.compose.ui.unit.sp
 
 /** System, light or dark, as chosen in Settings. */
 enum class ThemeMode(val label: String) { System("System default"), Light("Light"), Dark("Dark") }
-
-val LocalDarkTheme = staticCompositionLocalOf { false }
 
 private val Fallback = lightColorScheme(primary = Color(0xFF3E5BD8), secondary = Color(0xFF5B6386), tertiary = Color(0xFFB4436C))
 private val FallbackDark = darkColorScheme(primary = Color(0xFFB7C4FF), secondary = Color(0xFFC3C5DD), tertiary = Color(0xFFFFB1C8))
@@ -43,9 +40,7 @@ fun PhotoStudioTheme(mode: ThemeMode = ThemeMode.System, content: @Composable ()
     } catch (_: Exception) {
         if (dark) FallbackDark else Fallback
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalDarkTheme provides dark) {
-        MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
-    }
+    MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
 }
 
 /** The editor is always dark, like Samsung's and Photoshop's: nothing competes with the photo. */
@@ -59,7 +54,5 @@ fun EditorTheme(content: @Composable () -> Unit) {
         surfaceContainerLow = Color(0xFF131416), surfaceContainerLowest = Color(0xFF0B0B0C),
         onSurface = Color(0xFFECEDF2), onSurfaceVariant = Color(0xFFB8BAC4), outlineVariant = Color(0xFF3A3C44),
     )
-    androidx.compose.runtime.CompositionLocalProvider(LocalDarkTheme provides true) {
-        MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
-    }
+    MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
 }

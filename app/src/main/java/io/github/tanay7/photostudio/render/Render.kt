@@ -5,13 +5,11 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import io.github.tanay7.photostudio.engine.Backdrop
 import io.github.tanay7.photostudio.engine.Blur
 import io.github.tanay7.photostudio.engine.Border
-import io.github.tanay7.photostudio.engine.CancelToken
 import io.github.tanay7.photostudio.engine.FitMode
 import io.github.tanay7.photostudio.engine.Geometry
 import io.github.tanay7.photostudio.engine.GeometryMath
@@ -80,20 +78,19 @@ object RetouchRenderer {
  * takes over) and one more of the same size. Each band is read with the rows of context its pass needs.
  */
 object BandRunner {
-    fun run(passes: List<Pass>, input: Bitmap, token: CancelToken?, progress: (Float) -> Unit = {}): Bitmap {
+    fun run(passes: List<Pass>, input: Bitmap, progress: (Float) -> Unit): Bitmap {
         if (passes.isEmpty()) return input
         val w = input.width; val h = input.height
         var src = input
         var dst = newBitmap(w, h)
-        val env = PassEnv(w, h, token)
+        val env = PassEnv(w, h)
         for ((index, p) in passes.withIndex()) {
-            token?.check()
             p.prepare(BitmapSource(src), env)
             val pad = p.pad(env)
             val band = (1_200_000 / w - 2 * pad).coerceIn(16, 512)
             val bands = (h + band - 1) / band
             val s = src; val d = dst
-            Parallel.forRange(bands, 1, token) { from, to ->
+            Parallel.forRange(bands, 1) { from, to ->
                 for (b in from until to) {
                     val y = b * band
                     val rows = min(band, h - y)
@@ -167,9 +164,9 @@ object Compose {
         return out
     }
 
-    /** The saved picture for [spec]: resized, filled, fitted on a backdrop or stretched, and optionally round. */
-    fun output(src: Bitmap, spec: OutputSpec): Bitmap {
-        val (tw, th) = spec.sizeFor(src.width, src.height)
+    /** The picture for [spec], [size] pixels big: resized, filled, fitted on a backdrop or stretched, and optionally round. */
+    fun output(src: Bitmap, spec: OutputSpec, size: Pair<Int, Int> = spec.sizeFor(src.width, src.height)): Bitmap {
+        val (tw, th) = size
         var out = when {
             spec.width == 0 -> scaleTo(src, tw, th)
             spec.fit == FitMode.Stretch -> scaleTo(src, tw, th)
@@ -208,7 +205,4 @@ object Compose {
         c.drawBitmap(scaled, ((tw - fw) / 2).toFloat(), ((th - fh) / 2).toFloat(), Paint(Paint.FILTER_BITMAP_FLAG))
         return out
     }
-
-    /** A rounded-rectangle path, for previews of rounded corners. */
-    fun roundRect(r: RectF, radius: Float) = Path().apply { addRoundRect(r, radius, radius, Path.Direction.CW) }
 }

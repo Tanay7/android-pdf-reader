@@ -309,6 +309,13 @@ pic picture.png image/png; ui | grep -q 'Edit (Photo Studio)' || tap_text "More 
 adb shell input keyevent KEYCODE_BACK; sleep 2
 adb shell am start -W -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; shot photostudio-gallery 5
 adb shell am start -W -a android.intent.action.EDIT -d "file://$DL/picture.png" -t image/png -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; shot photostudio-edit-intent 5
+# zoomed in (double tap), dragged, let go: lifting the finger used to crash the editor and lose the viewer's picture.
+# (On a slow emulator the two taps can come too far apart to zoom: then this only shows that both stand being touched.)
+read -r SW SH < <(adb shell wm size | tail -1 | grep -oE '[0-9]+x[0-9]+' | tr x ' ')
+zoom_drag() { adb shell "input tap $((SW/2)) $((SH/3)) & input tap $((SW/2)) $((SH/3)); wait; sleep 1; input swipe $((SW/2)) $((SH/3)) $((SW/3)) $((SH/4)) 400"; sleep 2; }
+tap_text Adjust; zoom_drag; shot photostudio-editor-zoomed 1
+adb shell am start -W -a android.intent.action.VIEW -d "file://$DL/picture.png" -t image/png -n $PKG/io.github.tanay7.photostudio.MainActivity >/dev/null; sleep 4; zoom_drag; shot photostudio-viewer-zoomed 1
+adb logcat -d -b crash | grep -q "photostudio" && { adb logcat -d -b crash | tail -30; fail "Photo Studio crashed when a zoomed picture was dragged"; }
 echo "screenshots: $(ls shots | wc -l)"
 # ---- smoke test: every fixture through every entry point ----
 for f in sample.pdf annotated-page.pdf annotated-editable.pdf notes.md latin1.txt wrap.txt long.log locked.pdf sample.docx sample.doc sample.odt sample.rtf sheet.xlsx slides.pptx sample.epub \

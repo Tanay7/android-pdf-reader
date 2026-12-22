@@ -20,7 +20,7 @@ abstract class Pass {
     abstract fun run(src: IntArray, dst: IntArray, w: Int, h: Int, y0: Int, from: Int, to: Int, env: PassEnv)
 }
 
-class PassEnv(val fullW: Int, val fullH: Int, val token: CancelToken?) {
+class PassEnv(val fullW: Int, val fullH: Int) {
     val minDim: Int get() = min(fullW, fullH)
 }
 
@@ -76,7 +76,7 @@ class Plane(val w: Int, val h: Int, val data: FloatArray) {
 }
 
 /** Box-filtered copy of [src] no longer than [maxSide] on its long side (exact bins, every pixel counted). */
-fun PixelSource.small(maxSide: Int, token: CancelToken? = null): SmallImage {
+fun PixelSource.small(maxSide: Int): SmallImage {
     val sw = width; val sh = height
     val k = maxSide.toFloat() / max(sw, sh)
     if (k >= 1f) {
@@ -87,7 +87,7 @@ fun PixelSource.small(maxSide: Int, token: CancelToken? = null): SmallImage {
     val tw = max(1, (sw * k).toInt()); val th = max(1, (sh * k).toInt())
     val col = IntArray(sw) { (it.toLong() * tw / sw).toInt() }
     val out = IntArray(tw * th)
-    Parallel.forRange(th, 4, token) { from, to ->
+    Parallel.forRange(th, 4) { from, to ->
         val sr = IntArray(tw); val sg = IntArray(tw); val sb = IntArray(tw); val sa = IntArray(tw); val n = IntArray(tw)
         var buf = IntArray(0)
         for (ty in from until to) {
@@ -118,17 +118,16 @@ class InMemoryRunner(private val w: Int, private val h: Int) {
     private var b = IntArray(0)
 
     /** Returns the array holding the result: [src] itself when there is nothing to do, else one of the scratches. */
-    fun run(passes: List<Pass>, src: IntArray, token: CancelToken?): IntArray {
+    fun run(passes: List<Pass>, src: IntArray): IntArray {
         if (passes.isEmpty()) return src
         if (a.size != w * h) { a = IntArray(w * h); b = IntArray(w * h) }
-        val env = PassEnv(w, h, token)
+        val env = PassEnv(w, h)
         var input = src
         var output = a
         for (p in passes) {
-            token?.check()
             p.prepare(ArraySource(input, w, h), env)
             val inp = input; val out = output
-            Parallel.forRange(h, 24, token) { from, to -> p.run(inp, out, w, h, 0, from, to, env) }
+            Parallel.forRange(h, 24) { from, to -> p.run(inp, out, w, h, 0, from, to, env) }
             input = out
             output = if (out === a) b else a
         }

@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.net.Uri
 import io.github.tanay7.photostudio.core.Images
 import io.github.tanay7.photostudio.engine.ArraySource
-import io.github.tanay7.photostudio.engine.CancelToken
 import io.github.tanay7.photostudio.engine.ColorProgram
 import io.github.tanay7.photostudio.engine.EditState
 import io.github.tanay7.photostudio.engine.FilterChoice
@@ -76,7 +75,7 @@ class PreviewEngine(val source: Bitmap) {
     val retouchedSource: IntArray get() = retouchedPixels
 
     @Synchronized
-    fun render(s: EditState, cropMode: Boolean, token: CancelToken?): PreviewFrame {
+    fun render(s: EditState, cropMode: Boolean): PreviewFrame {
         applyRetouch(s.retouch)
         val g = s.geometry
         val crop = if (cropMode) NRect.Full else g.crop
@@ -92,10 +91,9 @@ class PreviewEngine(val source: Bitmap) {
             }
         }
         val w = geoBitmap.width; val h = geoBitmap.height
-        val passes = Pipeline.passes(s) { p -> planesFor(p, token) }
-        val out = runner.run(passes, geoPixels, token)
+        val passes = Pipeline.passes(s) { p -> planesFor(p) }
+        val out = runner.run(passes, geoPixels)
         val bmp = if (out === geoPixels) geoBitmap else {
-            token?.check()
             val b = poolBitmap(w, h)
             b.setPixels(out, 0, w, 0, 0, w, h)
             b
@@ -107,13 +105,13 @@ class PreviewEngine(val source: Bitmap) {
     private var runnerW = width
     private var runnerH = height
 
-    private fun planesFor(p: ColorProgram, token: CancelToken?): TonePlanes? {
+    private fun planesFor(p: ColorProgram): TonePlanes? {
         val needs = (if (p.needsLarge) 1 else 0) or (if (p.needsMid) 2 else 0) or (if (p.needsHaze) 4 else 0)
         if (needs == 0) return null
         val cur = planes
         if (cur != null && (planesNeeds and needs) == needs) return cur
         val all = needs or planesNeeds
-        val made = TonePlanes.build(ArraySource(geoPixels, geoBitmap.width, geoBitmap.height), all and 1 != 0, all and 2 != 0, all and 4 != 0, token)
+        val made = TonePlanes.build(ArraySource(geoPixels, geoBitmap.width, geoBitmap.height), all and 1 != 0, all and 2 != 0, all and 4 != 0)
         planes = made; planesNeeds = all
         return made
     }
@@ -156,14 +154,14 @@ class PreviewEngine(val source: Bitmap) {
         val r = InMemoryRunner(small.w, small.h)
         return Filters.all.map { f ->
             val passes = Pipeline.passes(EditState(filter = FilterChoice(f.id))) { null }
-            val px = r.run(passes, small.pixels, null)
+            val px = r.run(passes, small.pixels)
             f.id to Bitmap.createBitmap(px, small.w, small.h, Bitmap.Config.ARGB_8888)
         }
     }
 
     /** Renders the whole picture as it will be saved (for the Resize tool's preview), up to [maxSide] pixels. */
     fun renderFinal(s: EditState, images: (String) -> Bitmap?, maxSide: Int): Bitmap {
-        val frame = render(s, cropMode = false, token = null)
+        val frame = render(s, cropMode = false)
         var img = frame.bitmap.copy(Bitmap.Config.ARGB_8888, true)
         drawLayers(img, s, images)
         img = Compose.border(img, s.effects.border)
@@ -194,7 +192,7 @@ class PreviewEngine(val source: Bitmap) {
  * output size.
  */
 class Exporter(private val context: Context) {
-    fun render(uri: Uri, s: EditState, images: (String) -> Bitmap?, token: CancelToken?, progress: (Float) -> Unit): Bitmap {
+    fun render(uri: Uri, s: EditState, images: (String) -> Bitmap?, progress: (Float) -> Unit): Bitmap {
         progress(0.02f)
         val probe = Images.probe(context, uri)
         val w0 = max(1, probe.width); val h0 = max(1, probe.height)
@@ -213,23 +211,22 @@ class Exporter(private val context: Context) {
         val maxPixels = min((w0.toLong() * h0 * scale * scale).toLong(), cap).coerceAtLeast(1)
 
         var bmp = Images.decode(context, uri, maxPixels = maxPixels)
-        token?.check(); progress(0.15f)
+        progress(0.15f)
         if (s.retouch.isNotEmpty()) RetouchRenderer.apply(bmp, s.retouch)
-        token?.check(); progress(0.25f)
+        progress(0.25f)
         val geo = GeometryRenderer.render(bmp, g, g.crop, 1f)
         if (geo !== bmp) bmp.recycle()
         bmp = geo
-        token?.check(); progress(0.3f)
+        progress(0.3f)
 
-        val passes = Pipeline.passes(s) { p -> TonePlanes.build(BitmapSource(bmp), p.needsLarge, p.needsMid, p.needsHaze, token) }
-        bmp = BandRunner.run(passes, bmp, token) { progress(0.3f + 0.5f * it) }
-        token?.check()
+        val passes = Pipeline.passes(s) { p -> TonePlanes.build(BitmapSource(bmp), p.needsLarge, p.needsMid, p.needsHaze) }
+        bmp = BandRunner.run(passes, bmp) { progress(0.3f + 0.5f * it) }
 
         PreviewEngine.drawLayers(bmp, s, images)
         progress(0.85f)
         val bordered = Compose.border(bmp, s.effects.border)
         if (bordered !== bmp) bmp.recycle()
-        val out = Compose.output(bordered, spec)
+        val out = Compose.output(bordered, spec, savedSize(w0, h0, s, bordered.width, bordered.height))
         if (out !== bordered) bordered.recycle()
         progress(0.95f)
         return out
@@ -250,6 +247,17 @@ class Exporter(private val context: Context) {
             var (cw, ch) = GeometryRenderer.outputSize(w, h, s.geometry, s.geometry.crop, 1f)
             if (s.effects.border.width > 0f) { val b = (s.effects.border.width * min(cw, ch)).roundToInt(); cw += 2 * b; ch += 2 * b }
             return s.output.sizeFor(cw, ch)
+        }
+
+        /**
+         * The size to save when the picture rendered for it is [haveW] × [haveH]: a percentage is of the original's
+         * size, not of the smaller copy that was decoded for it. When memory allowed only a smaller picture, it is of that.
+         */
+        fun savedSize(w: Int, h: Int, s: EditState, haveW: Int, haveH: Int): Pair<Int, Int> {
+            if (s.output.width > 0) return s.output.sizeFor(haveW, haveH)
+            val (tw, th) = outputSize(w, h, s)
+            val k = max(100, s.output.scalePercent) / 100f
+            return min(tw, (haveW * k).toInt()) to min(th, (haveH * k).toInt())
         }
 
         fun megapixels(w: Int, h: Int) = String.format(java.util.Locale.US, "%.1f MP", w * h / 1e6)

@@ -27,6 +27,8 @@ data class MediaItem(
     val height: Int,
     /** Milliseconds since 1970: when it was taken, or when the file was last changed if that is unknown. */
     val date: Long,
+    /** When the file last changed (seconds since 1970): a changed picture needs a new thumbnail. */
+    val modified: Long,
     val bucketId: Long,
     val bucketName: String,
     val relativePath: String,
@@ -36,7 +38,7 @@ data class MediaItem(
 )
 
 /** An album: a folder of pictures, as Samsung Gallery lists them. */
-data class Album(val id: Long, val name: String, val count: Int, val cover: MediaItem, val path: String)
+data class Album(val id: Long, val name: String, val count: Int, val cover: MediaItem)
 
 /** Reads pictures from MediaStore and asks Android for the user's consent to change ones the app didn't make. */
 class MediaRepository(private val context: Context) {
@@ -90,6 +92,7 @@ class MediaRepository(private val context: Context) {
                         width = if (rot == 90 || rot == 270) h else w,
                         height = if (rot == 90 || rot == 270) w else h,
                         date = if (taken > 0) taken else c.getLong(iMod) * 1000L,
+                        modified = c.getLong(iMod),
                         bucketId = c.getLong(iBucket),
                         bucketName = c.getString(iBucketName) ?: "Pictures",
                         relativePath = c.getString(iPath) ?: "",
@@ -98,8 +101,8 @@ class MediaRepository(private val context: Context) {
                     )
                 }
             }
-        } catch (_: SecurityException) {
-            // No permission (yet): an empty gallery, and the permission card says why.
+        } catch (_: Exception) {
+            // No permission (yet) or no shared storage: an empty gallery, and the permission card says why.
         }
         out.sortedByDescending { it.date }
     }
@@ -116,11 +119,10 @@ class MediaRepository(private val context: Context) {
     fun trashRequest(uris: List<Uri>, trash: Boolean): PendingIntent = MediaStore.createTrashRequest(resolver, uris, trash)
     fun deleteRequest(uris: List<Uri>): PendingIntent = MediaStore.createDeleteRequest(resolver, uris)
     fun favoriteRequest(uris: List<Uri>, favorite: Boolean): PendingIntent = MediaStore.createFavoriteRequest(resolver, uris, favorite)
-    fun writeRequest(uris: List<Uri>): PendingIntent = MediaStore.createWriteRequest(resolver, uris)
 
     companion object {
         fun albums(items: List<MediaItem>): List<Album> =
-            items.groupBy { it.bucketId }.map { (id, list) -> Album(id, list.first().bucketName, list.size, list.first(), list.first().relativePath) }
+            items.groupBy { it.bucketId }.map { (id, list) -> Album(id, list.first().bucketName, list.size, list.first()) }
                 .sortedWith(compareByDescending<Album> { it.name.equals("Camera", true) }.thenByDescending { it.count })
     }
 }

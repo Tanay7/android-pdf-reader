@@ -60,15 +60,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val access: StateFlow<Access> = _access.asStateFlow()
 
     private var watching: Job? = null
-
-    /** Tests show the gallery with pictures of their own. */
-    var fake: List<MediaItem>? = null
-        set(value) { field = value; if (value != null) { _items.value = value; _albums.value = MediaRepository.albums(value); _loaded.value = true; _access.value = Access.Full } }
+    private var loading: Job? = null
 
     init { refreshAccess() }
 
     fun refreshAccess() {
-        if (fake != null) return
         val ctx = getApplication<Application>()
         fun granted(p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
         _access.value = when {
@@ -83,10 +79,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reload() {
-        if (fake != null) return
-        viewModelScope.launch {
+        loading?.cancel() // the newest answer counts, even if an older question would be answered later
+        loading = viewModelScope.launch {
             val list = if (_access.value == Access.None) emptyList() else repo.load()
-            if (fake != null) return@launch
             _items.value = list
             _albums.value = MediaRepository.albums(list)
             _loaded.value = true
@@ -94,12 +89,13 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadTrash() {
-        if (fake != null) return
         viewModelScope.launch { _trash.value = repo.load(trashed = true) }
     }
+
+    /** As many of [items] as one request can hold: the addresses of many thousands don't fit in one call to Android. */
+    fun batch(items: List<MediaItem>) = items.take(2000)
 
     fun trashRequest(items: List<MediaItem>, trash: Boolean = true) = repo.trashRequest(items.map { it.uri }, trash)
     fun deleteRequest(items: List<MediaItem>) = repo.deleteRequest(items.map { it.uri })
     fun favoriteRequest(items: List<MediaItem>, favorite: Boolean) = repo.favoriteRequest(items.map { it.uri }, favorite)
-    fun writeRequest(items: List<android.net.Uri>) = repo.writeRequest(items)
 }

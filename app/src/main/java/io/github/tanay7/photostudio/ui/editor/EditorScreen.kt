@@ -74,7 +74,6 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.tanay7.photostudio.core.Images
-import io.github.tanay7.photostudio.core.SaveFormat
 import io.github.tanay7.photostudio.engine.TextLayer
 import io.github.tanay7.photostudio.ui.LocalActions
 import io.github.tanay7.photostudio.ui.Screen
@@ -84,12 +83,6 @@ import io.github.tanay7.photostudio.ui.theme.AppIcons
 import io.github.tanay7.photostudio.ui.theme.EditorTheme
 import kotlin.math.max
 import kotlin.math.roundToInt
-
-/** Lets tests open the editor on a picture of their own (no file, no decoder), and reach its view model. */
-object EditorTestHooks {
-    var preview: Bitmap? = null
-    var lastViewModel: EditorViewModel? = null
-}
 
 /**
  * A view-model store that lives exactly as long as one editor session: closing the editor clears it, so its preview
@@ -111,12 +104,11 @@ private fun rememberSessionOwner(): ViewModelStoreOwner {
 fun EditorScreen(screen: Screen.Editor, onClose: () -> Unit, onSaved: (Uri) -> Unit) {
     val app = LocalContext.current.applicationContext as android.app.Application
     val vm: EditorViewModel = viewModel(viewModelStoreOwner = rememberSessionOwner(), key = "editor", factory = ViewModelProvider.AndroidViewModelFactory.getInstance(app))
-    EditorTestHooks.lastViewModel = vm
     val cfg = LocalConfiguration.current
     val density = LocalDensity.current
     // About the screen's size: sharp on screen, and small enough that every slider move re-renders at once.
     val maxSide = with(density) { max(cfg.screenWidthDp, cfg.screenHeightDp).dp.toPx() }.roundToInt().coerceIn(1440, 2048)
-    LaunchedEffect(screen.uri) { vm.open(screen.uri, screen.mime, maxSide, EditorTestHooks.preview) }
+    LaunchedEffect(screen.uri) { vm.open(screen.uri, screen.mime, maxSide) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val frame by vm.frame.collectAsStateWithLifecycle()
     val thumbs by vm.thumbs.collectAsStateWithLifecycle()
@@ -149,9 +141,10 @@ fun EditorScreen(screen: Screen.Editor, onClose: () -> Unit, onSaved: (Uri) -> U
             SaveTargetKind.Share -> vm.save(o, SaveTarget.Share) { uri -> if (uri != null) actions.share(listOf(uri), o.format.mime) }
             SaveTargetKind.SaveAs -> { pendingOptions = o; mime.value = o.format.mime; saveAs.launch("${Images.baseName(ui.name)}_edited.${o.format.ext}") }
             SaveTargetKind.Replace -> {
-                if (screen.uri.authority == MediaStore.AUTHORITY) {
-                    actions.requestConsent(MediaStore.createWriteRequest(context.contentResolver, listOf(screen.uri))) { ok -> if (ok) vm.save(o, SaveTarget.Replace) }
-                } else vm.save(o, SaveTarget.Replace)
+                // For a picture of the phone's library Android asks the user; for any other, the app it came from allowed it or not.
+                val ask = if (screen.uri.authority != MediaStore.AUTHORITY) null
+                else runCatching { MediaStore.createWriteRequest(context.contentResolver, listOf(screen.uri)) }.getOrNull()
+                if (ask != null) actions.requestConsent(ask) { ok -> if (ok) vm.save(o, SaveTarget.Replace) } else vm.save(o, SaveTarget.Replace)
             }
         }
     }
@@ -225,8 +218,9 @@ fun EditorScreen(screen: Screen.Editor, onClose: () -> Unit, onSaved: (Uri) -> U
         if (layersOpen) LayersSheet(vm, ui) { layersOpen = false }
         if (historyOpen) HistorySheet(vm, ui) { historyOpen = false }
         if (saveOpen) {
-            val sameType = SaveFormat.forMime(ui.mime) == vm.lastOptions().format
-            SaveDialog(vm, ui, canReplace = sameType && !screen.forResult, onDismiss = { saveOpen = false }, onSave = ::doSave)
+            // What Android's photo picker hands out can only be read.
+            val picked = screen.uri.authority == MediaStore.AUTHORITY && screen.uri.pathSegments.firstOrNull()?.startsWith("picker") == true
+            SaveDialog(vm, ui, canReplace = !picked && !screen.forResult, onDismiss = { saveOpen = false }, onSave = ::doSave)
         }
         textEdit?.let { e ->
             TextEditorDialog(e, onDismiss = { textEdit = null }) { text, style ->

@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +50,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -99,8 +99,8 @@ fun OptionButton(icon: ImageVector, label: String, selected: Boolean, onClick: (
 }
 
 /**
- * A slider with its name and value. [bipolar] sliders run -100..100 around zero (marked); a double tap on the value
- * puts it back to its default.
+ * A slider with its name and value. One whose [range] has zero inside runs -100..100 around it (marked); a double tap
+ * on the value puts it back to its [default].
  */
 @Composable
 fun LabeledSlider(
@@ -114,6 +114,9 @@ fun LabeledSlider(
     valueText: String = (value * 100).roundToInt().let { if (range.start < 0f && it > 0) "+$it" else "$it" },
     brush: Brush? = null,
 ) {
+    // The gesture below keeps running while the edit changes: it must call what this slider does now, not at first.
+    val change by rememberUpdatedState(onValueChange)
+    val finished by rememberUpdatedState(onFinished)
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
@@ -122,7 +125,7 @@ fun LabeledSlider(
                 valueText, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
                 color = if (value != default) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).pointerInput(default) {
-                    detectTapGestures(onDoubleTap = { onValueChange(default); onFinished() })
+                    detectTapGestures(onDoubleTap = { change(default); finished() })
                 }.padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
@@ -266,5 +269,3 @@ fun ColorPickerDialog(initial: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit
 
 /** The rainbow along a hue slider. */
 val HueBrush: Brush = Brush.horizontalGradient((0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 0.85f, 1f))) })
-
-fun Color.argb(): Int = toArgb()

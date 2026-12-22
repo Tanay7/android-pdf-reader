@@ -43,14 +43,14 @@ internal class SmallSampler(private val s: SmallImage, fullW: Int, private val f
 }
 
 /** Average color of each [block]×[block] square of the picture, aligned to its top-left corner. */
-internal class BlockAverages(input: PixelSource, val block: Int, token: CancelToken?) {
+internal class BlockAverages(input: PixelSource, val block: Int) {
     val gw = (input.width + block - 1) / block
     val gh = (input.height + block - 1) / block
     val avg = IntArray(gw * gh)
 
     init {
         val w = input.width; val h = input.height
-        Parallel.forRange(gh, 2, token) { from, to ->
+        Parallel.forRange(gh, 2) { from, to ->
             val buf = IntArray(w * block)
             val sr = LongArray(gw); val sg = LongArray(gw); val sb = LongArray(gw); val n = IntArray(gw)
             for (by in from until to) {
@@ -77,9 +77,9 @@ class FocusPass(private val f: FocusBlur) : Pass() {
     private var blurred: SmallImage? = null
 
     override fun prepare(input: PixelSource, env: PassEnv) {
-        val s = input.small(360, env.token)
+        val s = input.small(360)
         val r = max(1, (f.strength * 0.035f * min(s.w, s.h)).roundToInt())
-        blurred = SmallImage(s.w, s.h, Blur.argb(s.pixels, s.w, s.h, r, 3, env.token))
+        blurred = SmallImage(s.w, s.h, Blur.argb(s.pixels, s.w, s.h, r, 3))
     }
 
     override fun run(src: IntArray, dst: IntArray, w: Int, h: Int, y0: Int, from: Int, to: Int, env: PassEnv) {
@@ -129,16 +129,16 @@ class ArtPass(private val art: Art) : Pass() {
 
     override fun prepare(input: PixelSource, env: PassEnv) {
         when (art.effect) {
-            ArtEffect.Pixelate -> blocks = BlockAverages(input, max(2, ((0.006f + 0.05f * art.amount) * env.minDim).roundToInt()), env.token)
-            ArtEffect.Halftone -> blocks = BlockAverages(input, max(4, ((0.008f + 0.03f * art.amount) * env.minDim).roundToInt()), env.token)
+            ArtEffect.Pixelate -> blocks = BlockAverages(input, max(2, ((0.006f + 0.05f * art.amount) * env.minDim).roundToInt()))
+            ArtEffect.Halftone -> blocks = BlockAverages(input, max(4, ((0.008f + 0.03f * art.amount) * env.minDim).roundToInt()))
             ArtEffect.Glow -> {
-                val s = input.small(360, env.token)
+                val s = input.small(360)
                 val bright = IntArray(s.pixels.size) { i ->
                     val c = s.pixels[i]
                     fun sq(v: Int) = v * v / 255
                     -0x1000000 or (sq((c shr 16) and 0xFF) shl 16) or (sq((c shr 8) and 0xFF) shl 8) or sq(c and 0xFF)
                 }
-                glow = SmallImage(s.w, s.h, Blur.argb(bright, s.w, s.h, max(2, min(s.w, s.h) / 28), 3, env.token))
+                glow = SmallImage(s.w, s.h, Blur.argb(bright, s.w, s.h, max(2, min(s.w, s.h) / 28), 3))
             }
             else -> Unit
         }
@@ -209,20 +209,24 @@ class ArtPass(private val art: Art) : Pass() {
     }
 
     private fun edges(src: IntArray, dst: IntArray, w: Int, h: Int, from: Int, to: Int) {
-        fun l(x: Int, y: Int) = ColorMath.luma(src[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)])
+        // The brightness of these rows and the ones above and below, worked out once: each is read by up to eight pixels.
+        val lo = max(0, from - 1); val hi = min(h, to + 1)
+        val luma = IntArray((hi - lo) * w) { ColorMath.luma(src[lo * w + it]) }
         val levels = (7 - (art.amount * 3).toInt()).coerceAtLeast(3)
         val step = 255f / (levels - 1)
         for (y in from until to) {
             var o = y * w
+            val up = (max(y - 1, 0) - lo) * w; val row = (y - lo) * w; val down = (min(y + 1, h - 1) - lo) * w
             for (x in 0 until w) {
                 val c = src[o]
+                val l = max(x - 1, 0); val r = min(x + 1, w - 1)
                 if (art.effect == ArtEffect.Emboss) {
-                    val e = (128 + (l(x + 1, y + 1) - l(x - 1, y - 1)) * (1f + 2f * art.amount)).toInt()
+                    val e = (128 + (luma[down + r] - luma[up + l]) * (1f + 2f * art.amount)).toInt()
                     val v = ColorMath.clamp8(e)
                     dst[o] = (c and -0x1000000) or (v shl 16) or (v shl 8) or v
                 } else {
-                    val gx = -l(x - 1, y - 1) - 2 * l(x - 1, y) - l(x - 1, y + 1) + l(x + 1, y - 1) + 2 * l(x + 1, y) + l(x + 1, y + 1)
-                    val gy = -l(x - 1, y - 1) - 2 * l(x, y - 1) - l(x + 1, y - 1) + l(x - 1, y + 1) + 2 * l(x, y + 1) + l(x + 1, y + 1)
+                    val gx = -luma[up + l] - 2 * luma[row + l] - luma[down + l] + luma[up + r] + 2 * luma[row + r] + luma[down + r]
+                    val gy = -luma[up + l] - 2 * luma[up + x] - luma[up + r] + luma[down + l] + 2 * luma[down + x] + luma[down + r]
                     val mag = sqrt((gx * gx + gy * gy).toFloat())
                     val edge = ColorMath.smoothstep(60f, 140f, mag)
                     fun q(v: Int) = ((v / step).roundToInt() * step * (1f - 0.9f * edge)).toInt().coerceIn(0, 255)

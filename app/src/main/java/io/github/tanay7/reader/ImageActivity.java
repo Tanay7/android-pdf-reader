@@ -179,8 +179,11 @@ public class ImageActivity extends Activity {
      */
     void studio(int id) {
         Intent i = new Intent(id == EDIT ? Intent.ACTION_EDIT : id == STUDIO ? Intent.ACTION_VIEW : Intent.ACTION_MAIN).setClassName(this, "io.github.tanay7.photostudio.MainActivity");
-        if (id != GALLERY) i.setDataAndType(uri, type()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        try { startActivity(i); } catch (Exception e) { Ui.toast(this, "Photo Studio could not open: " + Ui.why(e)); }
+        if (id != GALLERY) i.setDataAndType(uri, type()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            try { startActivity(new Intent(i).addFlags(id == GALLERY ? 0 : Intent.FLAG_GRANT_WRITE_URI_PERMISSION)); }
+            catch (SecurityException e) { startActivity(i); } // (a picture this app may read but not replace)
+        } catch (Exception e) { Ui.toast(this, "Photo Studio could not open: " + Ui.why(e)); }
     }
     void create(int rq, String type, String title) {
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, title), rq);

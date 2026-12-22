@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.tanay7.photostudio.engine.BrushKind
 import io.github.tanay7.photostudio.engine.BrushStroke
+import io.github.tanay7.photostudio.engine.CropHandle
 import io.github.tanay7.photostudio.engine.DrawLayer
 import io.github.tanay7.photostudio.engine.FocusMode
 import io.github.tanay7.photostudio.engine.GeometryMath
@@ -73,8 +76,6 @@ import kotlin.math.sin
 
 /** Where the picture is on screen, for drawing and for turning touches into picture coordinates. */
 private class CanvasGeo(val img: Rect, val map: FrameMapping?, val region: NRect, val frameW: Int, val frameH: Int, val cw: Float, val ch: Float, val bw: Float, val bh: Float, val fit: Float)
-
-internal enum class CropHandle { Move, L, T, R, B, LT, RT, RB, LB }
 
 /**
  * The picture being edited, and everything done to it by touch: zoom and pan, the crop frame, retouch and drawing
@@ -153,7 +154,7 @@ fun EditorCanvas(
                             finger = null
                             live = emptyList()
                             if (pts != null) {
-                                if (u.tool == Tool.Draw) commitDraw(vm, u, m, pts) else commitRetouch(vm, u, g, pts, handleR)
+                                if (u.tool == Tool.Draw) commitDraw(vm, u, m, pts) else commitRetouch(vm, u, g, pts)
                             }
                         }
                         u.tool == Tool.Effects && u.state.effects.focus.mode != FocusMode.Off && u.state.effects.focus.mode != FocusMode.Full -> focusGesture(vm, u, g, down)
@@ -250,6 +251,12 @@ private fun clampPan(p: Offset, zoom: Float, fit: Float, bw: Float, bh: Float, c
     return if (zoom <= 1.001f) Offset.Zero else Offset(p.x.coerceIn(-mx, mx), p.y.coerceIn(-my, my))
 }
 
+/**
+ * The middle of the fingers that are down and were so before; null when there is none, as when the last one lifts.
+ * Compose gives a position without numbers then, and the picture's place worked out from it would have none either.
+ */
+internal fun PointerEvent.middle(): Offset? = calculateCentroid(useCurrent = true).takeIf { it.isSpecified }
+
 private suspend fun AwaitPointerEventScope.waitUp() {
     do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
 }
@@ -286,7 +293,7 @@ private suspend fun AwaitPointerEventScope.cropGesture(vm: EditorViewModel, u: E
             ch.consume()
             moved = true
             val dx = (ch.position.x - p.x) / m.width; val dy = (ch.position.y - p.y) / m.height
-            val next = resizeCrop(c0, handle, dx, dy, ratio)
+            val next = GeometryMath.resizeCrop(c0, handle, dx, dy, ratio)
             vm.preview(vm.ui.value.state.let { it.copy(geometry = it.geometry.copy(crop = next)) })
         }
     } while (true)
@@ -295,41 +302,6 @@ private suspend fun AwaitPointerEventScope.cropGesture(vm: EditorViewModel, u: E
 
 private val EditorUi.frameW: Int get() = GeometryMath.frameSize(previewW, previewH, state.geometry).first
 private val EditorUi.frameH: Int get() = GeometryMath.frameSize(previewW, previewH, state.geometry).second
-
-/** The crop after dragging [h] by (dx, dy) (normalized), kept inside the frame, at least 4% big, and in [ratio] if set. */
-internal fun resizeCrop(c: NRect, h: CropHandle, dx: Float, dy: Float, ratio: Float?): NRect {
-    val minS = 0.04f
-    if (h == CropHandle.Move) {
-        val x = dx.coerceIn(-c.left, 1f - c.right); val y = dy.coerceIn(-c.top, 1f - c.bottom)
-        return NRect(c.left + x, c.top + y, c.right + x, c.bottom + y)
-    }
-    var l = c.left; var t = c.top; var r = c.right; var b = c.bottom
-    if (h == CropHandle.L || h == CropHandle.LT || h == CropHandle.LB) l = (c.left + dx).coerceIn(0f, r - minS)
-    if (h == CropHandle.R || h == CropHandle.RT || h == CropHandle.RB) r = (c.right + dx).coerceIn(l + minS, 1f)
-    if (h == CropHandle.T || h == CropHandle.LT || h == CropHandle.RT) t = (c.top + dy).coerceIn(0f, b - minS)
-    if (h == CropHandle.B || h == CropHandle.LB || h == CropHandle.RB) b = (c.bottom + dy).coerceIn(t + minS, 1f)
-    if (ratio == null) return NRect(l, t, r, b)
-    // Keep the shape: corners follow the larger change, edges resize the other side about the middle.
-    var w = r - l; var hh = b - t
-    when (h) {
-        CropHandle.L, CropHandle.R -> hh = w / ratio
-        CropHandle.T, CropHandle.B -> w = hh * ratio
-        else -> if (w / hh > ratio) w = hh * ratio else hh = w / ratio
-    }
-    val k = minOf(1f, 1f / w, 1f / hh); w *= k; hh *= k
-    var nl: Float; var nt: Float
-    when (h) {
-        CropHandle.L, CropHandle.R -> { nl = if (h == CropHandle.L) r - w else l; nt = c.centerY - hh / 2 }
-        CropHandle.T, CropHandle.B -> { nt = if (h == CropHandle.T) b - hh else t; nl = c.centerX - w / 2 }
-        CropHandle.LT -> { nl = c.right - w; nt = c.bottom - hh }
-        CropHandle.RT -> { nl = c.left; nt = c.bottom - hh }
-        CropHandle.RB -> { nl = c.left; nt = c.top }
-        else -> { nl = c.right - w; nt = c.top }
-    }
-    nl = nl.coerceIn(0f, 1f - w); nt = nt.coerceIn(0f, 1f - hh)
-    return NRect(nl, nt, nl + w, nt + hh)
-}
-
 
 private fun DrawScope.drawCrop(c: NRect, m: FrameMapping, dragging: Boolean) {
     val r = Rect(m.x(c.left), m.y(c.top), m.x(c.right), m.y(c.bottom))
@@ -380,7 +352,7 @@ private suspend fun AwaitPointerEventScope.paintGesture(
         val pressed = ev.changes.count { it.pressed }
         if (pressed >= 2) {
             painting = false
-            onTransform(ev.calculateZoom(), ev.calculatePan(), ev.calculateCentroid(useCurrent = true))
+            ev.middle()?.let { onTransform(ev.calculateZoom(), ev.calculatePan(), it) }
             ev.changes.forEach { it.consume() }
         } else if (painting) {
             val ch = ev.changes.firstOrNull { it.id == down.id }
@@ -414,7 +386,7 @@ private fun sourceToScreen(u: EditorUi, m: FrameMapping, nx: Float, ny: Float): 
     return Offset(m.x(f[0] / fw), m.y(f[1] / fh))
 }
 
-private fun commitRetouch(vm: EditorViewModel, u: EditorUi, g: CanvasGeo, pts: List<Offset>, @Suppress("UNUSED_PARAMETER") handleR: Float) {
+private fun commitRetouch(vm: EditorViewModel, u: EditorUi, g: CanvasGeo, pts: List<Offset>) {
     val m = g.map ?: return
     val rs = u.retouch
     val screenR = rs.size * min(g.img.width, g.img.height)
@@ -560,9 +532,8 @@ private suspend fun AwaitPointerEventScope.layerGesture(
         do {
             val ev = awaitPointerEvent()
             val pressed = ev.changes.count { it.pressed }
-            val zoomed = ev.calculateZoom()
             if (pressed >= 2 || ev.changes.any { (it.position - p).getDistance() > viewConfiguration.touchSlop }) {
-                if (pressed >= 2 || moved) onTransform(zoomed, ev.calculatePan(), ev.calculateCentroid(useCurrent = true))
+                if (pressed >= 2 || moved) ev.middle()?.let { onTransform(ev.calculateZoom(), ev.calculatePan(), it) }
                 moved = true
                 ev.changes.forEach { if (it.positionChanged()) it.consume() }
             }
