@@ -22,12 +22,14 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.Iterator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
 import java.util.function.LongConsumer;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
@@ -278,6 +280,7 @@ final class SheetSave {
      * An .xlsx workbook with the changes in edits (by the sheet's part, named as in the file: "xl/worksheets/sheet1.xml"). The changed sheets
      * are rewritten a row at a time; every other part is copied. The calculation chain is left out (Excel rebuilds it)
      * and the workbook asks to be calculated when opened, so formulas that use the changed cells show new results.
+     * What is typed into the heading of a table is changed in edits to what a heading can hold (see headings).
      */
     static void xlsx(ZipFile z, OutputStream out, Map<String, NavigableMap<Long, String>> edits, LongConsumer progress) throws IOException {
         String wb = Docs.utf8(Docs.entry(z, "xl/workbook.xml"));
@@ -287,9 +290,10 @@ final class SheetSave {
         String rels = Docs.utf8(Docs.entry(z, "xl/_rels/workbook.xml.rels")), calc = null, calcRel = null;
         Matcher r = Pattern.compile("<(?:\\w+:)?Relationship\\b[^>]*>").matcher(rels);
         while (r.find()) if (String.valueOf(Docs.attr(r.group(), "Type")).endsWith("/calcChain")) { calcRel = r.group(); calc = Docs.rels(r.group(), "xl/").values().stream().findFirst().orElse(null); }
+        Map<String, String> tables = headings(z, edits);
         ZipOutputStream zo = new ZipOutputStream(out);
         for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
-            ZipEntry e = en.nextElement(); String n = e.getName(), usual = Docs.usual(n);
+            ZipEntry e = en.nextElement(); String n = e.getName(), usual = Docs.usual(n), table = tables.get(usual.toLowerCase(Locale.ROOT));
             if (usual.equalsIgnoreCase(calc)) continue;
             ZipEntry o = new ZipEntry(n);
             if (e.getTime() != -1) o.setTime(e.getTime());
@@ -300,6 +304,7 @@ final class SheetSave {
                 try (Reader in = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) { sheet(in, w, ed, st, d1904, progress); }
                 w.close();
             }
+            else if (table != null) zo.write(table.getBytes(StandardCharsets.UTF_8));
             else if (usual.equals("xl/workbook.xml")) zo.write(fullCalc(wb).getBytes(StandardCharsets.UTF_8));
             else if (calc != null && n.equalsIgnoreCase("[Content_Types].xml"))
                 zo.write(Docs.utf8(Docs.entry(z, n)).replaceAll("(?i)<(?:\\w+:)?Override\\b[^>]*PartName\\s*=\\s*[\"']/" + Pattern.quote(calc) + "[\"'][^>]*>", "").getBytes(StandardCharsets.UTF_8));
@@ -308,6 +313,68 @@ final class SheetSave {
             zo.closeEntry();
         }
         zo.finish();
+    }
+    static final Pattern TABLE = Pattern.compile("<(?:\\w+:)?(table|tableColumn)\\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*+)>"), NAME = Pattern.compile("(\\sname\\s*=\\s*)(?:\"[^\"]*\"|'[^']*')");
+    /**
+     * The parts of the tables whose headings are changed in edits, with the new names (by part, in small letters).
+     * A table's part names its columns as its headings do: where the two differ, Excel calls the file damaged. A
+     * heading is text, has something in it and is there once, so edits gets a number or formula as text, "Column3" for
+     * nothing, and "Name2" for a second "Name", as in Excel. A heading that formulas use by name isn't changed.
+     */
+    static Map<String, String> headings(ZipFile z, Map<String, NavigableMap<Long, String>> edits) throws IOException {
+        HashMap<String, String> out = new HashMap<>();
+        for (Map.Entry<String, NavigableMap<Long, String>> e : edits.entrySet()) {
+            int s = e.getKey().lastIndexOf('/') + 1; String dir = e.getKey().substring(0, s);
+            Matcher rel = Pattern.compile("<(?:\\w+:)?Relationship\\b[^>]*>").matcher(Docs.utf8(Docs.entry(z, dir + "_rels/" + e.getKey().substring(s) + ".rels")));
+            while (rel.find()) {
+                if (!String.valueOf(Docs.attr(rel.group(), "Type")).endsWith("/table")) continue;
+                String part = Docs.rels(rel.group(), dir).values().stream().findFirst().orElse(null), x = part == null ? "" : Docs.utf8(Docs.entry(z, part));
+                int[] at = null; List<String> names = new ArrayList<>();
+                for (Matcher m = TABLE.matcher(x); m.find(); )
+                    if (m.group(1).equals("tableColumn")) names.add(String.valueOf(Docs.attr(m.group(2), "name")));
+                    else if (!"0".equals(Docs.attr(m.group(2), "headerRowCount"))) at = Sheets.range(Docs.attr(m.group(2), "ref"));
+                if (at == null) continue;
+                TreeMap<Integer, String> now = new TreeMap<>();
+                for (Map.Entry<Long, String> c : inRow(e.getValue(), at[0]).entrySet()) { int i = col(c.getKey()) - at[1]; if (i >= 0 && i < names.size()) now.put(i, c.getValue()); }
+                if (now.isEmpty()) continue;
+                List<String> all = new ArrayList<>(names);
+                for (int i : now.keySet()) all.set(i, null);
+                for (Map.Entry<Integer, String> c : now.entrySet()) {
+                    int i = c.getKey(); String t = text(c.getValue()), old = names.get(i);
+                    if (t.isBlank()) t = "Column" + (i + 1);
+                    if (t.length() > 255) t = t.substring(0, Character.isHighSurrogate(t.charAt(254)) ? 254 : 255); // as long as Excel lets a name be
+                    String first = t;
+                    for (int k = 2; taken(all, t); k++) t = first + k;
+                    if (!t.equals(old) && used(z, old)) throw new IOException("formulas use the table heading \"" + old + "\" (" + Sheets.colName(at[1] + i) + (at[0] + 1) + ") by its name, so it can't be changed here");
+                    all.set(i, t); e.getValue().put(key(at[0], at[1] + i), kind(t) == 's' && !t.startsWith("'") ? t : "'" + t);
+                }
+                StringBuilder b = new StringBuilder(); int last = 0, i = 0;
+                for (Matcher m = TABLE.matcher(x); m.find(); ) {
+                    if (!m.group(1).equals("tableColumn")) continue;
+                    if (now.containsKey(i)) {
+                        String to = ooxml(all.get(i)).replace("\"", "&quot;").replace("\n", "_x000a_").replace("\t", "&#9;");
+                        b.append(x, last, m.start()).append(NAME.matcher(m.group()).replaceFirst("$1" + Matcher.quoteReplacement("\"" + to + "\""))); last = m.end();
+                    }
+                    i++;
+                }
+                out.put(part.toLowerCase(Locale.ROOT), b.append(x, last, x.length()).toString());
+            }
+        }
+        return out;
+    }
+    private static boolean taken(List<String> names, String t) { for (String n : names) if (t.equalsIgnoreCase(n)) return true; return false; }
+    /** Whether a formula of the workbook's sheets, tables or names has the table column's name in it ("Sales[Price]"). */
+    private static boolean used(ZipFile z, String name) throws IOException {
+        String find = "[" + xml(name.replace("_x000a_", "\n").replaceAll("(['\\[\\]#@])", "'$1"), false) + "]"; char[] buf = new char[1 << 16];
+        for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+            ZipEntry e = en.nextElement(); String n = Docs.usual(e.getName());
+            if (!n.equals("xl/workbook.xml") && !n.startsWith("xl/worksheets/sheet") && !n.startsWith("xl/tables/")) continue;
+            StringBuilder b = new StringBuilder();
+            try (Reader r = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) {
+                for (int k; (k = r.read(buf)) > 0; ) { b.append(buf, 0, k); if (b.indexOf(find) >= 0) return true; b.delete(0, Math.max(0, b.length() - find.length())); }
+            }
+        }
+        return false;
     }
     /** The workbook asks Excel to calculate everything when it opens. */
     static String fullCalc(String wb) {

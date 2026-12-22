@@ -227,7 +227,7 @@ Photo Studio, a gallery and photo editor by the same developer ([Tanay7/android-
 - **Text** (12 fonts, outline, shadow, box), **stickers** (emoji, shapes, photos), **drawing** (pen, marker, highlighter, neon, spray, eraser, line, arrow, rectangle, oval).
 - **Layers** with 17 blend modes, **undo, redo and history**, **compare** with the original.
 - **Resize** to a percentage, an exact size or 34 ready-made sizes (WhatsApp and Instagram profile pictures, posts, stories, covers, passport photos…).
-- **Save** as JPEG, PNG, WebP, and HEIF or AVIF where the phone can write them, with a quality or file-size limit, keeping or dropping the photo information: a copy in *Pictures/Photo Studio*, Save as… anywhere, Share, or Replace original.
+- **Save** as JPEG, PNG, WebP, and HEIF or AVIF where the phone can write them, with a quality or file-size limit, keeping or dropping the photo information: a copy in *Pictures/Photo Studio*, Save as… anywhere, Share, or Replace original. Replace original is offered only when the format is the picture's own, and not for moving pictures (they would stop moving). A percentage is of the original's size.
 - **Gallery:** every photo by date and by album, favorites, a recycle bin, select several to share or delete. It asks for access to your photos the first time (all, or only the ones you pick).
 
 The original is never changed unless you choose **Replace original**. Photo Studio uses no network either. Its screens are drawn with Jetpack Compose and follow the system's light or dark mode, not Lean Reader's themes.
@@ -322,6 +322,7 @@ Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and old `.xls` / `.xlt`), OpenDocumen
 - **Leaving** with changes not saved asks whether to save them. If the app is closed before you decide, your changes come back the next time you open the file, unless the file's size or date has changed meanwhile. ⋮ **Discard changes** drops them.
 - **Cells that can't be changed here** (the app says why when you tap one): the first cell of a formula that was filled into other cells (they share its formula), array formulas, a table's header and totals rows, pivot tables, cells hidden under a merged cell, protected sheets, and sheets whose rows or cells are stored out of order (rare; Excel and LibreOffice never write them so).
 - **CSV and TSV files:** only the rows you change are written anew (with quotes where a value needs them); every other row stays byte for byte. The file keeps its encoding (UTF-8, Windows-1252 or UTF-16) and its line breaks; a character Windows-1252 can't hold makes the file UTF-8.
+- **Headings of an Excel table** also name its columns, so the table is renamed with them when you save, as in Excel: a number becomes text, an emptied heading `Column3`, a second `Price` `Price2`. A heading that formulas use by name (`Sales[Price]`) can't be changed here; saving says which cell it is.
 
 ---
 

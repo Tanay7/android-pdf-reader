@@ -528,7 +528,8 @@ public class SheetActivity extends Activity implements SheetView.Host {
                     HashMap<String, NavigableMap<Long, String>> byPart = new HashMap<>(); HashMap<Integer, NavigableMap<Long, String>> byTable = new HashMap<>();
                     for (Map.Entry<Integer, TreeMap<Long, String>> e : snap.entrySet()) {
                         String part = sh.get(e.getKey()).part;
-                        if (kind.equals("xlsx")) byPart.put(part, e.getValue()); else byTable.put(Integer.parseInt(part), e.getValue());
+                        if (kind.equals("xlsx")) byPart.put(part, new TreeMap<>(e.getValue())); // (its own: xlsx may change it)
+                        else byTable.put(Integer.parseInt(part), e.getValue());
                     }
                     try (OutputStream o = new BufferedOutputStream(new FileOutputStream(tmp), 1 << 16)) {
                         if (kind.equals("fodf")) {

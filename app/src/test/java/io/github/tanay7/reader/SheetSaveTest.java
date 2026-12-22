@@ -382,6 +382,43 @@ public class SheetSaveTest {
         return b.toString();
     }
 
+    /** Changed headings of a table are its columns' new names too (else Excel calls the file damaged): always text, never empty or twice. */
+    @Test public void tableHeadings() throws IOException {
+        String ns = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"", cols = "";
+        String[] old = {"Name", "Price", "Used", "Left", "Tax", "Sum"};
+        StringBuilder row = new StringBuilder();
+        for (int i = 0; i < old.length; i++) {
+            cols += "<tableColumn id=\"" + (i + 1) + "\" uniqueName=\"u" + i + "\" name=\"" + old[i] + "\"/>";
+            row.append("<c r=\"").append((char) ('B' + i)).append("3\" t=\"inlineStr\"><is><t>").append(old[i]).append("</t></is></c>");
+        }
+        File f = tmp.newFile(), b = tmp.newFile();
+        try (java.util.zip.ZipOutputStream o = new java.util.zip.ZipOutputStream(new FileOutputStream(f))) {
+            String[][] parts = {{"xl/workbook.xml", "<workbook " + ns + "><sheets><sheet name=\"S\" sheetId=\"1\"/></sheets></workbook>"},
+                {"xl/worksheets/sheet1.xml", "<worksheet " + ns + "><sheetData><row r=\"3\">" + row + "</row><row r=\"4\"><c r=\"H4\"><f>SUM(T[Used])</f></c></row></sheetData></worksheet>"},
+                {"xl/worksheets/_rels/sheet1.xml.rels", "<Relationships><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" Target=\"../tables/table1.xml\"/></Relationships>"},
+                {"xl/tables/table1.xml", "<table " + ns + " id=\"1\" name=\"T\" displayName=\"T\" ref=\"B3:G9\"><tableColumns count=\"6\">" + cols + "</tableColumns></table>"}};
+            for (String[] p : parts) { o.putNextEntry(new java.util.zip.ZipEntry(p[0])); o.write(p[1].getBytes(StandardCharsets.UTF_8)); }
+        }
+        // swapped names, a number, nothing, one there already, a line break and signs; and a cell outside of the headings
+        NavigableMap<Long, String> ed = ed(2, 1, "Price", 2, 2, "Name", 2, 4, "12", 2, 5, "", 2, 6, "price", 4, 1, "7", 2, 0, "9");
+        Map<String, NavigableMap<Long, String>> all = Map.of("xl/worksheets/sheet1.xml", ed);
+        try (ZipFile z = new ZipFile(f); FileOutputStream o = new FileOutputStream(b)) { SheetSave.xlsx(z, o, all, null); }
+        try (ZipFile z = new ZipFile(b)) {
+            SheetSave.verifyXlsx(z, all, tmp.newFolder());
+            assertEquals("<table " + ns + " id=\"1\" name=\"T\" displayName=\"T\" ref=\"B3:G9\"><tableColumns count=\"6\"><tableColumn id=\"1\" uniqueName=\"u0\" name=\"Price\"/><tableColumn id=\"2\" uniqueName=\"u1\" name=\"Name\"/>"
+                + "<tableColumn id=\"3\" uniqueName=\"u2\" name=\"Used\"/><tableColumn id=\"4\" uniqueName=\"u3\" name=\"12\"/><tableColumn id=\"5\" uniqueName=\"u4\" name=\"Column5\"/><tableColumn id=\"6\" uniqueName=\"u5\" name=\"price2\"/></tableColumns></table>",
+                Docs.utf8(Docs.entry(z, "xl/tables/table1.xml")));
+        }
+        assertEquals("'12", ed.get(SheetSave.key(2, 4))); assertEquals("Column5", ed.get(SheetSave.key(2, 5))); assertEquals("price2", ed.get(SheetSave.key(2, 6)));
+        assertEquals("7", ed.get(SheetSave.key(4, 1))); assertEquals("9", ed.get(SheetSave.key(2, 0)));
+        try (ZipFile z = new ZipFile(f)) {
+            Map<String, NavigableMap<Long, String>> signs = Map.of("xl/worksheets/sheet1.xml", ed(2, 1, "a \"$1\"\n<b>"));
+            assertTrue(SheetSave.headings(z, signs).get("xl/tables/table1.xml").contains(" name=\"a &quot;$1&quot;_x000a_&lt;b&gt;\"/>"));
+            try { SheetSave.headings(z, Map.of("xl/worksheets/sheet1.xml", ed(2, 3, "Taken"))); fail("a heading a formula uses was renamed"); }
+            catch (IOException e) { assertEquals("formulas use the table heading \"Used\" (D3) by its name, so it can't be changed here", e.getMessage()); }
+        }
+    }
+
     /** Files made by other programs (in SHEETSAVE_IN, when set) saved with the same changes into SHEETSAVE_OUT, to be checked with LibreOffice and openpyxl. */
     @Test public void externalFiles() throws IOException {
         String in = System.getenv("SHEETSAVE_IN"), out = System.getenv("SHEETSAVE_OUT");
