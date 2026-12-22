@@ -202,14 +202,34 @@ final class PdfLite {
         Object f = st.d.get("/Filter");
         if (f instanceof List) f = ((List<?>) f).size() == 1 ? ((List<?>) f).get(0) : "?";
         if (f == null) return st.raw();
-        if (!"/FlateDecode".equals(f) || st.d.get("/DecodeParms") != null) return null;
+        Object dp = st.d.get("/DecodeParms"); if (dp instanceof List) dp = ((List<?>) dp).size() == 1 ? ((List<?>) dp).get(0) : null;
+        int pred = 1, row = 1, px = 1;
+        if (dp instanceof Map) {
+            Map<?, ?> m = (Map<?, ?>) dp; int[] v = new int[4]; String[] k = {"/Predictor", "/Columns", "/Colors", "/BitsPerComponent"};
+            for (int i = 0; i < 4; i++) v[i] = m.get(k[i]) instanceof Double ? ((Double) m.get(k[i])).intValue() : i == 3 ? 8 : 1;
+            pred = v[0]; row = (int) Math.max(1, Math.min(1 << 24, ((long) v[1] * v[2] * v[3] + 7) / 8)); px = Math.max(1, v[2] * v[3] / 8);
+        } else if (dp != null) return null;
+        if (!"/FlateDecode".equals(f) || pred != 1 && pred < 10) return null;
         Inflater inf = new Inflater(); inf.setInput(st.raw());
         ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] buf = new byte[65536];
         try { // at most 64 MB: object streams are small, a hostile "flate bomb" is not
             while (!inf.finished() && o.size() < 64 << 20) { int k = inf.inflate(buf); if (k == 0 && (inf.needsInput() || inf.needsDictionary())) break; o.write(buf, 0, k); }
         } catch (Exception ignored) { }
         inf.end();
-        return o.toByteArray();
+        return pred == 1 ? o.toByteArray() : unpredict(o.toByteArray(), row, px);
+    }
+    /** PNG prediction undone: each row of so many bytes follows a byte telling its filter; px: a pixel's bytes. */
+    static byte[] unpredict(byte[] a, int row, int px) {
+        int rows = (a.length + row) / (row + 1); byte[] o = new byte[Math.max(0, a.length - rows)];
+        for (int r = 0; r < rows; r++) {
+            int in = r * (row + 1), at = r * row, t = a[in];
+            for (int i = 0; i < row && in + 1 + i < a.length; i++) {
+                int l = i >= px ? o[at + i - px] & 255 : 0, u = r > 0 ? o[at + i - row] & 255 : 0, c = i >= px && r > 0 ? o[at + i - row - px] & 255 : 0, p = l + u - c;
+                int pa = Math.abs(p - l), pb = Math.abs(p - u), pc = Math.abs(p - c);
+                o[at + i] = (byte) (a[in + 1 + i] + (t == 1 ? l : t == 2 ? u : t == 3 ? (l + u) / 2 : t == 4 ? (pa <= pb && pa <= pc ? l : pb <= pc ? u : c) : 0));
+            }
+        }
+        return o;
     }
 
     // ---------- outline ----------
@@ -287,7 +307,7 @@ final class PdfLite {
         List<?> l = list(o);
         if (l == null || l.size() != 4) return def;
         float a = (float) num(resolve(l.get(0))), c = (float) num(resolve(l.get(1))), e = (float) num(resolve(l.get(2))), g = (float) num(resolve(l.get(3)));
-        return new float[]{Math.min(a, e), Math.min(c, g), Math.max(a, e), Math.max(c, g)};
+        return a == e || c == g ? def : new float[]{Math.min(a, e), Math.min(c, g), Math.max(a, e), Math.max(c, g)}; // an empty box counts as none, as in Android's engine
     }
     static float[] user(float[] g, float u, float v) {
         switch ((int) g[4]) {
@@ -544,13 +564,14 @@ final class PdfLite {
     static final class Copier {
         final Out o; final ArrayDeque<Object[]> todo = new ArrayDeque<>();
         final IdentityHashMap<PdfLite, HashMap<Integer, Integer>> objs = new IdentityHashMap<>(), pages = new IdentityHashMap<>();
+        PdfLite first; HashSet<Integer> gone = new HashSet<>(); // form fields of the first document that are only on pages left out
         Copier(Out o) { this.o = o; }
         Object copy(PdfLite L, Object v) {
             if (v instanceof Ref) {
                 int on = ((Ref) v).n;
                 Integer pg = pages.get(L).get(on);
                 if (pg != null) return new Ref(pg, 0);
-                if (L.pageIndex.containsKey(on) || !L.obj.containsKey(on)) return null;
+                if (L.pageIndex.containsKey(on) || !L.obj.containsKey(on) || L == first && gone.contains(on)) return null;
                 Map<String, Object> d = L.dict(v);
                 if (d != null && "/Pages".equals(d.get("/Type"))) return null;
                 HashMap<Integer, Integer> m = objs.get(L);
@@ -560,7 +581,11 @@ final class PdfLite {
             }
             if (v instanceof Map) {
                 LinkedHashMap<String, Object> m = new LinkedHashMap<>();
-                for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) { Object x = copy(L, e.getValue()); if (x != null) m.put((String) e.getKey(), x); }
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+                    Object x = copy(L, e.getValue());
+                    if (x instanceof List && ("/Kids".equals(e.getKey()) || "/Fields".equals(e.getKey()) || "/CO".equals(e.getKey()))) ((List<?>) x).removeIf(java.util.Objects::isNull);
+                    if (x != null) m.put((String) e.getKey(), x);
+                }
                 return m;
             }
             if (v instanceof List) { ArrayList<Object> l = new ArrayList<>(); for (Object x : (List<?>) v) l.add(copy(L, x)); return l; }
@@ -585,7 +610,8 @@ final class PdfLite {
     /**
      * Writes a new PDF holding the listed pages in order: {PdfLite doc, Integer page index, Integer extra rotation} or
      * {null, Float width, Float height} for a blank page. Pages keep their content, resources, annotations and links;
-     * links to pages left out are dropped. Outline, named destinations and form fields come from the first document.
+     * links to pages left out are dropped. Outline, named destinations and form fields come from the first document
+     * (the fields that are on a page listed; an XFA form, which describes all pages in a way of its own, is dropped).
      * Every object is copied once and renumbered, so pages left out are really gone from the file. Returns the page count.
      */
     static int assemble(List<Object[]> spec, OutputStream os) throws IOException {
@@ -603,6 +629,17 @@ final class PdfLite {
             if (first == null) first = L;
             c.objs.computeIfAbsent(L, x -> new HashMap<>());
             c.pages.computeIfAbsent(L, x -> new HashMap<>()).putIfAbsent(L.pages.get(pi), num[s]);
+        }
+        Map<String, Object> fc = first == null ? null : first.dict(first.trailer.get("/Root")), form = fc == null ? null : first.dict(fc.get("/AcroForm"));
+        c.first = first;
+        if (form != null) {
+            HashSet<Integer> here = new HashSet<>();
+            for (int pg : first.pages) {
+                List<?> an = first.list(first.dict(new Ref(pg, 0)).get("/Annots")); boolean in = c.pages.get(first).containsKey(pg);
+                if (an != null) for (Object x : an) if (x instanceof Ref) (in ? here : c.gone).add(((Ref) x).n);
+            }
+            c.gone.removeAll(here);
+            List<?> fs = first.list(form.get("/Fields")); if (fs != null) for (Object x : fs) first.unused(x, c.gone, 0);
         }
         ArrayList<Object> kids = new ArrayList<>();
         for (int s = 0; s < spec.size(); s++) {
@@ -633,8 +670,8 @@ final class PdfLite {
         }
         LinkedHashMap<String, Object> cd = new LinkedHashMap<>();
         cd.put("/Type", "/Catalog"); cd.put("/Pages", new Ref(root, 0));
-        Map<String, Object> fc = first == null ? null : first.dict(first.trailer.get("/Root"));
-        if (fc != null) for (String k : new String[]{"/Outlines", "/Names", "/Dests", "/AcroForm", "/OCProperties", "/PageMode", "/PageLayout", "/ViewerPreferences", "/Lang"}) {
+        if (form != null) { LinkedHashMap<String, Object> f = new LinkedHashMap<>(form); f.remove("/XFA"); Object v = c.copy(first, f); if (v != null) cd.put("/AcroForm", v); }
+        if (fc != null) for (String k : new String[]{"/Outlines", "/Names", "/Dests", "/OCProperties", "/PageMode", "/PageLayout", "/ViewerPreferences", "/Lang"}) {
             Object v = c.copy(first, fc.get(k));
             if (v != null) cd.put(k, v);
         }
@@ -646,6 +683,16 @@ final class PdfLite {
         c.drain();
         o.finish(cat, info);
         return kids.size();
+    }
+    /** Whether form field x is not on any page kept: gone has the fields shown only on pages left out, and gets the fields that hold nothing but such ones. */
+    boolean unused(Object x, HashSet<Integer> gone, int depth) {
+        if (!(x instanceof Ref) || depth > 32) return false;
+        if (gone.contains(((Ref) x).n)) return true;
+        Map<String, Object> d = dict(x); List<?> k = d == null ? null : list(d.get("/Kids"));
+        if (k == null || k.isEmpty()) return false;
+        boolean all = true; for (Object y : k) all &= unused(y, gone, depth + 1);
+        if (all) gone.add(((Ref) x).n);
+        return all;
     }
     /** A new PDF with one page per picture {byte[] JPEG, Integer width, Integer height} (null = skip), each page the picture's shape, long side 842 pt. */
     static int imagesPdf(int count, IntFunction<Object[]> img, OutputStream os) throws IOException {

@@ -1269,8 +1269,14 @@ public class ViewerActivity extends Activity implements PdfView.Host {
      * PDF to a place picked in the system's save screen. Nothing to add: an exact copy (form entries and text edits are
      * always kept). With annotations it first asks how to store them.
      */
-    void pdfSave(String title, String fileName) {
+    void pdfSave(String title, String fileName) { pdfSave(title, fileName, false); }
+    void pdfSave(String title, String fileName, boolean noPass) {
         if (pv.items.isEmpty()) { editableSave = false; create(RQ_SAVE, "application/pdf", fileName); return; }
+        if (pv.locked && !noPass) { // annotations can't be written into an encrypted file
+            new AlertDialog.Builder(this).setTitle(title).setMessage("This PDF is protected with a password. A copy with your annotations can only be saved without the password: anyone could open that copy.")
+                    .setPositiveButton("Save without password", (d, w) -> pdfSave(title, fileName, true)).setNegativeButton(android.R.string.cancel, null).show();
+            return;
+        }
         new AlertDialog.Builder(this).setTitle(title)
                 .setItems(new CharSequence[]{"Part of the page\nShows in every app and when printed", "Editable annotations\nFor desktop PDF editors"},
                         (d, i) -> { editableSave = i == 1; create(RQ_SAVE, "application/pdf", fileName); }).show();
@@ -1683,7 +1689,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 cb.onLayoutFinished(new PrintDocumentInfo.Builder(base() + ".pdf").setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true);
             }
             @Override public void onWrite(PageRange[] r, ParcelFileDescriptor fd, CancellationSignal c, WriteResultCallback cb) {
-                if (pv != null) pv.saveTo(true, false, (f, m) -> { // drawings as page content: the preview and every printer show them
+                if (pv != null) pv.saveTo(true, pv.locked, (f, m) -> { // without a password, which the print preview could not ask for; drawings as page content: the preview and every printer show them
                     if (f != null && !pv.lossy) { write(f, null, fd, cb); return; }
                     if (f != null) f.delete();
                     try { // encrypted or unusual PDF, or non-Latin text: print the rendered pages instead
@@ -1938,7 +1944,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         } catch (Exception e) { Ui.dropEmpty(getContentResolver(), out); Ui.toast(this, "Export failed"); return; }
         if (rq == RQ_SAVE) {
             Ui.toast(this, "Saving…");
-            pv.saveTo(!editableSave, false, (file, msg) -> {
+            int had = pv.edits.size() + pv.objEdits.size();
+            pv.saveTo(!editableSave, pv.locked && !pv.items.isEmpty(), (file, msg) -> {
                 if (file == null) { // don't leave the empty file the picker created (a file that was there before stays)
                     Ui.dropEmpty(getContentResolver(), out);
                     Ui.toast(this, msg); return;
@@ -1950,7 +1957,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                     file.delete();
                     String m = err != null ? "Save failed: " + err : msg != null ? msg : "Saved copy";
                     boolean ok = err == null;
-                    runOnUiThread(() -> { if (ok && pv != null) pv.formsDirty = false; Ui.toast(this, m); });
+                    runOnUiThread(() -> { if (ok && pv.edits.size() + pv.objEdits.size() == had) pv.formsDirty = false; /* none made while saving */ Ui.toast(this, m); });
                 }).start();
             });
         }
@@ -2105,6 +2112,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     @Override protected void onDestroy() {
         super.onDestroy();
         if (tts != null) tts.shutdown();
+        if (pages != null && pages.d != null) pages.d.dismiss();
         if (pv != null) pv.close();
         closeHuge(); hugeTasks.shutdown();
         if (pend != null && isFinishing() && (writes((Integer) pend[0]) || (Integer) pend[0] == RQ_SAVEAS)) { Uri to = ((Intent) pend[1]).getData(); android.content.ContentResolver r = getContentResolver(); new Thread(() -> Ui.dropEmpty(r, to)).start(); } // the document could not be read: nothing to save there

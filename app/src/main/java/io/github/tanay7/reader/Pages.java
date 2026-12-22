@@ -26,7 +26,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -126,8 +128,9 @@ final class Pages {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dp(a, 40)); lp.setMargins(Ui.dp(a, 4), 0, Ui.dp(a, 4), 0); b.setLayoutParams(lp);
         return b;
     }
+    static String count(int n) { return n + (n == 1 ? " page" : " pages"); }
     void refresh() {
-        title.setText(spec.size() + " pages" + (picked.isEmpty() ? (changed ? " · changed, not saved yet" : " · tap to open · long-press to select") : " · " + picked.size() + " selected"));
+        title.setText(count(spec.size()) + (picked.isEmpty() ? (changed ? " · changed, not saved yet" : " · tap to open · long-press to select") : " · " + picked.size() + " selected"));
         ad.notifyDataSetChanged();
     }
     View cell(int i, View v) {
@@ -202,12 +205,22 @@ final class Pages {
             String name = Ui.name(a, u);
             pv.bg(() -> {
                 ParcelFileDescriptor f = null; PdfRenderer r = null; String err = null;
-                try { f = a.getContentResolver().openFileDescriptor(u, "r"); r = new PdfRenderer(f); }
+                try {
+                    f = a.getContentResolver().openFileDescriptor(u, "r");
+                    if (f != null && f.getStatSize() < 0) { // an app that only streams it: Android's renderer needs a file it can read at any place
+                        f.close(); File t = File.createTempFile("add", ".pdf", a.getCacheDir());
+                        try {
+                            try (InputStream in = a.getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(t)) { if (in == null) throw new IOException("unreadable"); in.transferTo(o); }
+                            f = ParcelFileDescriptor.open(t, ParcelFileDescriptor.MODE_READ_ONLY);
+                        } finally { t.delete(); } // still readable through f until that is closed
+                    }
+                    r = new PdfRenderer(f);
+                }
                 catch (SecurityException e) { err = name + " is password-protected: open it, then save a copy without a password first"; }
                 catch (Exception e) { err = "Can't open " + name; }
                 if (err != null) try { if (f != null) f.close(); } catch (IOException ignored) { }
                 PdfRenderer rr = r; ParcelFileDescriptor ff = f; String m = err;
-                pv.ui.post(() -> {
+                pv.end.post(() -> {
                     if (m != null) { Ui.toast(a, m); return; }
                     if (d == null || !d.isShowing()) { closeLater(rr, ff); return; }
                     int k = srcs.size(), c = rr.getPageCount();
@@ -222,7 +235,7 @@ final class Pages {
         if (spec.isEmpty()) { Ui.toast(a, "No pages left to save"); return; }
         if (picked.isEmpty()) { extract = false; a.create(ViewerActivity.RQ_PAGES, "application/pdf", a.base() + (changed ? "-edited" : "-copy") + ".pdf"); return; }
         new AlertDialog.Builder(a).setTitle("Save as new PDF")
-                .setItems(new CharSequence[]{"All " + spec.size() + " pages", "Only the " + picked.size() + " selected pages (extract)"}, (x, w) -> {
+                .setItems(new CharSequence[]{"The whole document (" + count(spec.size()) + ")", "Only the selection (" + count(picked.size()) + ")"}, (x, w) -> {
                     extract = w == 1;
                     a.create(ViewerActivity.RQ_PAGES, "application/pdf", a.base() + (extract ? "-extract" : "-edited") + ".pdf");
                 }).show();
@@ -237,7 +250,7 @@ final class Pages {
         }
         ArrayList<int[]> list = new ArrayList<>(); ArrayList<Object[]> ss = new ArrayList<>(srcs); // closing the grid meanwhile must not change these
         if (extract) for (int i : picked) list.add(spec.get(i).clone()); else for (int[] e : spec) list.add(e.clone());
-        Ui.toast(a, "Saving " + list.size() + " pages…");
+        Ui.toast(a, "Saving " + count(list.size()) + "…");
         saving++;
         pv.saveTo(true, true, (base, msg) -> {
             if (base == null) { saved(); fail(dest, msg); return; }
@@ -276,12 +289,12 @@ final class Pages {
                     } catch (Throwable t) { e1 = t.getMessage() == null ? t.toString() : t.getMessage(); }
                     for (File f : tmp) f.delete();
                     String fe = e1; int np = pages;
-                    pv.ui.post(() -> {
+                    pv.end.post(() -> {
                         saved();
                         if (fe != null) { fail(dest, "Save failed: " + fe); return; }
                         if (Ui.gone(a)) return;
                         changed = false; if (d != null && d.isShowing()) refresh();
-                        new AlertDialog.Builder(a).setMessage("Saved a new PDF with " + np + " pages.").setNegativeButton("Close", null)
+                        new AlertDialog.Builder(a).setMessage("Saved a new PDF with " + count(np) + "." + (msg == null ? "" : "\n\n" + msg)).setNegativeButton("Close", null)
                                 .setPositiveButton("Open it", (x, y) -> a.startActivity(new Intent(a, ViewerActivity.class).setData(dest)
                                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION))).show();
                     });
@@ -305,5 +318,8 @@ final class Pages {
         thumbs.evictAll();
         if (a.pages == this) a.pages = null;
     }
-    void closeLater(PdfRenderer r, ParcelFileDescriptor f) { pv.bg(() -> { try { r.close(); f.close(); } catch (Exception ignored) { } }); }
+    void closeLater(PdfRenderer r, ParcelFileDescriptor f) {
+        Runnable c = () -> { try { r.close(); f.close(); } catch (Exception ignored) { } };
+        if (!pv.bg(c)) c.run(); // the document was closed: nothing draws any more
+    }
 }

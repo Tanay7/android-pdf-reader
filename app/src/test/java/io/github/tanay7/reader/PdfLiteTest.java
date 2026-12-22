@@ -382,6 +382,55 @@ public class PdfLiteTest {
         assertEquals(3, count(s, "/Type /Page "));                          // pages left out are not in the file at all, not even linked to
     }
 
+    /** Fields of pages left out go with their values; a field on a kept and a dropped page keeps its place on the kept one; an XFA form goes. */
+    @Test public void formFieldsOfPagesLeftOutLeaveTheFile() throws Exception {
+        PdfLite L = new PdfLite(classic("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 10 0 R] /CO [7 0 R 5 0 R] /XFA (XFADATA) /DA (keepda) >> >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 8 0 R] >>", "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 9 0 R 11 0 R] >>",
+                "<< /Subtype /Widget /FT /Tx /T (alpha) /V (one) /P 3 0 R >>",
+                "<< /FT /Tx /T (both) /V (two) /Kids [8 0 R 9 0 R] >>",
+                "<< /Subtype /Widget /FT /Tx /T (secret) /V (SECRETVALUE) /P 4 0 R >>",
+                "<< /Subtype /Widget /Parent 6 0 R /P 3 0 R >>", "<< /Subtype /Widget /Parent 6 0 R /P 4 0 R /MK << /CA (ninth) >> >>",
+                "<< /T (group) /V (GROUPVALUE) /Kids [11 0 R] >>", "<< /Subtype /Widget /Parent 10 0 R >>"));
+        for (int keep = 0; keep < 3; keep++) { // the first page, the second, both
+            List<Object[]> spec = new ArrayList<>(); if (keep != 1) spec.add(new Object[]{L, 0, 0}); if (keep != 0) spec.add(new Object[]{L, 1, 0});
+            ByteArrayOutputStream o = new ByteArrayOutputStream(); PdfLite.assemble(spec, o); String t = text(o.toByteArray());
+            PdfLite N = new PdfLite(o.toByteArray());
+            assertEquals(keep != 0, t.contains(PdfLite.hex(latin1("SECRETVALUE"))) || t.contains("SECRETVALUE"));
+            assertEquals(keep != 0, t.contains(PdfLite.hex(latin1("GROUPVALUE"))) || t.contains("GROUPVALUE"));
+            assertEquals(keep != 0, t.contains(PdfLite.hex(latin1("ninth"))) || t.contains("ninth"));
+            assertFalse(t.contains("/XFA")); assertTrue(t.contains("/DA"));
+            java.util.Map<String, Object> f = N.dict(N.dict(N.trailer.get("/Root")).get("/AcroForm"));
+            assertEquals(new int[]{2, 3, 4}[keep], N.list(f.get("/Fields")).size());
+            assertEquals(keep == 2 ? 2 : 1, N.list(f.get("/CO")).size());
+            for (Object x : N.list(f.get("/Fields"))) { assertTrue(N.dict(x) != null); List<?> k = N.list(N.dict(x).get("/Kids")); if (k != null) for (Object y : k) assertTrue(N.dict(y) != null); }
+        }
+    }
+    @Test public void emptyBoxesAndPredictedStreams() {
+        PdfLite L = new PdfLite(classic("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /CropBox [10 10 10 90] >>"));
+        assertArrayEquals(new float[]{0, 0, 612, 792, 0}, L.geom(0), 0); assertArrayEquals(new float[]{0, 0, 300, 400, 0}, L.geom(1), 0);
+        // every PNG filter, two bytes a pixel: rows filtered as an encoder does, then read back
+        byte[] raw = new byte[6 * 10]; new java.util.Random(5).nextBytes(raw); byte[] enc = new byte[6 * 11];
+        for (int r = 0; r < 6; r++) {
+            int t = r % 5; enc[r * 11] = (byte) t;
+            for (int i = 0; i < 10; i++) {
+                int l = i >= 2 ? raw[r * 10 + i - 2] & 255 : 0, u = r > 0 ? raw[r * 10 + i - 10] & 255 : 0, c = i >= 2 && r > 0 ? raw[r * 10 + i - 12] & 255 : 0, p = l + u - c;
+                int pa = Math.abs(p - l), pb = Math.abs(p - u), pc = Math.abs(p - c), paeth = pa <= pb && pa <= pc ? l : pb <= pc ? u : c;
+                enc[r * 11 + 1 + i] = (byte) (raw[r * 10 + i] - (t == 1 ? l : t == 2 ? u : t == 3 ? (l + u) / 2 : t == 4 ? paeth : 0));
+            }
+        }
+        for (String parms : new String[]{"<< /Predictor 15 /Columns 10 /Colors 1 >>", "[<< /Predictor 12 /Columns 5 /Colors 2 >>]", null, "null", "[null]", "<< /Predictor 1 /Columns 9 >>"}) {
+            boolean p = parms != null && parms.contains("/Predictor 1") && !parms.contains("/Predictor 1 "); int px = parms != null && parms.contains("/Colors 2") ? 2 : 1;
+            byte[] src = p && px == 2 ? enc : raw;
+            if (p && px == 1) { src = new byte[66]; for (int r = 0; r < 6; r++) { src[r * 11] = 2; for (int i = 0; i < 10; i++) src[r * 11 + 1 + i] = (byte) (raw[r * 10 + i] - (r > 0 ? raw[r * 10 + i - 10] : 0)); } }
+            byte[] z = new byte[400]; Deflater d = new Deflater(); d.setInput(src); d.finish(); int n = d.deflate(z); d.end();
+            byte[] head = latin1("<< /Filter /FlateDecode " + (parms == null ? "" : "/DecodeParms " + parms) + " /Length " + n + " >>\nstream\n"), all = Arrays.copyOf(head, head.length + n + 20);
+            System.arraycopy(z, 0, all, head.length, n); System.arraycopy(latin1("\nendstream"), 0, all, head.length + n, 10);
+            assertArrayEquals(String.valueOf(parms), raw, PdfLite.decode((PdfLite.Stream) new PdfLite.P(all, 0).obj()));
+        }
+    }
+
     @Test public void mergedDocumentsAndEncryptedRefusal() throws Exception {
         PdfLite A = new PdfLite(classic(fixture())), B = new PdfLite(objectStream());
         List<Object[]> spec = new ArrayList<>();

@@ -139,7 +139,7 @@ public final class PdfView extends View {
     static final class Patch { int p; float s, x, y; Bitmap b; }
 
     final ExecutorService io = Executors.newSingleThreadExecutor(); // PdfRenderer is single-threaded
-    final Handler ui = new Handler(Looper.getMainLooper());
+    final Handler ui = new Handler(Looper.getMainLooper()), end = new Handler(Looper.getMainLooper()); // end: what a save does last (also when the screen was left meanwhile: close clears only ui)
     final ArrayList<Object> items = new ArrayList<>();
     /** {Boolean added, item}, {"swap", before, after} or {"obj", {page, id}, old text, new text}. */
     final ArrayDeque<Object[]> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
@@ -164,7 +164,8 @@ public final class PdfView extends View {
     float cl, ct, cr = 1, cb = 1; // trimmed margins: the visible part of every page, as fractions of its width/height
     volatile int gen, pgen, va = -1, vb = -1, sgen;
     volatile boolean closed;
-    boolean multi, stylus, paged, spread, formsEdited, selecting, selBusy, searching;
+    boolean multi, stylus, paged, spread, locked, selecting, selBusy, searching; // locked: opened with a password
+    volatile boolean formsEdited; // the renderer holds form entries or text edits: set on its thread, where saving looks
     boolean formsDirty, lossy; // unsaved form entries or text edits; the last save could not keep every annotation
     int searched, toSearch;
     final ArrayList<FormEditRecord> edits = new ArrayList<>(); // replayed if the activity is recreated
@@ -366,17 +367,19 @@ public final class PdfView extends View {
                 PdfRenderer rr = pass == null ? new PdfRenderer(f) : new PdfRenderer(f, new LoadParams.Builder().setPassword(pass).build());
                 int c = rr.getPageCount(); float[] w = new float[c], h = new float[c]; boolean[] kn = new boolean[c];
                 if (c == 0) { rr.close(); throw new IOException("this PDF has no pages"); }
-                for (int i : new int[]{0, Math.min(at, c - 1)})
-                    if (i >= 0 && !kn[i]) try (PdfRenderer.Page p = rr.openPage(i)) { w[i] = p.getWidth(); h[i] = p.getHeight(); kn[i] = true; }
-                for (int i = 0; i < c; i++) if (!kn[i]) { w[i] = c > 0 ? w[0] : 612; h[i] = c > 0 ? h[0] : 792; }
-                boolean re = !edits.isEmpty() || !objEdits.isEmpty(); // entries made before the activity was recreated
+                Exception bad = null; int shown = Math.min(at, c - 1), good = -1; // a page that can't be read stays blank: the others are still shown
+                for (int i : new int[]{0, shown, c / 2, c - 1})
+                    if (!kn[i] && (i == 0 || i == shown || good < 0)) try (PdfRenderer.Page p = rr.openPage(i)) { w[i] = p.getWidth(); h[i] = p.getHeight(); kn[i] = true; if (good < 0) good = i; } catch (Exception e) { bad = e; }
+                if (good < 0) { rr.close(); throw bad; }
+                for (int i = 0; i < c; i++) if (!kn[i]) { w[i] = w[good]; h[i] = h[good]; }
+                formsEdited = !edits.isEmpty() || !objEdits.isEmpty(); // entries made before the activity was recreated
                 for (FormEditRecord r : edits) try (PdfRenderer.Page p = rr.openPage(r.getPageNumber())) { p.applyEdit(r); } catch (Exception ignored) { }
                 for (Object[] o : objEdits) objText(rr, (Integer) o[0], (Integer) o[1], (String) o[2]);
                 pdf = rr; fd = f; measured = kn;
-                ui.post(() -> { size(w, h); layout(); n = c; formsEdited |= re; // layout() first: page positions must exist as soon as n > 0, even before the view has a size
+                ui.post(() -> { size(w, h); layout(); n = c; locked = pass != null; // layout() first: page positions must exist as soon as n > 0, even before the view has a size
                     relayout(); invalidate(); done.accept(null);
                     Log.i(TAG, "opened " + c + " pages in " + (SystemClock.uptimeMillis() - t0) + " ms"); });
-                if (c > 0) bg(() -> measurePages(rr, kn, 0, t0));
+                bg(() -> measurePages(rr, kn, 0, t0));
             } catch (Exception e) {
                 try { f.close(); } catch (Exception ignored) { }
                 ui.post(() -> done.accept(e));
@@ -390,7 +393,7 @@ public final class PdfView extends View {
         ArrayList<float[]> got = new ArrayList<>();
         for (; i < kn.length && SystemClock.uptimeMillis() < end; i++) {
             if (kn[i]) continue;
-            try (PdfRenderer.Page p = rr.openPage(i)) { got.add(new float[]{i, p.getWidth(), p.getHeight()}); kn[i] = true; } catch (Exception e) { return; }
+            try (PdfRenderer.Page p = rr.openPage(i)) { got.add(new float[]{i, p.getWidth(), p.getHeight()}); kn[i] = true; } catch (Exception e) { kn[i] = true; } // unreadable: it keeps its estimate
         }
         if (!got.isEmpty()) ui.post(() -> resized(got));
         if (i < kn.length) { int nx = i; bg(() -> measurePages(rr, kn, nx, t0)); }
@@ -952,16 +955,27 @@ public final class PdfView extends View {
         else if (t == FormWidgetInfo.WIDGET_TYPE_COMBOBOX || t == FormWidgetInfo.WIDGET_TYPE_LISTBOX) {
             List<ListItem> li = w.getListItems(); String[] labels = new String[li.size()];
             for (int k = 0; k < labels.length; k++) labels[k] = li.get(k).getLabel();
-            new AlertDialog.Builder(getContext()).setItems(labels, (d, k) -> formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_SET_INDICES, p, idx).setSelectedIndices(new int[]{k}).build(), p)).show();
+            if (w.isMultiSelect()) { // a list where more than one may be chosen
+                boolean[] on = new boolean[labels.length]; for (int k = 0; k < on.length; k++) on[k] = li.get(k).isSelected();
+                new AlertDialog.Builder(getContext()).setMultiChoiceItems(labels, on, (d, k, c) -> on[k] = c).setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, (d, x0) -> {
+                    int m = 0; for (boolean c : on) if (c) m++;
+                    int[] pick = new int[m]; m = 0; for (int k = 0; k < on.length; k++) if (on[k]) pick[m++] = k;
+                    formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_SET_INDICES, p, idx).setSelectedIndices(pick).build(), p);
+                }).show();
+            } else new AlertDialog.Builder(getContext()).setItems(labels, (d, k) -> formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_SET_INDICES, p, idx).setSelectedIndices(new int[]{k}).build(), p)).show();
         } else formEdit(new FormEditRecord.Builder(FormEditRecord.EDIT_TYPE_CLICK, p, idx).setClickPoint(new Point((int) x, (int) y)).build(), p);
     }
     void formEdit(FormEditRecord rec, int p) {
-        edits.add(rec); formsDirty = true;
+        edits.add(rec); formsDirty = true; // at once: the screen may be left before it is applied
         bg(() -> {
-            try (PdfRenderer.Page pg = pdf.openPage(p)) { pg.applyEdit(rec); } catch (Exception ignored) { }
-            ui.post(() -> { formsEdited = true; cache.remove(p); patches = new ArrayList<>(); moved(); if (host != null) host.state(); });
+            String err = null;
+            try (PdfRenderer.Page pg = pdf.openPage(p)) { pg.applyEdit(rec); formsEdited = true; } catch (Exception e) { err = Ui.why(e); }
+            String m = err;
+            ui.post(() -> { if (m == null) edited(p); else { edits.remove(rec); refused(); Ui.toast(getContext(), "This field could not be changed: " + m); } });
         });
     }
+    /** A change to the PDF itself that was not made: without others, there is nothing to save. */
+    void refused() { if (edits.isEmpty() && objEdits.isEmpty()) formsDirty = false; }
 
     // ---------- editing the PDF's own text ----------
     /** EDIT tool: the word under the finger opens the edit dialog. */
@@ -1003,8 +1017,8 @@ public final class PdfView extends View {
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton("Replace", (d, w) -> {
                     String v = e.getText().toString();
-                    if (OBJ) bg(() -> objEdit(p, q, old, v));
-                    else { Log.i(TAG, "edit: covered and replaced on page " + (p + 1) + " (this Android has no text-object editing)"); coverText(p, q, v); }
+                    if (OBJ && v.indexOf('\n') < 0) { formsDirty = true; bg(() -> objEdit(p, q, old, v)); }
+                    else { Log.i(TAG, "edit: covered and replaced on page " + (p + 1) + " (" + (OBJ ? "more than one line" : "this Android has no text-object editing") + ")"); coverText(p, q, v); }
                 });
         if (OBJ) b.setNeutralButton("Cover & replace", (d, w) -> coverText(p, q, e.getText().toString()));
         b.show(); e.requestFocus();
@@ -1029,12 +1043,12 @@ public final class PdfView extends View {
                 id = e.first; target = (PdfPageTextObject) e.second; before = s; after = whole ? now : s.substring(0, at) + now + s.substring(at + old.length());
             }
             if (found != 1) why = found == 0 ? "the text is stored in separate pieces" : "the same text appears more than once on this page";
-            else { target.setText(after); if (!pg.updatePageObject(id, target)) why = "Android's PDF engine refused the change"; }
+            else { target.setText(after); if (!pg.updatePageObject(id, target)) why = "Android's PDF engine refused the change"; else formsEdited = true; }
         } catch (Exception e) { why = "Android's PDF engine refused the change"; }
         String w = why, b0 = before, a0 = after; int id0 = id;
         ui.post(() -> {
             Log.i(TAG, w == null ? "edit: changed the PDF's own text on page " + (p + 1) : "edit: covered and replaced on page " + (p + 1) + " (" + w + ")");
-            if (w != null) { Ui.toast(getContext(), "Covered and replaced instead: " + w); coverText(p, q, now); return; }
+            if (w != null) { refused(); Ui.toast(getContext(), "Covered and replaced instead: " + w); coverText(p, q, now); return; }
             objEdits.add(new Object[]{p, id0, a0});
             undo.push(new Object[]{"obj", new int[]{p, id0}, b0, a0}); redo.clear();
             edited(p);
@@ -1043,7 +1057,7 @@ public final class PdfView extends View {
     /** Undo/redo of a text edit: worker sets the object's text, then the page is redrawn. */
     void setObjText(int p, int id, String text) {
         bg(() -> {
-            boolean ok = objText(pdf, p, id, text);
+            boolean ok = objText(pdf, p, id, text); if (ok) formsEdited = true;
             ui.post(() -> { if (ok) { objEdits.add(new Object[]{p, id, text}); edited(p); } else Ui.toast(getContext(), "Could not change the text back"); });
         });
     }
@@ -1056,7 +1070,7 @@ public final class PdfView extends View {
         } catch (Exception ignored) { }
         return false;
     }
-    void edited(int p) { formsEdited = true; formsDirty = true; cache.remove(p); patches = new ArrayList<>(); moved(); if (host != null) host.state(); }
+    void edited(int p) { formsDirty = true; cache.remove(p); patches = new ArrayList<>(); moved(); if (host != null) host.state(); }
 
     // ---------- text selection (long-press, drag to extend) ----------
     void startSel(float x, float y) {
@@ -1372,8 +1386,9 @@ public final class PdfView extends View {
      * annotations. plain: without password protection. Sets {@link #lossy}. The file is read in place, never copied whole.
      */
     void saveTo(boolean flat, boolean plain, BiConsumer<File, String> done) {
-        ArrayList<Object> its = new ArrayList<>(items); boolean fe = formsEdited || plain; int count = n; Context c = getContext();
+        ArrayList<Object> its = new ArrayList<>(items); int count = n; Context c = getContext();
         bg(() -> {
+            boolean fe = formsEdited || plain; // (read here, after the entries given to the renderer before this)
             File out = null, base = null; String msg = null; boolean lz = false;
             try {
                 PdfLite.Buf in;
@@ -1396,10 +1411,10 @@ public final class PdfView extends View {
                         L.write(os);
                     }
                 }
-            } catch (Throwable e) { if (out != null) out.delete(); out = null; msg = "Save failed: " + e.getMessage(); }
+            } catch (Throwable e) { if (out != null) out.delete(); out = null; msg = "Save failed: " + Ui.why(e); }
             if (base != null) base.delete(); // still readable through the mapping until it is dropped
             File res = out; String m = msg; boolean l = lz;
-            ui.post(() -> { lossy = l; done.accept(res, m); });
+            end.post(() -> { lossy = l; done.accept(res, m); });
         });
     }
     /** Adds one item to a PdfLite update; returns a note when it could not be kept exactly. */
@@ -1436,9 +1451,14 @@ public final class PdfView extends View {
         catch (Exception e) { return new float[]{rw[i], rh[i]}; }
     }
     /** Draws page i, z = its real size in points, rendered at k pixels per point, with every annotation on top; for flattened export and page images. */
-    void drawPage(Canvas c, int i, float[] z, float k, List<Object> its) {
+    void drawPage(Canvas c, int i, float[] z, float k, List<Object> its) throws IOException {
         Bitmap b = render(i, Math.round(z[0] * k), Math.round(z[1] * k), null);
-        if (b != null) { c.save(); c.scale(1 / k, 1 / k); c.drawBitmap(b, 0, 0, null); c.restore(); b.recycle(); }
+        for (int t = 0; t < 3 && b == null; t++) { k /= 2; b = render(i, Math.round(z[0] * k), Math.round(z[1] * k), null); } // short of memory: less sharp, but there
+        if (b == null) { // a page that can't be read stays blank, as it is shown; one that can is never left out unsaid
+            boolean there; try (PdfRenderer.Page p = pdf.openPage(i)) { there = p.getIndex() == i; } catch (Exception e) { there = false; }
+            if (there) throw new IOException("page " + (i + 1) + " could not be drawn");
+        }
+        if (b != null) { c.save(); c.scale(z[0] / b.getWidth(), z[1] / b.getHeight()); c.drawBitmap(b, 0, 0, null); c.restore(); b.recycle(); }
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), f = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG), v = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
         for (Object o : its) {
@@ -1469,10 +1489,10 @@ public final class PdfView extends View {
                 }
                 d.writeTo(os);
                 if (os instanceof Ui.Out) ((Ui.Out) os).done();
-            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
             finally { d.close(); try { os.close(); } catch (Exception e) { if (err == null) err = Ui.why(e); } }
             String m = err;
-            ui.post(() -> done.accept(m));
+            end.post(() -> done.accept(m));
         });
     }
     /** Page p as a PNG picture at up to 2x (16 megapixels), annotations included. */
@@ -1491,10 +1511,10 @@ public final class PdfView extends View {
                 if (!b.compress(Bitmap.CompressFormat.PNG, 100, os)) err = "could not encode the picture";
                 b.recycle();
                 if (err == null && os instanceof Ui.Out) ((Ui.Out) os).done();
-            } catch (Throwable e) { err = String.valueOf(e.getMessage()); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
             finally { try { os.close(); } catch (Exception e) { if (err == null) err = Ui.why(e); } }
             String m = err;
-            ui.post(() -> done.accept(m));
+            end.post(() -> done.accept(m));
         });
     }
 }
