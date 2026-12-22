@@ -1757,7 +1757,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (id == android.R.id.home) { leave(); return true; }
         if (id == TOOL || id == VIEW || id == INSERT) return super.onOptionsItemSelected(it);
         if (id >= 100 && id < 100 + TOOLS.length) {
-            pv.tool = id - 100; pv.sel = null; pv.invalidate(); invalidateOptionsMenu();
+            if (pv.selMode != null) pv.selMode.finish(); else pv.clearSel(); pv.tool = id - 100; pv.sel = null; pv.invalidate(); invalidateOptionsMenu(); // (selected text, with its toolbar, belongs to the Pan tool)
             int t = pv.tool;
             Ui.toast(this, t == PdfView.SELECT ? "Tap an annotation to choose it · drag to move · blue dot resizes · red dot deletes"
                     : t == PdfView.EDIT ? (PdfView.OBJ ? "Tap a word to change it, or long-press and drag to choose more" : "Tap a word to cover and replace it, or long-press and drag to choose more")

@@ -12,6 +12,8 @@ there, and nothing else may have changed. Prints what it found; exits 1 with the
                                               (in its text or an annotation's)
   check-edits.py docx SAVED TEXT ITALIC       the first paragraph holds TEXT and is a Heading 1, and with ITALIC 1 the run
                                               with TEXT's first word is italic; every XML part well-formed
+  check-edits.py word SAVED ORIGINAL PREFIX   the document's text is PREFIX, then the original's; every other part byte for byte
+                                              as it was; every XML part well-formed
 """
 import re
 import sys
@@ -76,6 +78,19 @@ def xlsx(saved, orig, cell):
     print(f"ok: A1 is {cell!r}; the other {n - 1} cells as they were; every part well-formed")
 
 
+def word(saved, orig, prefix):
+    def read(path):
+        with zipfile.ZipFile(path) as z:
+            parts = {n: z.read(n) for n in z.namelist()}
+        doc = xml.dom.minidom.parseString(parts.pop("word/document.xml"))
+        return "".join(t.firstChild.data if t.firstChild else "" for t in doc.getElementsByTagName("w:t")), parts
+    well_formed(saved)
+    (a, pa), (b, pb) = read(saved), read(orig)
+    if a != prefix + b: fail(f"the text starts {a[:60]!r}, expected {(prefix + b)[:60]!r} ({len(a)} vs {len(prefix + b)} characters)")
+    if pa != pb: fail("other parts changed: " + ", ".join(sorted(n for n in set(pa) | set(pb) if pa.get(n) != pb.get(n))))
+    print(f"ok: {prefix!r}, then the original's {len(b)} characters; the other {len(pb)} parts as they were")
+
+
 def pdf(saved, text, want):
     import pymupdf
     d = pymupdf.open(saved)
@@ -108,4 +123,4 @@ def docx(saved, text, italic):
 
 if __name__ == "__main__":
     kind, args = sys.argv[1], sys.argv[2:]
-    {"txt": txt, "csv": csv, "xlsx": xlsx, "pdf": pdf, "docx": docx}[kind](*args)
+    {"txt": txt, "csv": csv, "xlsx": xlsx, "pdf": pdf, "docx": docx, "word": word}[kind](*args)
