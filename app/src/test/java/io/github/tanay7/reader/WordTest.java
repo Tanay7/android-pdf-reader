@@ -209,4 +209,9 @@ public class WordTest {
             Files.writeString(new File(out + ".lines.txt").toPath(), e);
         }
     }
+    /** Some programs write a byte order mark at the start of the document part: it is read, edited and saved all the same. */
+    @Test public void byteOrderMark() throws IOException {
+        Word w = Word.parse("\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>one</w:t></w:r></w:p></w:body></w:document>");
+        assertEquals("two", Word.parse(w.apply("two")).lines());
+    }
 }

@@ -1,5 +1,6 @@
 package io.github.tanay7.reader;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -380,6 +381,33 @@ public class SlidesTest {
         assertEquals("Fruit table", SlideText.lines(c.get(0))); assertEquals("Pears", SlideText.lines(c.get(3))); assertEquals("12", SlideText.lines(c.get(4)));
         assertTrue(f.length() - before + " bytes added", f.length() - before < 16384); // only the changes were added
         assertEquals(4, p.count());
+    }
+    /** As the Save button does it: the whole file made anew, checked by reading it back; every part not edited byte for byte as it was. */
+    @Test public void savedPresentationsReadBackAsEdited() throws IOException {
+        for (String n : new String[]{"show.pptx", "show.ppt"}) {
+            boolean old = n.endsWith(".ppt"); String part = "ppt/slides/slide1.xml";
+            File out = File.createTempFile("saved", old ? ".ppt" : ".pptx"); out.deleteOnExit();
+            try (ZipFile z = old ? null : new ZipFile(testdata(n))) {
+                Slides s = old ? Slides.open(ppt(n)) : Slides.open(z);
+                s.save(z, testdata(n), out); // nothing edited: a copy
+                if (old) assertArrayEquals(java.nio.file.Files.readAllBytes(testdata(n).toPath()), java.nio.file.Files.readAllBytes(out.toPath()));
+                String x = s.raw(part), tx = Ppt.txBodies(x).get(0), typed = "Bon<jour> & “hi” \uD83D\uDE00\nsecond" + Word.BREAK + "line";
+                s.edits.put(part, x.replace(tx, SlideText.apply(tx, typed)).getBytes(StandardCharsets.UTF_8));
+                s.save(z, testdata(n), out);
+                try (ZipFile b = old ? null : new ZipFile(out)) {
+                    Slides t = old ? Slides.open(pptOf(out)) : Slides.open(b);
+                    assertEquals(typed, Slides.texts(t.raw(part)).get(0)); assertEquals(s.slides, t.slides);
+                    for (String p : s.slides) if (!p.equals(part)) assertEquals(Slides.texts(s.raw(p)), Slides.texts(t.raw(p)));
+                    if (b != null) for (java.util.Enumeration<? extends ZipEntry> e = z.entries(); e.hasMoreElements(); ) {
+                        String p = e.nextElement().getName(); if (p.equals(part)) continue;
+                        assertArrayEquals(p, z.getInputStream(z.getEntry(p)).readAllBytes(), b.getInputStream(b.getEntry(p)).readAllBytes());
+                    }
+                }
+                s.edits.put(part, "<broken".getBytes(StandardCharsets.UTF_8)); // a slide that doesn't read back is refused
+                if (!old) s.edits.put("ppt/presentation.xml", "<broken".getBytes(StandardCharsets.UTF_8));
+                try { s.save(z, testdata(n), out); fail(); } catch (IOException e) { /* so the file itself is not touched */ }
+            }
+        }
     }
     @Test public void oldPowerPointTextKeepsItsLooks() throws IOException {
         File f = File.createTempFile("edit", ".ppt"); f.deleteOnExit();

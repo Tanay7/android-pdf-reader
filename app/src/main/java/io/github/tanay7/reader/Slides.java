@@ -335,6 +335,43 @@ final class Slides {
         recent.remove(name); boxes.remove(i);
     }
 
+    /**
+     * The presentation at src (zf: open as a zip; null: an old .ppt) with the texts edited here, whole, into out; then
+     * read again: every edited slide must show what it shows here. A .pptx file is written again with the changed slide
+     * parts, every other part copied; an old .ppt gets the changes added after its other records (Ppt.save, Cfb), as
+     * PowerPoint's quick save adds them.
+     */
+    synchronized void save(ZipFile zf, java.io.File src, java.io.File out) throws IOException {
+        if (zf != null) {
+            try (java.util.zip.ZipOutputStream o = new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(out), 1 << 16))) {
+                for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries(); en.hasMoreElements(); ) {
+                    java.util.zip.ZipEntry e = en.nextElement(), n = new java.util.zip.ZipEntry(e.getName());
+                    if (e.getTime() != -1) n.setTime(e.getTime());
+                    o.putNextEntry(n);
+                    byte[] b = edits.get(e.getName());
+                    if (b != null) o.write(b); else try (InputStream in = zf.getInputStream(e)) { in.transferTo(o); }
+                    o.closeEntry();
+                }
+            }
+            try (ZipFile b = new ZipFile(out)) { check(open(b)); }
+        } else {
+            java.nio.file.Files.copy(src.toPath(), out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            byte[][] st = ((Ppt) z).save(edits);
+            if (st != null) Cfb.replace(out, Map.of("PowerPoint Document", st[0], "Current User", st[1]));
+            try (java.io.FileInputStream in = new java.io.FileInputStream(out)) { check(open(Ppt.open(Docs.cfb(PdfLite.Buf.map(in.getChannel()))))); }
+        }
+    }
+    private void check(Slides saved) throws IOException {
+        if (!saved.slides.equals(slides)) throw new IOException("the saved file doesn't read back as it should");
+        for (String p : edits.keySet()) if (!texts(raw(p)).equals(texts(saved.raw(p)))) throw new IOException("the changed text doesn't read back as it should");
+    }
+    /** The texts of a part's XML: of each text box and table cell, as lines. */
+    static List<String> texts(String x) {
+        ArrayList<String> out = new ArrayList<>(); java.util.regex.Matcher m = java.util.regex.Pattern.compile("<([\\w.-]+:)?txBody(?=[\\s/>])").matcher(x);
+        for (int at = 0; m.find(at); ) { int e = Word.end(x, m.start(), (m.group(1) == null ? "" : m.group(1)) + "txBody"); out.add(SlideText.lines(x.substring(m.start(), e))); at = e; }
+        return out;
+    }
+
     // ---------- drawing ----------
     int count() { return slides.size(); }
 

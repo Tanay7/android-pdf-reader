@@ -208,7 +208,7 @@ final class Pages {
                 try {
                     f = a.getContentResolver().openFileDescriptor(u, "r");
                     if (f != null && f.getStatSize() < 0) { // an app that only streams it: Android's renderer needs a file it can read at any place
-                        f.close(); File t = File.createTempFile("add", ".pdf", a.getCacheDir());
+                        f.close(); File t = Ui.temp(a, ".pdf");
                         try {
                             try (InputStream in = a.getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(t)) { if (in == null) throw new IOException("unreadable"); in.transferTo(o); }
                             f = ParcelFileDescriptor.open(t, ParcelFileDescriptor.MODE_READ_ONLY);
@@ -261,7 +261,7 @@ final class Pages {
                     for (int k = 1; k < ss.size(); k++) {
                         boolean used = false; for (int[] e : list) used |= e[0] == k;
                         if (!used) continue;
-                        File f = File.createTempFile("merge", ".pdf", a.getCacheDir()); tmp.add(f); copies[k] = f;
+                        File f = Ui.temp(a, ".pdf"); tmp.add(f); copies[k] = f;
                         try (ParcelFileDescriptor o = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE)) { ((PdfRenderer) ss.get(k)[1]).write(o, true); }
                     }
                 } catch (Exception e) { err = e.getMessage(); }

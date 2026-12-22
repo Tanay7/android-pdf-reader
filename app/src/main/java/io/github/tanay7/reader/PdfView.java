@@ -1393,11 +1393,11 @@ public final class PdfView extends View {
             try {
                 PdfLite.Buf in;
                 if (fe) {
-                    base = File.createTempFile("base", ".pdf", c.getCacheDir());
+                    base = Ui.temp(c, ".pdf");
                     try (ParcelFileDescriptor o = ParcelFileDescriptor.open(base, ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE)) { pdf.write(o, plain); }
                     in = read(base);
                 } else in = read(c, src);
-                out = File.createTempFile("save", ".pdf", c.getCacheDir());
+                out = Ui.temp(c, ".pdf");
                 try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16)) {
                     PdfLite L = its.isEmpty() ? null : new PdfLite(in);
                     if (L != null && (L.encrypted() || L.pages.size() != count)) { lz = true; msg = "Saved, but annotations could not be added to this PDF. Use Export flattened PDF instead."; L = null; }

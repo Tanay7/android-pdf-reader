@@ -522,7 +522,7 @@ final class Word {
         try {
             SAXParserFactory f = SAXParserFactory.newInstance(); f.setNamespaceAware(true);
             try { f.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Exception ignored) { }
-            f.newSAXParser().parse(new InputSource(new StringReader(x)), new DefaultHandler());
+            f.newSAXParser().parse(new InputSource(new StringReader(x.startsWith("\uFEFF") ? x.substring(1) : x)), new DefaultHandler()); // (without a byte order mark: some programs write one)
         } catch (Exception e) { throw new IOException("the changed document would not be valid (" + Ui.why(e) + ")"); }
     }
 

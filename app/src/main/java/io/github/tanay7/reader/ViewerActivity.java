@@ -788,7 +788,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     File copyStream(byte[] head, InputStream in) {
         long n = 0, last = 0; File f = null;
         try {
-            f = streamed("." + ext());
+            f = Ui.temp(this, "." + ext());
             try (OutputStream o = new FileOutputStream(f)) {
                 if (head != null) { o.write(head); n = head.length; }
                 byte[] buf = new byte[1 << 20];
@@ -801,13 +801,6 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             return f;
         } catch (Exception | OutOfMemoryError e) { if (f != null) f.delete(); return null; }
         finally { runOnUiThread(() -> { if (huge == null) { hugeRead = null; hugeSubtitle(); } }); }
-    }
-    /** A new file in the cache for a copy of this document (each window its own); those left when the app was stopped go after a day. */
-    File streamed(String end) throws IOException {
-        File dir = new File(getCacheDir(), "streamed");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no space left");
-        File[] old = dir.listFiles(); if (old != null) for (File x : old) if (x.lastModified() < System.currentTimeMillis() - 86_400_000L) x.delete();
-        return File.createTempFile("copy", end, dir);
     }
     /** The file read where it is (memory-mapped), for readers that need only parts of it; an app that only streams it: a copy in the cache. Null if neither works. */
     PdfLite.Buf mapped() {
@@ -828,7 +821,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (src == null) try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) src = streamCopy = copyStream(null, in); } catch (Exception ignored) { }
         if (src == null) return null;
         File out;
-        try { out = streamed(".txt"); } catch (IOException e) { return null; }
+        try { out = Ui.temp(this, ".txt"); } catch (IOException e) { return null; }
         try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(src);
              java.io.Writer w = new java.io.BufferedWriter(new java.io.OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8), 1 << 16)) {
             long[] last = {0};
@@ -1119,9 +1112,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         new Thread(() -> {
             String err = null; Word w = null; CharSequence t = null; File f = null;
             try {
-                File[] old = getCacheDir().listFiles((d, n) -> n.startsWith("edit") && n.endsWith(".docx")); // copies left when the app was stopped
-                if (old != null) for (File x : old) if (x.lastModified() < System.currentTimeMillis() - 86_400_000L) x.delete();
-                f = File.createTempFile("edit", ".docx", getCacheDir());
+                f = Ui.temp(this, ".docx");
                 try (InputStream in = kept != null ? new java.io.ByteArrayInputStream(kept) : getContentResolver().openInputStream(src); OutputStream o = new FileOutputStream(f)) {
                     if (in == null) throw new IOException("unreadable file");
                     in.transferTo(o);
@@ -1202,7 +1193,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 old = own && r < savedRev; // a later change is in the file already
                 if (!old) {
                     String x = w.apply(s, fmt); now = w.again(x);
-                    made = File.createTempFile("edit", ".docx", getCacheDir()); // whole and read back before the file itself is touched
+                    made = Ui.temp(this, ".docx"); // whole and read back before the file itself is touched
                     try (ZipFile z = new ZipFile(src); OutputStream o = new BufferedOutputStream(new FileOutputStream(made), 1 << 16)) { Word.write(z, o, x, styles); }
                     try (ZipFile z = new ZipFile(made)) { if (!Word.read(z).equals(x)) throw new IOException("the saved file doesn't read back as it should"); }
                     try (InputStream in = new FileInputStream(made)) { Ui.put(this, in, dest, own); }

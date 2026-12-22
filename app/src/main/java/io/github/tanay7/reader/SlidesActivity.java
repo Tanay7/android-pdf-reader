@@ -94,7 +94,12 @@ public class SlidesActivity extends Activity {
     final ArrayList<Runnable> afterIndex = new ArrayList<>();
     Pages pages; Show show; TextView msg, noteHead, noteText; ScrollView notePane;
     boolean notesOn; int start; long t0;
-    boolean editing, dirty, writable = true; // editing slide text: a tap on a text box opens its text
+    boolean editing, dirty, writable, saving, recent; // editing slide text: a tap on a text box opens its text
+    // the slides edited and not saved (parts of the file), also kept by the app while it is away (draft); the whole changed file, when saving it over the
+    // original failed part-way; the file's size and date as it was read (Ui.stamp); a result that waits until the slides are read; what follows a save
+    volatile Map<String, byte[]> unsaved; File rescue; volatile String base = ""; Uri pend, first; Runnable after;
+    int reading; // a PDF or a print being made from the slides: not saved meanwhile
+    static final Object WRITING = new Object(); // one save at a time, and no reading meanwhile
     final Worker work = new Worker();
     final LruCache<Integer, Bitmap> thumbs = new LruCache<>(16 << 20) { @Override protected int sizeOf(Integer k, Bitmap b) { return b.getAllocationByteCount(); } };
 
@@ -104,6 +109,11 @@ public class SlidesActivity extends Activity {
         Intent in = getIntent();
         uri = in.getData();
         if (uri == null && Intent.ACTION_SEND.equals(in.getAction())) uri = in.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+        first = uri;
+        if (b != null) {
+            Uri u = b.getParcelable("doc", Uri.class); if (u != null) uri = u; // saved under another name since
+            String r = b.getString("rescue"); if (r != null && new File(r).isFile()) { rescue = new File(r); Ui.keep(rescue); dirty = true; }
+        }
         if (uri == null) { finish(); return; }
         name = Ui.name(this, uri); ext = ViewerActivity.ext(this, uri, name);
         setTitle(name);
@@ -111,13 +121,7 @@ public class SlidesActivity extends Activity {
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         th = Ui.colors(this);
         Slides.assets = getApplicationContext().getAssets(); // the fonts slides are drawn with
-        boolean recent = "file".equals(uri.getScheme()); // from the built-in browser
-        if (!recent) for (int f : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION})
-            try { getContentResolver().takePersistableUriPermission(uri, f); recent = true; break; } catch (Exception ignored) { }
-        if (!recent && "content".equals(uri.getScheme())) // kept by the document viewer, or in a folder picked in the file browser
-            for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions())
-                if (p.isReadPermission() && (uri.equals(p.getUri()) || uri.toString().startsWith(p.getUri().toString() + "/document/"))) recent = true;
-        if (in.getBooleanExtra("temp", false)) recent = false; // unpacked from an archive or an e-mail
+        int may = Ui.access(this, in, uri); recent = (may & Ui.LASTING) != 0; writable = (may & Ui.WRITE) != 0 && rescue == null;
         if (recent) Ui.addRecent(this, uri, name, MainActivity.kind(name), null);
         if (Ui.prefs(this).getBoolean("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         side = new File(getFilesDir(), Integer.toHexString((uri + "#slides").hashCode()) + ".json"); // the slide shown last; notes shown or not
@@ -150,7 +154,33 @@ public class SlidesActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         if (n == 0) return;
-        try { Files.write(side.toPath(), Ui.jo("slide", pages.cur, "notes", notesOn).toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
+        JSONObject o = Ui.jo("slide", pages.cur, "notes", notesOn);
+        if (keepDraft()) try { o.put("draft", base); } catch (Exception ignored) { }
+        Ui.write(side, o.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    @Override protected void onSaveInstanceState(Bundle o) {
+        super.onSaveInstanceState(o);
+        if (uri != null && !uri.equals(first)) o.putParcelable("doc", uri);
+        if (rescue != null) o.putString("rescue", rescue.getPath());
+    }
+    File draft() { return new File(getFilesDir(), side.getName().replace(".json", ".draft")); }
+    /** The slides edited and not saved, kept while the app is away, as Android may stop it: they are back when the file is opened again, if it is as it was. */
+    boolean keepDraft() {
+        Map<String, byte[]> u = unsaved; File f = draft();
+        if (!dirty || u == null || u.isEmpty()) { f.delete(); return false; }
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(o)) {
+            for (Map.Entry<String, byte[]> e : u.entrySet()) { z.putNextEntry(new java.util.zip.ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry(); }
+        } catch (IOException e) { return false; }
+        return Ui.write(f, o.toByteArray());
+    }
+    /** The slides kept by keepDraft, by part; null if there are none. */
+    Map<String, byte[]> kept() {
+        try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.FileInputStream(draft()))) {
+            Map<String, byte[]> m = new java.util.LinkedHashMap<>();
+            for (java.util.zip.ZipEntry e; (e = z.getNextEntry()) != null; ) m.put(e.getName(), z.readAllBytes());
+            return m.isEmpty() ? null : m;
+        } catch (IOException e) { return null; }
     }
     @Override protected void onDestroy() {
         super.onDestroy();
@@ -160,7 +190,9 @@ public class SlidesActivity extends Activity {
             try { if (zip != null) zip.close(); } catch (IOException ignored) { }
             try { if (held[0] != null) held[0].close(); } catch (IOException ignored) { }
             if (copy != null) copy.delete();
+            if (rescue != null && isFinishing()) rescue.delete();
         });
+        if (pend != null && isFinishing()) { Uri to = pend; android.content.ContentResolver r = getContentResolver(); new Thread(() -> Ui.dropEmpty(r, to)).start(); } // the slides could not be read: nothing to save there
     }
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
@@ -168,17 +200,16 @@ public class SlidesActivity extends Activity {
     }
 
     // ---------- editing text ----------
-    static final String MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     /** Whether this presentation's text can be edited here: a .pptx kind of file (a zip), or an old .ppt read by Ppt. */
     boolean canEdit() { return deck != null && (zip != null || deck.src() instanceof Ppt); }
     boolean oldPpt() { return zip == null && deck != null && deck.src() instanceof Ppt; }
     /** A tap at x, y while editing: the topmost text box or table cell there, its text in a dialog to change. */
     void tapped(float x, float y) {
-        Slides s = deck; if (s == null || n == 0) return;
+        Slides s = deck; if (s == null || n == 0 || saving) return;
         int i = pages.at(y); float left = pages.ox() + pages.m * pages.zoom - pages.sx, top = pages.top(i), w = pages.fitW * pages.zoom, h = pages.fitH * pages.zoom;
         if (x < left || x > left + w || y < top || y > top + h) return;
         float px = (x - left) / w * s.w, py = (y - top) / h * s.h;
-        work.add(0, "edit", () -> {
+        work.add(0, "tap", () -> {
             org.w3c.dom.Element hit = null;
             List<Object[]> b = s.boxes(i);
             for (int k = b.size() - 1; k >= 0 && hit == null; k--) if (((RectF) b.get(k)[1]).contains(px, py)) hit = (org.w3c.dom.Element) b.get(k)[0];
@@ -186,133 +217,138 @@ public class SlidesActivity extends Activity {
             if (hit != null) try { t = s.text(i, hit); } catch (IOException e) { err = Ui.why(e); }
             org.w3c.dom.Element tx = hit; String text = t, m = err;
             runOnUiThread(() -> {
-                if (Ui.gone(this) || deck != s) return;
+                if (Ui.gone(this) || deck != s || saving) return;
                 if (tx == null || text == null) { Ui.toast(this, m != null ? "Can't edit this text: " + m : "Tap a text box or a table cell"); return; }
-                editText(s, i, tx, text);
+                editText(s, i, tx, text, text);
             });
         });
     }
-    void editText(Slides s, int i, org.w3c.dom.Element tx, String text) {
+    int edited;
+    void editText(Slides s, int i, org.w3c.dom.Element tx, String text, String typed) {
         android.widget.EditText e = new android.widget.EditText(this);
-        e.setText(text); e.setSelection(text.length()); e.setMinLines(2); e.setMaxLines(12);
+        e.setText(typed); e.setSelection(typed.length()); e.setMinLines(2); e.setMaxLines(12);
         e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         int pad = Ui.dp(this, 20); FrameLayout box = new FrameLayout(this); box.setPadding(pad, Ui.dp(this, 8), pad, 0); box.addView(e);
-        new AlertDialog.Builder(this).setTitle("Slide " + (i + 1) + " text").setMessage("Each paragraph is a line (" + Word.BREAK + " is a line break inside one). Its formatting is kept.").setView(box)
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Slide " + (i + 1) + " text").setMessage("Each paragraph is a line (" + Word.BREAK + " is a line break inside one). Its formatting is kept.").setView(box)
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     String now = e.getText().toString();
                     if (now.equals(text)) return;
-                    work.add(0, "edit", () -> {
+                    work.add(0, "edit" + ++edited, () -> { // (each a job of its own: one with the key of a waiting one would be left out)
                         String err = null;
-                        try { s.edit(i, tx, now); } catch (IOException | RuntimeException ex) { err = Ui.why(ex); }
+                        try { s.edit(i, tx, now); unsaved = new java.util.LinkedHashMap<>(s.edits); } catch (IOException | RuntimeException | OutOfMemoryError ex) { err = Ui.why(ex); }
                         String m = err, t = m == null ? s.title(i) : null, x = m == null ? s.text(i) : null;
                         runOnUiThread(() -> {
                             if (Ui.gone(this) || deck != s) return;
-                            if (m != null) { Ui.toast(this, "Can't change this text: " + m); return; }
+                            if (m != null) { Ui.toast(this, "Can't change this text: " + m); editText(s, i, tx, text, now); return; } // what was typed stays
                             dirty = true; titles[i] = t; texts[i] = x;
                             pages.cache.remove(i); thumbs.remove(i); pages.detail = null; pages.invalidate();
                             invalidateOptionsMenu();
                         });
                     });
                 }).setNegativeButton(android.R.string.cancel, null).show();
+        dlg.setCanceledOnTouchOutside(false); // a touch beside it doesn't throw away what was typed
         e.requestFocus();
     }
-    /** Unsaved changes: save them, leave them, or stay (then nothing happens). */
+    /** Changes not saved: save them, drop them, or stay (then nothing happens). then: what follows; null: the slides as the file has them. */
     void askSave(Runnable then) {
+        if (saving) { Ui.toast(this, "Saving… a moment"); return; }
         new AlertDialog.Builder(this).setTitle("Save the changes to this presentation?")
-                .setPositiveButton("Save", (d, w) -> save(uri, then))
-                .setNegativeButton("Don't save", (d, w) -> { if (then != null) then.run(); })
+                .setPositiveButton(writable ? "Save" : "Save as…", (d, w) -> { if (writable) save(uri, then); else { after = then; act(SAVEAS); } })
+                .setNegativeButton("Don't save", (d, w) -> { dirty = false; unsaved = null; draft().delete(); if (rescue != null) { rescue.delete(); rescue = null; } invalidateOptionsMenu(); if (then != null) then.run(); else reopen(); })
                 .setNeutralButton(android.R.string.cancel, null).show();
     }
     /**
-     * The presentation with its edited slides, to dest (the open file: Save); then the file is read again from where it
-     * is saved. A .pptx file is written again with the changed slide parts; an old .ppt file gets the changes added
-     * after its other records (Ppt.save, Cfb), as PowerPoint's quick save adds them.
+     * The presentation with its edited slides, to dest: the open file (Save), or one picked in the system's save screen
+     * (Save as), which is then the one open. It is made whole in the cache and read back first (Slides.save). If writing
+     * over the open file fails part-way, that whole file is kept (rescue), shown, and Save as can put it somewhere.
      */
     void save(Uri dest, Runnable then) {
-        Slides s = deck; ZipFile z = zip; File src = file; if (s == null || z == null && !(s.src() instanceof Ppt)) return;
+        Slides s = deck; ZipFile z = zip; File src = file;
         boolean own = dest.equals(uri);
+        if (s == null || !canEdit()) return;
+        if (saving || reading > 0) { Ui.toast(this, saving ? "Saving… a moment" : "The slides are being printed or saved as PDF: try again in a moment"); if (!own) new Thread(() -> Ui.dropEmpty(getContentResolver(), dest)).start(); return; }
         if (own && !writable) { Ui.toast(this, "This file can't be saved in place: use Save as…"); return; }
-        Ui.toast(this, "Saving…");
+        saving = true; Ui.toast(this, "Saving…");
         work.add(0, "save", () -> {
-            String err = null; boolean written = false; File tmp = new File(getCacheDir(), "save-" + Long.toHexString(System.nanoTime()));
-            try {
-                Map<String, byte[]> ed; synchronized (s) { ed = new java.util.LinkedHashMap<>(s.edits); }
-                if (z != null) { try (OutputStream o = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16)) { write(z, ed, o); } }
-                else {
-                    byte[][] st = ((Ppt) s.src()).save(ed);
-                    Files.copy(src.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    if (st != null) Cfb.replace(tmp, Map.of("PowerPoint Document", st[0], "Current User", st[1]));
-                }
-                if (own) deck = null; // nothing reads the file while it is written (an old .ppt is read where it is)
-                written = true;
-                try (InputStream in = new java.io.FileInputStream(tmp); Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) { in.transferTo(o); o.done(); }
-            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); if (!own) Ui.dropEmpty(getContentResolver(), dest); }
-            tmp.delete();
-            if (own && !written) deck = s; // nothing was written: as it was
-            boolean reread = own && written;
-            if (reread) { s.release(); try { if (z != null) z.close(); } catch (IOException ignored) { } zip = null; }
-            String m = err;
+            String err = null; boolean harmed = false, closed = false; File tmp = null;
+            synchronized (WRITING) { try {
+                tmp = Ui.temp(this, ".tmp");
+                s.save(z, src, tmp);
+                if (own) { closed = true; deck = null; s.release(); if (z != null) z.close(); zip = null; } // nothing reads the file while it is written
+                harmed = own && !"file".equals(dest.getScheme()); // written into the file itself: if that fails part-way, it is incomplete
+                try (InputStream in = new java.io.FileInputStream(tmp)) { Ui.put(this, in, dest, own); }
+                harmed = false;
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); if (!own) Ui.dropEmpty(getContentResolver(), dest); } }
+            File keep = harmed ? tmp : null; if (tmp != null && keep == null) tmp.delete();
+            String m = err; boolean again = closed;
             runOnUiThread(() -> {
+                saving = false;
                 if (Ui.gone(this)) return;
-                if (m != null && !reread) { if (own) writable = false; Ui.toast(this, "Save failed: " + m); invalidateOptionsMenu(); return; }
-                Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
-                if (reread) { dirty = false; reopen(); } // what is in the file now
-                if (then != null && m == null) then.run();
+                if (m != null) {
+                    if (own) writable = false; // Save as is offered from now on
+                    if (keep != null) { rescue = keep; unsaved = null; dirty = true; }
+                    Ui.toast(this, "Save failed: " + m + (keep != null ? ". The file may be incomplete. Your changes are kept here: use Save as…" : own ? ". The file was not changed: use Save as…" : ""));
+                    if (again) reopen(); // from the file kept, or from the file with the changes put in again
+                    invalidateOptionsMenu(); return;
+                }
+                Ui.toast(this, "Saved");
+                dirty = false; unsaved = null; draft().delete(); if (rescue != null) { rescue.delete(); rescue = null; }
+                if (!own) become(dest);
                 invalidateOptionsMenu();
+                if (then != null) then.run(); else reopen(); // what is in the file now
             });
         });
     }
-    /** A .pptx file z to out with the parts in edits replaced; every other part copied as it is. */
-    static void write(ZipFile z, Map<String, byte[]> edits, OutputStream out) throws IOException {
-        java.util.zip.ZipOutputStream zo = new java.util.zip.ZipOutputStream(out);
-        for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
-            java.util.zip.ZipEntry e = en.nextElement(); java.util.zip.ZipEntry o = new java.util.zip.ZipEntry(e.getName());
-            if (e.getTime() != -1) o.setTime(e.getTime());
-            zo.putNextEntry(o);
-            byte[] b = edits.get(e.getName());
-            if (b != null) zo.write(b); else try (InputStream in = z.getInputStream(e)) { in.transferTo(zo); }
-            zo.closeEntry();
-        }
-        zo.finish();
+    /** The presentation was saved under another name: from now on that file is the one open here, as in other editors. */
+    void become(Uri out) {
+        draft().delete();
+        uri = out; name = Ui.name(this, out); ext = ViewerActivity.ext(this, out, name); setTitle(name);
+        writable = true; recent = false;
+        try { getContentResolver().takePersistableUriPermission(out, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); recent = true; } catch (Exception ignored) { }
+        if (recent) Ui.addRecent(this, uri, name, MainActivity.kind(name), null);
+        side = new File(getFilesDir(), Integer.toHexString((uri + "#slides").hashCode()) + ".json");
+        setIntent(new Intent(getIntent()).setAction(Intent.ACTION_VIEW).setData(out).putExtra("temp", false));
     }
-    /** The presentation read again from its file (after it was saved there), at the same slide. */
+    /** The presentation read again from its file (after it was saved), at the same slide. */
     void reopen() {
         start = pages.cur; Slides old = deck; deck = null; n = 0;
         pages.cache.evictAll(); thumbs.evictAll(); pages.detail = null; pages.invalidate();
         work.add(0, "open", () -> {
             if (old != null) old.release();
             try { if (zip != null) zip.close(); } catch (IOException ignored) { }
-            zip = null; open();
+            try { if (held[0] != null) held[0].close(); } catch (IOException ignored) { }
+            zip = null; held[0] = null; if (copy != null) copy.delete(); copy = null;
+            open();
         });
     }
 
     // ---------- reading ----------
-    /** On the worker: reads the presentation (in place where it can), then shows it. */
+    /** On the worker: reads the presentation (in place where it can), then shows it, with the changes not saved. */
     void open() {
-        try {
-            File dir = new File(getCacheDir(), "slides");
-            File[] old = dir.listFiles(); // copies left behind, and the PDFs version 3.12 drew
-            if (old != null) for (File f : old) if (f.getName().endsWith(".pdf") || f.lastModified() < System.currentTimeMillis() - 3_600_000) f.delete();
-            File f = "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath()) : Ui.inPlace(this, uri, held);
+        synchronized (WRITING) { try {
+            String was = Ui.stamp(this, uri); // before it is read: a file changed meanwhile is told apart later
+            File f = rescue != null ? rescue : "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath()) : Ui.inPlace(this, uri, held);
             if (f == null) { // an app that can only stream it: a copy in the cache
-                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no space left");
-                copy = new File(dir, "deck-" + Long.toHexString(System.nanoTime()));
+                copy = f = Ui.temp(this, "." + ext);
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new IOException("this file could not be read");
                     Files.copy(in, copy.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
-                f = copy;
             }
             Slides s; file = f;
             if (ole(f)) { // an old PowerPoint file (.ppt): its slides made into the parts of a .pptx
                 try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { s = Slides.open(Ppt.open(Docs.cfb(PdfLite.Buf.map(in.getChannel())))); }
             } else { zip = new ZipFile(f); s = Slides.open(zip); }
+            Map<String, byte[]> u = unsaved; boolean back = false;
+            if (u == null && rescue == null && read(side).optString("draft", "-").equals(was)) { u = kept(); back = u != null; }
+            if (u != null) { for (Map.Entry<String, byte[]> e : u.entrySet()) if (s.slides.contains(e.getKey())) s.edits.put(e.getKey(), e.getValue()); u = s.edits.isEmpty() ? null : new java.util.LinkedHashMap<>(s.edits); }
+            unsaved = u; base = was; boolean told = back && u != null;
             Log.i(TAG, "slides: " + s.count() + " slides opened in " + (SystemClock.uptimeMillis() - t0) + " ms");
-            runOnUiThread(() -> opened(s));
+            runOnUiThread(() -> { if (told) { dirty = editing = true; Ui.toast(this, "Your changes not saved last time are back"); } opened(s); });
         } catch (Exception | OutOfMemoryError e) {
             String m = Ui.why(e);
             runOnUiThread(() -> failed(m));
-        }
+        } }
     }
     /** Whether f is an old Office file (a compound file) rather than a zip. */
     static boolean ole(File f) throws IOException {
@@ -328,6 +364,7 @@ public class SlidesActivity extends Activity {
         work.add(9, "index", () -> index(0));
         setNotes(notesOn);
         invalidateOptionsMenu();
+        Uri to = pend; pend = null; if (to != null) result(RQ_SAVEAS, to);
     }
     void failed(String m) {
         if (Ui.gone(this)) return;
@@ -883,6 +920,7 @@ public class SlidesActivity extends Activity {
         AtomicBoolean stop = new AtomicBoolean();
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Saving as PDF").setMessage("Slide 1 of " + n).setCancelable(false)
                 .setNegativeButton(android.R.string.cancel, (x, y) -> stop.set(true)).show();
+        reading++;
         new Thread(() -> {
             String err = null;
             try (Ui.Out o = Ui.saveAs(getContentResolver(), out)) {
@@ -892,6 +930,7 @@ public class SlidesActivity extends Activity {
             } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
             String m = err;
             runOnUiThread(() -> {
+                reading--;
                 if (Ui.gone(this)) return;
                 dlg.dismiss();
                 Ui.toast(this, m == null ? "Saved as PDF" : stop.get() ? "Stopped: nothing saved" : "Can't save: " + m);
@@ -906,6 +945,7 @@ public class SlidesActivity extends Activity {
                 cb.onLayoutFinished(new PrintDocumentInfo.Builder(base() + ".pdf").setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).setPageCount(n).build(), true);
             }
             @Override public void onWrite(PageRange[] r, ParcelFileDescriptor fd, CancellationSignal c, WriteResultCallback cb) {
+                reading++;
                 new Thread(() -> {
                     try {
                         OutputStream o = new BufferedOutputStream(new FileOutputStream(fd.getFileDescriptor()), 1 << 16); // fd is the printing system's to close
@@ -913,6 +953,7 @@ public class SlidesActivity extends Activity {
                         o.flush();
                         runOnUiThread(() -> cb.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES}));
                     } catch (Exception | OutOfMemoryError e) { runOnUiThread(() -> { if (c.isCanceled()) cb.onWriteCancelled(); else cb.onWriteFailed(Ui.why(e)); }); }
+                    finally { runOnUiThread(() -> reading--); }
                 }, "print").start();
             }
         }, null);
@@ -939,7 +980,7 @@ public class SlidesActivity extends Activity {
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(mime()).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share presentation"));
     }
     void asText() {
-        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Ui.grants(uri, writable))
                 .putExtra("astext", true).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
         finish();
     }
@@ -956,7 +997,8 @@ public class SlidesActivity extends Activity {
         ViewerActivity.item(m, GOTO, "Go to slide…", false);
         if (canEdit()) {
             ViewerActivity.item(m, EDIT, editing ? "Done editing" : "Edit text", false);
-            if (dirty) { ViewerActivity.item(m, SAVE, "Save", false); ViewerActivity.item(m, SAVEAS, "Save as…", false); }
+            if (dirty && writable) ViewerActivity.item(m, SAVE, "Save", false);
+            ViewerActivity.item(m, SAVEAS, "Save as…", false);
         }
         ViewerActivity.item(m, PDF, "Save as PDF…", false);
         ViewerActivity.item(m, PRINT, "Print…", false);
@@ -967,12 +1009,12 @@ public class SlidesActivity extends Activity {
         return true;
     }
     @Override public boolean onOptionsItemSelected(MenuItem i) {
-        if (i.getItemId() == android.R.id.home) { finish(); return true; }
+        if (i.getItemId() == android.R.id.home) { leave(this::finish); return true; }
         act(i.getItemId());
         return true;
     }
     void act(int id) {
-        if (id == TEXT) { asText(); return; }
+        if (id == TEXT) { leave(this::asText); return; }
         if (deck == null) return;
         switch (id) {
             case PLAY: play(pages.cur); break;
@@ -994,22 +1036,31 @@ public class SlidesActivity extends Activity {
             case ABOUT: Ui.about(this); break;
             case EDIT: editing = !editing; if (editing) Ui.toast(this, "Tap a text box or a table cell to change its text"); else if (dirty) askSave(null); invalidateOptionsMenu(); break;
             case SAVE: save(uri, null); break;
-            case SAVEAS: startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(oldPpt() ? "application/vnd.ms-powerpoint" : MIME).putExtra(Intent.EXTRA_TITLE, base() + (oldPpt() ? ".ppt" : ".pptx")), RQ_SAVEAS); break;
+            case SAVEAS: { // of the kind it is (a .pptm file named .pptx would not open in PowerPoint)
+                String n = base() + "." + (TYPES.contains(ext) && ext.length() == (oldPpt() ? 3 : 4) ? ext : oldPpt() ? "ppt" : "pptx");
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(ViewerActivity.mime(n)).putExtra(Intent.EXTRA_TITLE, n), RQ_SAVEAS); break;
+            }
             default:
         }
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
-        if (rs != RESULT_OK || d == null || d.getData() == null) return;
+        if (rs != RESULT_OK || d == null || d.getData() == null) { after = null; return; }
+        if (deck == null && rq == RQ_SAVEAS) { pend = d.getData(); return; } // started again after the app was stopped: once the slides are read, with the changes kept
+        result(rq, d.getData());
+    }
+    void result(int rq, Uri out) {
         if (rq == RQ_SAVEAS) {
-            if (Ui.sameFile(this, uri, held[0], d.getData())) { Ui.toast(this, "That is the presentation itself: use Save"); return; }
-            save(d.getData(), null); return;
+            Runnable then = after; after = null;
+            if (Ui.sameFile(this, uri, held[0], out)) { Ui.toast(this, "That is the presentation itself: use Save"); return; }
+            save(out, then); return;
         }
         if (rq != RQ_PDF) return;
-        Uri out = d.getData();
         if (Ui.sameFile(this, uri, held[0], out)) { Ui.toast(this, "That is the presentation itself: pick another file"); return; }
         exportPdf(out);
     }
-    void back() { if (show != null) endShow(); else if (dirty) askSave(this::finish); else finish(); }
+    void back() { if (show != null) endShow(); else leave(this::finish); }
+    /** then (which closes this screen), once changes not saved are saved or dropped. */
+    void leave(Runnable then) { if (saving) Ui.toast(this, "Saving… a moment"); else if (dirty) askSave(then); else then.run(); }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (show != null) return show.key(k) || super.onKeyDown(k, e);
         if (deck != null) {

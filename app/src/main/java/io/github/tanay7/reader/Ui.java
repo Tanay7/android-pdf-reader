@@ -423,6 +423,27 @@ final class Ui {
         if (t.renameTo(f)) return true;
         t.delete(); return false;
     }
+    private static final java.util.Set<String> TEMPS = new java.util.HashSet<>();
+    /**
+     * A new file in the cache for something the app works on (a copy of a document another app only streams, a save
+     * being made): each use its own. Those left behind when the app was stopped go when the next one is made.
+     */
+    static java.io.File temp(Context c, String end) throws java.io.IOException {
+        synchronized (TEMPS) {
+            java.io.File dir = new java.io.File(c.getCacheDir(), "work");
+            if (!dir.isDirectory()) { // the first time: what earlier versions left in places of their own goes too
+                for (String n : new String[]{"streamed", "slides"}) ArchiveActivity.delete(new java.io.File(c.getCacheDir(), n));
+                java.io.File[] l = c.getCacheDir().listFiles((d, n) -> n.matches("(base|save|merge|edit).*\\.(pdf|docx)|save-[0-9a-f]+"));
+                if (l != null) for (java.io.File f : l) f.delete();
+                if (!dir.mkdirs() && !dir.isDirectory()) throw new java.io.IOException("no space left");
+            }
+            java.io.File[] old = dir.listFiles(); if (old != null) for (java.io.File f : old) if (!TEMPS.contains(f.getName())) f.delete();
+            java.io.File f = java.io.File.createTempFile("t", end, dir); TEMPS.add(f.getName());
+            return f;
+        }
+    }
+    /** A file of temp's that a screen started again goes on with. */
+    static void keep(java.io.File f) { synchronized (TEMPS) { TEMPS.add(f.getName()); } }
     static String name(Context c, Uri u) {
         try (Cursor q = c.getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst() && q.getString(0) != null) return q.getString(0);
