@@ -282,6 +282,14 @@ public class DocsTest {
         assertEquals("ab", Docs.rtf("{\\rtf1 a{\\*\\unknown hidden}b}"));
     }
 
+    /** WordPad writes Russian, Greek... as bytes of the font's own alphabet, whatever the document's code page. */
+    @Test public void rtfFontsWithTheirOwnAlphabet() {
+        assertEquals("Hi При café и Ω é", Docs.rtf("{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fnil\\fcharset0 Calibri;}{\\f1\\fnil\\fcharset204 Calibri;}{\\f2\\fnil\\fcharset161{\\*\\falt x}Arial;}}"
+                + "\\f0 Hi \\f1\\'cf\\'f0\\'e8 {\\f0 caf\\'e9} \\'e8 \\f2\\'d9\\plain  \\'e9\\par}"));
+        assertEquals("При", Docs.rtf("{\\rtf1\\ansi\\ansicpg1251{\\fonttbl{\\f0\\fcharset0 A;}}\\f0\\'cf\\'f0\\'e8}")); // (character set 0: the document's code page)
+        assertEquals("aéb", Docs.rtf("{\\rtf1\\ansi {\\uc0 a\\u233}b}")); // what a group sets ends with it
+    }
+
     @Test public void rtfTablesCodePagesFootnotesAndBinaryData() {
         assertEquals("Name\tPrice\nTea\t3.50", Docs.rtf("{\\rtf1 \\trowd\\intbl {\\pard Name\\par}\\cell {\\pard Price\\par}\\cell\\row \\trowd\\intbl Tea\\cell 3.50\\cell\\row}"));
         assertEquals("Привет", Docs.rtf("{\\rtf1\\ansi\\ansicpg1251 \\'cf\\'f0\\'e8\\'e2\\'e5\\'f2}"));
@@ -331,7 +339,8 @@ public class DocsTest {
         assertNull(Docs.serial(-1, 1, false));
         assertEquals(1, Docs.dateKind("yyyy-mm-dd"));
         assertEquals(2, Docs.dateKind("h:mm AM/PM"));
-        assertEquals(2, Docs.dateKind("[h]:mm:ss"));
+        assertEquals(4, Docs.dateKind("[h]:mm:ss")); assertEquals(4, Docs.dateKind("[Red][mm]:ss")); assertEquals(4, Docs.fmtKind(46, null)); assertEquals(2, Docs.dateKind("\"[h]\"h:mm"));
+        assertEquals("36:00", Docs.serial(1.5, 4, false)); assertEquals("12:00", Docs.serial(1.5, 2, false)); assertEquals("00:00:05", Docs.serial(5 / 86400.0, 4, false)); // a length of time goes on past 24 hours
         assertEquals(3, Docs.dateKind("[$-409]mmmm d, yyyy h:mm"));
         assertEquals(0, Docs.dateKind("#,##0.00 \"days\""));
         assertEquals(0, Docs.dateKind("[Red]0%"));

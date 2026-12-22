@@ -69,7 +69,7 @@ final class Cfb {
                         int o = k * 128, nl = u16(d, o + 0x40), type = d[o + 0x42];
                         if (type == 5 && root == null) root = new int[]{i32(d, o + 0x74), i32(d, o + 0x78)};
                         if (type != 2 || nl < 2 || nl > 64) continue;
-                        if (new String(d, o, nl - 2, StandardCharsets.UTF_16LE).equals(want.getKey()) && e == null) e = new int[]{ds, o, i32(d, o + 0x74), i32(d, o + 0x78)};
+                        if (new String(d, o, nl - 2, StandardCharsets.UTF_16LE).equalsIgnoreCase(want.getKey()) && e == null) e = new int[]{ds, o, i32(d, o + 0x74), i32(d, o + 0x78)};
                     }
                 }
                 if (e == null) throw new IOException("the file has no " + want.getKey() + " stream");

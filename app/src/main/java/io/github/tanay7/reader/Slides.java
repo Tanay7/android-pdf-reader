@@ -343,12 +343,14 @@ final class Slides {
      */
     synchronized void save(ZipFile zf, java.io.File src, java.io.File out) throws IOException {
         if (zf != null) {
+            HashMap<String, byte[]> made = new HashMap<>(); // the changed parts, by their names in this file
+            for (Map.Entry<String, byte[]> e : edits.entrySet()) { ZipEntry p = Docs.find(zf, e.getKey()); if (p != null) made.put(p.getName(), e.getValue()); }
             try (java.util.zip.ZipOutputStream o = new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(out), 1 << 16))) {
                 for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries(); en.hasMoreElements(); ) {
                     java.util.zip.ZipEntry e = en.nextElement(), n = new java.util.zip.ZipEntry(e.getName());
                     if (e.getTime() != -1) n.setTime(e.getTime());
                     o.putNextEntry(n);
-                    byte[] b = edits.get(e.getName());
+                    byte[] b = made.get(e.getName());
                     if (b != null) o.write(b); else try (InputStream in = zf.getInputStream(e)) { in.transferTo(o); }
                     o.closeEntry();
                 }

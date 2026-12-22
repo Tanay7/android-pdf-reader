@@ -106,8 +106,8 @@ public class MediaActivity extends Activity {
         tx = Math.min(0, Math.max(w - w * z, tx)); ty = Math.min(0, Math.max(h - h * z, ty));
         v.setPivotX(0); v.setPivotY(0); v.setScaleX(z); v.setScaleY(z); v.setTranslationX(tx); v.setTranslationY(ty);
     }
-    @Override protected void onPause() { super.onPause(); if (v != null) { pos = v.getCurrentPosition(); v.pause(); } }
-    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); if (v != null) b.putInt("pos", v.getCurrentPosition()); }
+    @Override protected void onPause() { super.onPause(); if (v != null) { int p = v.getCurrentPosition(); if (p > 0) pos = p; v.pause(); } } // (0: not ready yet)
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("pos", pos); } // (as onPause read it: by now the player may be gone)
     @Override public boolean onMenuItemSelected(int f, android.view.MenuItem it) { if (it.getItemId() == android.R.id.home) { finish(); return true; } return super.onMenuItemSelected(f, it); }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
         if (k == KeyEvent.KEYCODE_SPACE || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) { if (v.isPlaying()) v.pause(); else v.start(); mc.show(); return true; }

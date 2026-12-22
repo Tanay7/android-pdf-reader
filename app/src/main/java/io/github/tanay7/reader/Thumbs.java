@@ -201,7 +201,7 @@ final class Thumbs {
         return null;
     }
     static byte[] read(ZipFile z, String name, int cap) throws IOException {
-        ZipEntry e = name == null ? null : z.getEntry(name);
+        ZipEntry e = name == null ? null : Docs.find(z, name);
         if (e == null || e.isDirectory()) return null;
         try (InputStream in = z.getInputStream(e)) { byte[] b = in.readNBytes(cap + 1); return b.length > cap ? null : b; }
     }

@@ -358,7 +358,7 @@ final class Rich {
         }
     }
     static byte[] read(ZipFile z, String part) {
-        try { ZipEntry e = part == null ? null : z.getEntry(part); if (e == null || e.getSize() > 64L << 20) return null; try (java.io.InputStream in = z.getInputStream(e)) { return in.readAllBytes(); } }
+        try { ZipEntry e = part == null ? null : Docs.find(z, part); if (e == null || e.getSize() > 64L << 20) return null; try (java.io.InputStream in = z.getInputStream(e)) { return in.readAllBytes(); } }
         catch (java.io.IOException | OutOfMemoryError e) { return null; }
     }
     /** A Word document's lines for editing (w.lines()), looking as they do: its runs' and paragraphs' look, pictures and charts from z, table cells framed. */

@@ -160,14 +160,16 @@ final class Sheets {
         /** Writes the collected cells as row r (0-based), and starts the next row. */
         void row(int r) throws IOException {
             if (n == 0) return;
+            if (written > 1L << 30) throw new IOException("the file is too large to open here"); // (a small file can stand for terabytes: one long text in every cell)
             if (r < next) r = next;
             line.setLength(0);
             for (; next < r; next++) line.append('\n');
             for (int i = 0, c = 0; i < n; i++) { for (; c < cols[i]; c++) line.append('\t'); line.append(esc(vals[i])); }
             line.append('\n'); next = r + 1; n = 0;
+            written += line.length();
             w.append(line); // one write a row: each write of the stream takes a lock
         }
-        private final StringBuilder line = new StringBuilder(256);
+        private final StringBuilder line = new StringBuilder(256); private long written;
         @Override public void close() throws IOException { w.close(); }
     }
 
@@ -187,7 +189,7 @@ final class Sheets {
         Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
         while (sh.find()) {
             String a = sh.group(1), state = Docs.attr(a, "state"), path = rel.get(Docs.rel(a, "id"));
-            ZipEntry e = path == null ? null : z.getEntry(path);
+            ZipEntry e = path == null ? null : Docs.find(z, path);
             if (e == null || state != null && !state.equals("visible")) continue;
             File f = new File(dir, "sheet" + out.size() + ".cells");
             try (CellWriter w = new CellWriter(f); Extras x = new Extras(f); Reader r = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) {
@@ -203,7 +205,7 @@ final class Sheets {
                 xlsxTail(z, path, pend.toString(), x);
             }
             String name = Docs.attr(a, "name");
-            out.add(new Sheet(name == null ? "Sheet " + (out.size() + 1) : name, f, false, '\t', path));
+            out.add(new Sheet(name == null ? "Sheet " + (out.size() + 1) : name, f, false, '\t', e.getName()));
         }
         if (out.isEmpty()) throw new IOException("there are no sheets in this file");
         return out;

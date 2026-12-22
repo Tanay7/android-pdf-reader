@@ -227,20 +227,27 @@ final class Docs {
         return out;
     }
     /** The parts of an Office file every reader looks for by name. Office on the web numbers them (word/document2.xml, word/styles2.xml): group 2. */
-    private static final Pattern USUAL = Pattern.compile("(word/(?:_rels/)?(?:document|numbering|footnotes|endnotes|styles)|xl/(?:_rels/)?(?:workbook|sharedStrings|styles)|ppt/(?:_rels/)?(?:presentation|tableStyles))(\\d*)(\\.xml(?:\\.rels)?)");
-    /** A part's name without that number; any other name as it is. */
+    private static final Pattern USUAL = Pattern.compile("(word/(?:_rels/)?(?:document|numbering|footnotes|endnotes|styles)|xl/(?:_rels/)?(?:workbook|sharedStrings|styles)|ppt/(?:_rels/)?(?:presentation|tableStyles))(\\d*)(\\.xml(?:\\.rels)?)", Pattern.CASE_INSENSITIVE);
+    /** A part's name as the readers look for it: without that number, in the usual capitals, with "/" where some old programs write a backslash. */
     static String usual(String n) {
-        if (n.isEmpty() || "wxp".indexOf(n.charAt(0)) < 0) return n;
+        if (n.indexOf('\\') >= 0) n = n.replace('\\', '/');
+        if (n.isEmpty() || "wxpWXP".indexOf(n.charAt(0)) < 0) return n;
         Matcher m = USUAL.matcher(n);
-        return m.matches() && !m.group(2).isEmpty() ? m.group(1) + m.group(3) : n;
+        return m.matches() ? (m.group(1) + m.group(3)).toLowerCase(Locale.ROOT).replace("sharedstrings", "sharedStrings").replace("tablestyles", "tableStyles") : n;
     }
-    /** The part called name in z, under its usual name or a numbered one (see USUAL); null if there is none. */
+    /** The part called name in z: by that name, or one that means the same (see usual; capitals don't matter in part names); null if there is none. */
     static ZipEntry find(java.util.zip.ZipFile z, String name) {
         ZipEntry e = z.getEntry(name);
-        if (e != null || !USUAL.matcher(name).matches()) return e;
-        for (java.util.Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) if (usual((e = en.nextElement()).getName()).equals(name)) return e;
-        return null;
+        if (e != null) return e;
+        String n = NAMES.computeIfAbsent(z, k -> {
+            HashMap<String, String> m = new HashMap<>();
+            for (java.util.Enumeration<? extends ZipEntry> en = k.entries(); en.hasMoreElements(); ) { String x = en.nextElement().getName(); m.putIfAbsent(usual(x).toLowerCase(Locale.ROOT), x); }
+            return m;
+        }).get(name.toLowerCase(Locale.ROOT));
+        return n == null ? null : z.getEntry(n);
     }
+    /** For find: the parts' own names by their usual ones in small letters, listed once per open file. */
+    private static final Map<java.util.zip.ZipFile, Map<String, String>> NAMES = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     static boolean markup(String n) { return n.matches("(?i).+\\.(xml|opf|xhtml|html?|xht|ncx)$"); }
     static String utf8(byte[] b) { return b == null ? "" : new String(b, StandardCharsets.UTF_8); }
     static int toInt(String s, int def) { try { return s == null ? def : Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return def; } }
@@ -485,7 +492,7 @@ final class Docs {
         }
         /** A target of word/document.xml's relationships as a part name. */
         static String part(String t) {
-            ArrayDeque<String> p = new ArrayDeque<>();
+            t = percent(t); ArrayDeque<String> p = new ArrayDeque<>();
             if (!t.startsWith("/")) p.add("word");
             for (String s : t.split("/")) { if (s.isEmpty() || s.equals(".")) continue; if (s.equals("..")) p.pollLast(); else p.add(s); }
             return String.join("/", p);
@@ -859,7 +866,7 @@ final class Docs {
         long seen = 0;
         while (sh.find()) {
             String a = sh.group(1), state = attr(a, "state"), path = rel.get(rel(a, "id"));
-            ZipEntry e = path == null ? null : z.getEntry(path);
+            ZipEntry e = path == null ? null : find(z, path);
             if (e == null || state != null && !state.equals("visible")) continue;
             out.write((first ? "" : "\n") + "— " + attr(a, "name") + " —\n"); first = false;
             try (java.io.Reader r = new java.io.InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) {
@@ -978,22 +985,25 @@ final class Docs {
         for (int i = 0; i < kinds.length; i++) { int id = ids.get(i); codes[i] = custom.containsKey(id) ? custom.get(id) : NumFmt.builtin(id); kinds[i] = fmtKind(id, custom.get(id)); }
         return new Styles(kinds, codes);
     }
-    /** Whether number format id (built in, or custom with code) shows a date (1), a time (2), both (3) or neither (0). */
+    /** Whether number format id (built in, or custom with code) shows a date (1), a time (2), both (3), a length of time (4: hours past 24 go on) or neither (0). */
     static int fmtKind(int id, String code) {
         return id >= 14 && id <= 17 || id >= 27 && id <= 31 || id == 36 || id >= 50 && id <= 58 ? 1
-                : id >= 18 && id <= 21 || id >= 32 && id <= 35 || id >= 45 && id <= 47 ? 2 : id == 22 ? 3 : dateKind(code);
+                : id >= 18 && id <= 21 || id >= 32 && id <= 35 || id == 45 || id == 47 ? 2 : id == 46 ? 4 : id == 22 ? 3 : dateKind(code);
     }
-    /** Whether a number format code shows a date (1), a time (2) or both (3): quoted text, [colours] and escapes don't count. */
+    private static final Pattern ELAPSED = Pattern.compile("(?i)\\[(?:h+|m+|s+)\\]");
+    /** Whether a number format code shows a date (1), a time (2), both (3) or a length of time (4: [h]:mm): quoted text, [colours] and escapes don't count. */
     static int dateKind(String code) {
         if (code == null) return 0;
+        if (code.indexOf('[') >= 0 && ELAPSED.matcher(code.replaceAll("\"[^\"]*\"|\\\\.|[_*].", "")).find()) return 4;
         String c = code.replaceAll("\"[^\"]*\"|\\[[^\\]]*\\]|\\\\.|[_*].", "").toLowerCase(Locale.ROOT);
         boolean d = c.matches("(?s).*[dy].*"), t = c.matches("(?s).*[hs].*");
         return d && t ? 3 : d ? 1 : t ? 2 : 0;
     }
-    /** An Excel date serial as ISO text (kind 1 date, 2 time, 3 both), or null when out of range. */
+    /** An Excel date serial as ISO text (kind 1 date, 2 time, 3 both, 4 a length of time: 36:00), or null when out of range. */
     static String serial(double v, int kind, boolean d1904) {
         if (!(v >= 0 && v <= 2958466)) return null;
         long secs = Math.round(v * 86400), days = secs / 86400;
+        if (kind == 4) return two(secs / 3600) + ":" + two(secs / 60 % 60) + (secs % 60 == 0 ? "" : ":" + two(secs % 60));
         secs %= 86400;
         // the 1900 system counts a 29 February 1900 that never was: serials from 61 on are one day ahead
         LocalDate d = (d1904 ? LocalDate.of(1904, 1, 1) : days < 60 ? LocalDate.of(1899, 12, 31) : LocalDate.of(1899, 12, 30)).plusDays(days);
@@ -1205,15 +1215,17 @@ final class Docs {
     /** RTF: text and paragraph breaks; table rows as lines of tab-separated cells; fonts, styles, pictures and other hidden groups skipped. */
     static String rtf(String s) {
         StringBuilder o = new StringBuilder(); ByteArrayOutputStream hex = new ByteArrayOutputStream();
-        Charset cs = WIN;
+        Charset cs = WIN, doc = WIN; HashMap<Integer, Charset> fonts = new HashMap<>(); int font = -1, plain = -1; boolean table = false; // a font's text can be in a code page of its own
+        ArrayDeque<Object[]> outer = new ArrayDeque<>(); // what a group's end brings back: {code page, characters after a \\u}
         int depth = 0, skip = -1, uc = 1, drop = 0, n = s.length(), note = -1, noteAt = 0, fn = 0;
         for (int i = 0; i < n; i++) {
             char c = s.charAt(i);
             if (c == '\r' || c == '\n') continue;
             if (hex.size() > 0 && !(c == '\\' && i + 1 < n && s.charAt(i + 1) == '\'')) { o.append(new String(hex.toByteArray(), cs)); hex.reset(); } // multi-byte code pages
-            if (c == '{') { depth++; continue; }
+            if (c == '{') { depth++; outer.push(new Object[]{cs, uc}); continue; }
             if (c == '}') {
-                if (depth == skip) skip = -1;
+                if (depth == skip) { skip = -1; table = false; }
+                if (!outer.isEmpty()) { Object[] u = outer.pop(); cs = (Charset) u[0]; uc = (Integer) u[1]; }
                 if (depth == note) { String b = o.substring(Math.min(noteAt, o.length())).strip().replaceAll("\\s+", " "); o.setLength(Math.min(noteAt, o.length())); o.append(b).append(']'); note = -1; }
                 depth--; drop = 0; continue;
             }
@@ -1235,13 +1247,17 @@ final class Docs {
             i = k - 1;
             if (w.equals("bin") && p != null && p > 0) i = (int) Math.min(n, (long) k + p) - 1; // raw binary data
             if (w.equals("footnote") && note < 0 && (skip < 0 || skip == depth)) { skip = -1; note = depth; o.append('[').append(++fn).append(": "); noteAt = o.length(); continue; }
+            if (table && p != null) { if (w.equals("f")) font = p; else if (w.equals("fcharset") && fontPage(p) != 0) fonts.put(font, codePage(fontPage(p))); } // the font table
+            if (w.equals("deff") && p != null) plain = p;
             if (skip >= 0) continue;
             switch (w) {
+                case "f": if (p != null) cs = fonts.getOrDefault(p, doc); break;
+                case "plain": cs = fonts.getOrDefault(plain, doc); break;
                 case "par": case "line": case "sect": case "page": o.append(note >= 0 ? ' ' : '\n'); break;
                 case "tab": o.append('\t'); break;
                 case "cell": case "nestcell": trimEnd(o, "\n "); o.append('\t'); break;
                 case "row": case "nestrow": trimEnd(o, "\t "); o.append('\n'); break;
-                case "ansicpg": if (p != null) cs = codePage(p); break;
+                case "ansicpg": if (p != null) cs = doc = codePage(p); break;
                 case "uc": if (p != null) uc = Math.max(0, p); break;
                 case "u": if (p != null) { o.append((char) (p < 0 ? p + 65536 : p)); drop = uc; } break;
                 case "emdash": o.append('\u2014'); break;
@@ -1251,7 +1267,8 @@ final class Docs {
                 case "rquote": o.append('\u2019'); break;
                 case "ldblquote": o.append('\u201c'); break;
                 case "rdblquote": o.append('\u201d'); break;
-                case "fonttbl": case "colortbl": case "stylesheet": case "info": case "pict": case "header": case "footer": case "headerl": case "headerr":
+                case "fonttbl": table = true; skip = depth; break;
+                case "colortbl": case "stylesheet": case "info": case "pict": case "header": case "footer": case "headerl": case "headerr":
                 case "footerl": case "footerr": case "listtable": case "listoverridetable": case "rsidtbl": case "generator": case "xmlnstbl": case "themedata":
                 case "colorschememapping": case "datastore": case "latentstyles": case "object": case "fldinst":
                     skip = depth; break;
@@ -1260,6 +1277,13 @@ final class Docs {
         }
         if (hex.size() > 0) o.append(new String(hex.toByteArray(), cs));
         return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
+    }
+    /** The code page of an RTF font's character set (\fcharsetN); 0 for those that use the document's. */
+    static int fontPage(int n) {
+        switch (n) {
+            case 128: return 932; case 129: return 949; case 134: return 936; case 136: return 950; case 161: return 1253; case 162: return 1254; case 163: return 1258;
+            case 177: return 1255; case 178: return 1256; case 186: return 1257; case 204: return 1251; case 222: return 874; case 238: return 1250; default: return 0;
+        }
     }
     /** The charset of a Windows code page number (\ansicpgN); windows-1252 when unknown. */
     static Charset codePage(int p) {
@@ -1277,10 +1301,11 @@ final class Docs {
         byte[] w = st.get("WordDocument");
         if (w == null) throw new IOException(st.containsKey("EncryptedPackage") ? "this file is password-protected" : "not a Word document");
         ByteBuffer b = ByteBuffer.wrap(w).order(ByteOrder.LITTLE_ENDIAN);
-        if (w.length < 0x1AA || (b.getShort(0) & 0xffff) != 0xA5EC) throw new IOException("not a Word document");
+        int magic = w.length < 0x1AA ? 0 : b.getShort(0) & 0xffff; // 0xA5DC: Word 6 and 95; 0xA59B...: Word 2
+        if (magic != 0xA5EC && magic != 0xA5DC && magic != 0xA59B && magic != 0xA59C) throw new IOException("not a Word document");
         int flags = b.getShort(0x0A) & 0xffff;
         if ((flags & 0x0100) != 0) throw new IOException("this file is password-protected");
-        if ((b.getShort(2) & 0xffff) < 0xC0) throw new IOException("this Word file is too old (Word 95 or earlier)");
+        if (magic != 0xA5EC || (b.getShort(2) & 0xffff) < 0xC0) throw new IOException("this Word file is too old (Word 95 or earlier)");
         byte[] t = st.get((flags & 0x0200) != 0 ? "1Table" : "0Table");
         int ccp = b.getInt(0x4C), ftn = Math.max(0, b.getInt(0x50)), clx = b.getInt(0x1A2), len = b.getInt(0x1A6);
         IOException bad = new IOException("the file is damaged");
@@ -1388,10 +1413,14 @@ final class Docs {
             if (dir[e + 0x42] != 2) continue;
             long size = size(d, e, ss);
             if (size < 0 || (total += size) > 2L * f.n + (1 << 20)) throw bad;
-            out.where.put(name, new long[]{d.getInt(e + 0x74), size});
+            long[] at = {d.getInt(e + 0x74), size};
+            String usual = null; if (path.isEmpty()) for (String s : STREAMS) if (s.equalsIgnoreCase(name) && !s.equals(name)) usual = s;
+            if (usual != null) out.where.putIfAbsent(usual, at); else out.where.put(name, at);
         }
         return out;
     }
+    /** The streams readers look for by name: capitals don't matter in these names (Crystal Reports writes WORKBOOK). */
+    private static final List<String> STREAMS = List.of("WordDocument", "0Table", "1Table", "Workbook", "Book", "PowerPoint Document", "Current User", "Pictures", "EncryptedPackage");
     interface Load { byte[] get(long[] w) throws IOException; }
     /** Streams by path, each read when first asked for. */
     static final class Streams extends java.util.AbstractMap<String, byte[]> {
@@ -1749,7 +1778,18 @@ final class Docs {
     /** A parameter of a structured header (Content-Type, Content-Disposition), plain, quoted or RFC 2231 encoded. */
     static String param(String header, String name) {
         Matcher m = Pattern.compile("(?i);\\s*" + Pattern.quote(name) + "(\\*?)\\s*=\\s*(\"([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)\"|[^;\\s]+)").matcher(header);
-        if (!m.find()) return null;
+        if (!m.find()) { // a long one, in numbered pieces (RFC 2231): filename*0*=UTF-8''a%20; filename*1=b.pdf
+            StringBuilder all = new StringBuilder(); boolean coded = false;
+            for (int k = 0; k < 100; k++) {
+                Matcher p = Pattern.compile("(?i);\\s*" + Pattern.quote(name) + "\\*" + k + "(\\*?)\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))").matcher(header);
+                if (!p.find()) break;
+                String v = p.group(2) != null ? p.group(2) : p.group(3); boolean c = !p.group(1).isEmpty();
+                coded |= c; all.append(c ? v : v.replace("%", "%25"));
+            }
+            if (all.length() == 0) return null;
+            String v = all.toString();
+            return coded ? param(";x*=\"" + v + "\"", "x") : words(v.replace("%25", "%"));
+        }
         String v = m.group(3) != null ? m.group(3).replaceAll("\\\\(.)", "$1") : m.group(2);
         int a = v.indexOf('\''), b = a < 0 ? -1 : v.indexOf('\'', a + 1);
         if (!m.group(1).isEmpty() && b > a) // charset'language'percent-encoded
@@ -1813,7 +1853,7 @@ final class Docs {
                 String pick = null;
                 for (String x : ps) {
                     String t = headers(split(x)[0]).getOrDefault("content-type", "text/plain").replaceAll(";.*", "").trim().toLowerCase(Locale.ROOT);
-                    if (t.equals("text/plain")) { pick = x; break; }
+                    if (t.equals("text/plain") && !split(x)[1].isBlank()) { pick = x; break; } // (some programs leave the plain text empty)
                     if (t.equals("text/html") || t.startsWith("multipart/")) pick = x;
                 }
                 if (pick != null) walk(pick, o, text, got, depth + 1, false, mail);
@@ -2019,8 +2059,7 @@ final class Docs {
         if (textLen > 0 && x.length > textLen) x = Arrays.copyOf(x, textLen);
         if (!mobi) { o.text = decodeText(x, null).replace("\r\n", "\n").trim(); return; } // Palm DOC names no encoding
         String s = new String(x, enc == 65001 ? StandardCharsets.UTF_8 : codePage(enc));
-        int e = s.toLowerCase(Locale.ROOT).lastIndexOf("</html>"); // newer (KF8) books keep their style sheets in flows after the text
-        if (e >= 0) s = s.substring(0, e + 7);
+        for (int e = s.lastIndexOf("</"); e >= 0; e = s.lastIndexOf("</", e - 1)) if (s.regionMatches(true, e, "</html>", 0, 7)) { s = s.substring(0, e + 7); break; } // newer (KF8) books keep their style sheets in flows after the text
         o.html.add(s.replaceAll("(?i)<mbp:pagebreak\\s*/?>", "<br><br>"));
     }
     /** The size of a text record's trailing entries (MOBI extra data flags), which follow the text and must be cut off. */
@@ -2080,10 +2119,10 @@ final class Docs {
                 if (href == null) continue;
                 int h = href.indexOf('#'); if (h >= 0) href = href.substring(0, h);
                 byte[] b = z.get(path(dir + percent(href)));
-                if (b != null) out.add(utf8(b));
+                if (b != null) out.add(xmlText(b));
             }
         }
-        if (out.isEmpty()) z.keySet().stream().filter(k -> k.matches("(?i).+\\.(x?html?|xht)$")).sorted().forEach(k -> out.add(utf8(z.get(k))));
+        if (out.isEmpty()) z.keySet().stream().filter(k -> k.matches("(?i).+\\.(x?html?|xht)$")).sorted().forEach(k -> out.add(xmlText(z.get(k))));
         if (out.isEmpty()) throw new IOException("no chapters found in this e-book");
         return out;
     }

@@ -55,7 +55,7 @@ final class SheetSave {
     static final Pattern NUM = Pattern.compile("[-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d*)?(?:[eE][-+]?\\d{1,3})?|[-+]?\\.\\d+(?:[eE][-+]?\\d{1,3})?"),
             PCT = Pattern.compile("([-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))\\s?%"),
             DATE = Pattern.compile("(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?"),
-            TIME = Pattern.compile("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?");
+            TIME = Pattern.compile("(\\d{1,4}):(\\d{2})(?::(\\d{2}))?"); // (a length of time too: 36:00, up to Excel's 9999 hours)
     /**
      * What was typed into the editor, as it is taken: line breaks as \n and none at either end (a slip of the Enter
      * key); in a workbook, no spaces around a number, percentage, date, time or TRUE/FALSE, which a space typed after
@@ -177,10 +177,10 @@ final class SheetSave {
         try { return LocalDate.of(Integer.parseInt(d.group(1)), Integer.parseInt(d.group(2)), Integer.parseInt(d.group(3))); }
         catch (DateTimeException | NumberFormatException e) { return null; }
     }
-    /** Seconds into the day of hours, minutes and (maybe) seconds in groups g, g+1, g+2; -1 if not a time of day. */
+    /** The seconds of hours, minutes and (maybe) seconds in groups g, g+1, g+2; -1 if not a time (with a date, g > 1: of day). */
     static int secs(Matcher t, int g) {
         int h = Integer.parseInt(t.group(g)), m = Integer.parseInt(t.group(g + 1)), s = t.group(g + 2) == null ? 0 : Integer.parseInt(t.group(g + 2));
-        return h > 23 || m > 59 || s > 59 ? -1 : h * 3600 + m * 60 + s;
+        return h > 23 && g > 1 || m > 59 || s > 59 ? -1 : h * 3600 + m * 60 + s;
     }
     /** A date or time typed as an Excel serial number (days since the end of 1899, or 1904); null before 1900 (or 1904). */
     static String serial(String v, boolean d1904) {
@@ -275,7 +275,7 @@ final class SheetSave {
 
     // ---------- Excel (.xlsx, .xlsm, .xltx, .xltm) ----------
     /**
-     * An .xlsx workbook with the changes in edits (by the sheet's part, as "xl/worksheets/sheet1.xml"). The changed sheets
+     * An .xlsx workbook with the changes in edits (by the sheet's part, named as in the file: "xl/worksheets/sheet1.xml"). The changed sheets
      * are rewritten a row at a time; every other part is copied. The calculation chain is left out (Excel rebuilds it)
      * and the workbook asks to be calculated when opened, so formulas that use the changed cells show new results.
      */
@@ -289,8 +289,8 @@ final class SheetSave {
         while (r.find()) if (String.valueOf(Docs.attr(r.group(), "Type")).endsWith("/calcChain")) { calcRel = r.group(); calc = Docs.rels(r.group(), "xl/").values().stream().findFirst().orElse(null); }
         ZipOutputStream zo = new ZipOutputStream(out);
         for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
-            ZipEntry e = en.nextElement(); String n = e.getName();
-            if (n.equals(calc)) continue;
+            ZipEntry e = en.nextElement(); String n = e.getName(), usual = Docs.usual(n);
+            if (usual.equalsIgnoreCase(calc)) continue;
             ZipEntry o = new ZipEntry(n);
             if (e.getTime() != -1) o.setTime(e.getTime());
             zo.putNextEntry(o);
@@ -300,10 +300,10 @@ final class SheetSave {
                 try (Reader in = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) { sheet(in, w, ed, st, d1904, progress); }
                 w.close();
             }
-            else if (Docs.usual(n).equals("xl/workbook.xml")) zo.write(fullCalc(wb).getBytes(StandardCharsets.UTF_8));
-            else if (calc != null && n.equals("[Content_Types].xml"))
-                zo.write(Docs.utf8(Docs.entry(z, n)).replaceAll("<(?:\\w+:)?Override\\b[^>]*PartName\\s*=\\s*[\"']/" + Pattern.quote(calc) + "[\"'][^>]*>", "").getBytes(StandardCharsets.UTF_8));
-            else if (calcRel != null && Docs.usual(n).equals("xl/_rels/workbook.xml.rels")) zo.write(rels.replace(calcRel, "").getBytes(StandardCharsets.UTF_8));
+            else if (usual.equals("xl/workbook.xml")) zo.write(fullCalc(wb).getBytes(StandardCharsets.UTF_8));
+            else if (calc != null && n.equalsIgnoreCase("[Content_Types].xml"))
+                zo.write(Docs.utf8(Docs.entry(z, n)).replaceAll("(?i)<(?:\\w+:)?Override\\b[^>]*PartName\\s*=\\s*[\"']/" + Pattern.quote(calc) + "[\"'][^>]*>", "").getBytes(StandardCharsets.UTF_8));
+            else if (calcRel != null && usual.equals("xl/_rels/workbook.xml.rels")) zo.write(rels.replace(calcRel, "").getBytes(StandardCharsets.UTF_8));
             else try (InputStream in = z.getInputStream(e)) { in.transferTo(zo); }
             zo.closeEntry();
         }

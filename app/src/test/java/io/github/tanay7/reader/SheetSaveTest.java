@@ -50,16 +50,16 @@ public class SheetSaveTest {
     @Test public void typedValues() {
         assertEquals('e', SheetSave.kind("")); assertEquals('f', SheetSave.kind("=A1+1")); assertEquals('s', SheetSave.kind("="));
         for (String n : new String[]{"0", "-12", "+3.5", "1,234.50", ".5", "1e3", "-2.5E-7", "007"}) assertEquals(n, 'n', SheetSave.kind(n));
-        for (String s : new String[]{"12,34", "1.2.3", "abc", "1 234", "$5", "2024-02-30", "25:00", "12:61", "TRUEX"}) assertEquals(s, 's', SheetSave.kind(s));
+        for (String s : new String[]{"12,34", "1.2.3", "abc", "1 234", "$5", "2024-02-30", "2024-02-28 25:00", "10000:00", "12:61", "TRUEX"}) assertEquals(s, 's', SheetSave.kind(s));
         assertEquals('b', SheetSave.kind("true")); assertEquals('p', SheetSave.kind("12.5%")); assertEquals('p', SheetSave.kind("-3 %"));
-        assertEquals('d', SheetSave.kind("2024-03-15")); assertEquals('d', SheetSave.kind("2024-3-5 18:30")); assertEquals('t', SheetSave.kind("18:30:05"));
+        assertEquals('d', SheetSave.kind("2024-03-15")); assertEquals('d', SheetSave.kind("2024-3-5 18:30")); assertEquals('t', SheetSave.kind("18:30:05")); assertEquals('t', SheetSave.kind("36:00")); // a length of time
         assertEquals("1234.5", SheetSave.number("1,234.50")); assertEquals("1000", SheetSave.number("+1e3")); assertEquals("0.5", SheetSave.number(".5"));
         assertEquals("7", SheetSave.number("007")); assertEquals("0", SheetSave.number("-0.000")); assertEquals("-0.00000025", SheetSave.number("-2.5E-7"));
         assertEquals("0.125", SheetSave.percent("12.5%")); assertEquals("-0.03", SheetSave.percent("-3 %"));
         // Excel serial numbers, the 1900 system's 29 February 1900 included, as Docs.serial reads them back
         assertEquals("1", SheetSave.serial("1900-01-01", false)); assertEquals("59", SheetSave.serial("1900-02-28", false));
         assertEquals("61", SheetSave.serial("1900-03-01", false)); assertEquals("45366", SheetSave.serial("2024-03-15", false));
-        assertEquals("45366.770833333333333", SheetSave.serial("2024-03-15 18:30", false)); assertEquals("0.770833333333333", SheetSave.serial("18:30", false));
+        assertEquals("45366.770833333333333", SheetSave.serial("2024-03-15 18:30", false)); assertEquals("0.770833333333333", SheetSave.serial("18:30", false)); assertEquals("1.5", SheetSave.serial("36:00", false)); assertEquals("416.624988425925926", SheetSave.serial("9998:59:59", false));
         assertEquals("1", SheetSave.serial("1904-01-02", true)); assertNull(SheetSave.serial("1899-12-31", false)); assertNull(SheetSave.serial("1903-12-31", true));
         for (String d : new String[]{"1900-01-01", "1900-02-28", "1900-03-01", "2024-02-29", "2099-12-31"}) assertEquals(d, Docs.serial(Double.parseDouble(SheetSave.serial(d, false)), 1, false));
         assertEquals("2024-03-15 18:30", Docs.serial(Double.parseDouble(SheetSave.serial("2024-03-15 18:30", false)), 3, false));
@@ -205,8 +205,8 @@ public class SheetSaveTest {
         assertEquals("a\nb", SheetSave.typed("\na\r\nb\r", false)); assertEquals("   ", SheetSave.typed("   ", false)); assertEquals("", SheetSave.typed("\n", false));
         // which spellings are numbers, dates and times (the decimal sign is a dot; other spellings stay text)
         for (String n : new String[]{"1234.5", "1,234.5", "-7", "1e3", ".5", "5.", "+3", "007"}) assertEquals(n, 'n', SheetSave.kind(n));
-        for (String t : new String[]{"1,5", "1.234,5", "$5", "5 €", "1 000", "(5)", "15/03/2024", "3/15/24", "6:30 PM", "36:00", "12,5%", "NaN", "Infinity", "0x10"}) assertEquals(t, 's', SheetSave.kind(t));
-        assertEquals('d', SheetSave.kind("2024-03-15")); assertEquals('d', SheetSave.kind("2024-03-15 18:30")); assertEquals('t', SheetSave.kind("18:30")); assertEquals('t', SheetSave.kind("18:30:05")); assertEquals('b', SheetSave.kind("true"));
+        for (String t : new String[]{"1,5", "1.234,5", "$5", "5 €", "1 000", "(5)", "15/03/2024", "3/15/24", "6:30 PM", "10000:00", "12,5%", "NaN", "Infinity", "0x10"}) assertEquals(t, 's', SheetSave.kind(t));
+        assertEquals('d', SheetSave.kind("2024-03-15")); assertEquals('d', SheetSave.kind("2024-03-15 18:30")); assertEquals('t', SheetSave.kind("18:30")); assertEquals('t', SheetSave.kind("18:30:05")); assertEquals('t', SheetSave.kind("36:00")); assertEquals('b', SheetSave.kind("true"));
         // formulas Excel would ask to repair are not saved
         for (String f : new String[]{"=SUM(A1:A3)", "=1", "=\"a\"\"b\"&A1", "='My sheet'!A1", "={1,2;3,4}", "=IF(A1>0,\"(\",\")\")", "=A1%", "=-A1", "='It''s'!B2*2"}) assertNull(f, SheetSave.formulaProblem(f));
         assertEquals("a bracket is not closed", SheetSave.formulaProblem("=SUM(A1:A3")); assertEquals("a bracket is closed that was not opened", SheetSave.formulaProblem("=A1)"));
@@ -289,7 +289,7 @@ public class SheetSaveTest {
         String content = "<office:document-content><office:body><office:spreadsheet><table:table table:name=\"T\"><table:table-row>" + cells + "</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>";
         Sheets.Sheet s = Sheets.ods(new StringReader(content), tmp.newFolder(), null).get(0);
         assertEquals("1: 3.50 €|12.50%|03/15/24|03/15/24 06:30 PM|06:30:05 PM|WAHR|42|5 days|36:00:00|1|x|7.00\n", SheetsTest.grid(SheetsTest.table(s))); // shown as the file shows them
-        String[] raw = {"3.5", "12.5%", "2024-03-15", "2024-03-15 18:30", "18:30:05", "TRUE", null, null, null, null, null, "7"};
+        String[] raw = {"3.5", "12.5%", "2024-03-15", "2024-03-15 18:30", "18:30:05", "TRUE", null, null, "36:00", null, null, "7"};
         for (int c = 0; c < raw.length; c++) assertEquals("column " + c, raw[c], Sheets.raw(s.file, 0, c));
         assertEquals(Sheets.UNSHOWN, Sheets.formula(s.file, 0, 9)); assertEquals("=CONCAT(A1,B1)", Sheets.formula(s.file, 0, 10)); assertEquals("=A1*2", Sheets.formula(s.file, 0, 11)); assertNull(Sheets.formula(s.file, 0, 0));
         for (int c = 0; c < raw.length; c++) if (raw[c] != null) assertTrue(raw[c], SheetSave.kind(raw[c]) != 's'); // each is typed back as what it is

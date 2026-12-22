@@ -7,6 +7,7 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
@@ -146,15 +147,11 @@ final class Word {
         int n = text.length, m = nw.length;
         String[] put = new String[n]; boolean[] del = new boolean[n];
         @SuppressWarnings({"unchecked", "rawtypes"}) ArrayList<String>[] after = new ArrayList[n + 1]; // after[i + 1]: lines added after paragraph i
-        int a = 0; while (a < n && a < m && text[a].equals(nw[a])) a++;
-        int b = 0; while (b < n - a && b < m - a && text[n - 1 - b].equals(nw[m - 1 - b])) b++;
-        int i0 = a, j0 = a;
-        for (int[] q : same(text, a, n - b, nw, a, m - b)) {
-            int k = Math.min(q[0] - i0, q[1] - j0);
-            for (int t = 0; t < k; t++) put[i0 + t] = nw[j0 + t];
-            int at = k > 0 ? i0 + k : i0; // after[at] holds the lines that go after paragraph at - 1
-            for (int j = j0 + k; j < q[1]; j++) (after[at] != null ? after[at] : (after[at] = new ArrayList<>())).add(nw[j]);
-            for (int i = i0 + k; i < q[0]; i++) del[i] = true;
+        int i0 = 0, j0 = 0;
+        for (int[] q : pairs(text, nw, i -> !removable(i, xml.substring(ps[i], pe[i])))) {
+            for (int j = j0; j < q[1]; j++) (after[i0] != null ? after[i0] : (after[i0] = new ArrayList<>())).add(nw[j]);
+            for (int i = i0; i < q[0]; i++) del[i] = true;
+            if (q[0] < n && !text[q[0]].equals(nw[q[1]])) put[q[0]] = nw[q[1]];
             i0 = q[0] + 1; j0 = q[1] + 1;
         }
         ArrayDeque<String> moved = new ArrayDeque<>(); // pictures taken out of their lines, in order: a picture typed elsewhere is one of these, moved
@@ -165,13 +162,14 @@ final class Word {
         }
         StringBuilder o = new StringBuilder(xml.length() + 256); int last = 0;
         ArrayList<String> want = new ArrayList<>(); // the lines the result must read back as
+        ArrayList<Integer> from = new ArrayList<>(); int line = 0; // the typed line each of them is (-1: none, a line that had to stay)
         for (int i = 0; i < n; i++) {
             o.append(xml, last, ps[i]);
-            if (i == 0 && after[0] != null) for (String s : after[0]) { o.append(fresh(0, s, moved)); want.add(s); }
+            if (i == 0 && after[0] != null) for (String s : after[0]) { o.append(fresh(0, s, moved)); want.add(s); from.add(line++); }
             String p = xml.substring(ps[i], pe[i]);
-            if (!del[i]) { o.append(put[i] != null ? edit(p, text[i], put[i], moved) : p); want.add(put[i] != null ? put[i] : text[i]); }
-            else if (!removable(i, p)) { o.append(edit(p, text[i], "", moved)); want.add(""); } // its pictures, fields... stay: an empty line
-            if (after[i + 1] != null) for (String s : after[i + 1]) { o.append(fresh(i, s, moved)); want.add(s); }
+            if (!del[i]) { o.append(put[i] != null ? edit(p, text[i], put[i], moved) : p); want.add(put[i] != null ? put[i] : text[i]); from.add(line++); }
+            else if (!removable(i, p)) { o.append(edit(p, text[i], "", moved)); want.add(""); from.add(-1); } // its pictures, fields... stay: an empty line
+            if (after[i + 1] != null) for (String s : after[i + 1]) { o.append(fresh(i, s, moved)); want.add(s); from.add(line++); }
             last = pe[i];
         }
         String out = o.append(xml, last, xml.length()).toString(), lines = String.join("\n", want);
@@ -181,9 +179,9 @@ final class Word {
             o.setLength(0); last = 0;
             for (int i = 0; i < w.ps.length; i++) {
                 o.append(out, last, w.ps[i]);
-                String p = out.substring(w.ps[i], w.pe[i]), st = fmt.style(i);
+                String p = out.substring(w.ps[i], w.pe[i]); int k = from.get(i); String st = k < 0 ? null : fmt.style(k);
                 if (st != null) p = style(p, st.isEmpty() ? null : st);
-                int[][] f = fmt.want(i);
+                int[][] f = k < 0 ? null : fmt.want(k);
                 o.append(f != null ? format(p, f) : p); last = w.pe[i];
             }
             out = o.append(out, last, out.length()).toString();
@@ -213,25 +211,79 @@ final class Word {
         return (c >= 0x20 || c == '\t' || c == '\n') && c != 0xFFFE && c != 0xFFFF;
     }
     /**
-     * Lines that stay, as {old index, new index} pairs in order (the longest such run when it is small enough to find,
-     * else none), ending with {end of old, end of new}.
+     * Which old line each new one is: {old, new} pairs in order, of lines that are the same or one changed into the
+     * other, ending with {number of old lines, number of new ones}. What is between two pairs was deleted or added. The
+     * pairs are those that change least: a changed line is one changed, not one deleted and one added, so text typed
+     * into some of many empty table cells goes where it was typed. fixed: old lines that can't go (a cell must keep one).
      */
-    static ArrayList<int[]> same(String[] x, int x0, int x1, String[] y, int y0, int y1) {
-        ArrayList<int[]> out = new ArrayList<>(); int n = x1 - x0, m = y1 - y0;
-        if (n > 0 && m > 0 && (long) n * m <= 2_000_000) {
-            int[] L = new int[(n + 1) * (m + 1)]; // L[i][j]: longest common run of x[i..] and y[j..]
-            for (int i = n - 1; i >= 0; i--) for (int j = m - 1; j >= 0; j--)
-                L[i * (m + 1) + j] = x[x0 + i].equals(y[y0 + j]) ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
-            for (int i = 0, j = 0; i < n && j < m; ) {
-                if (x[x0 + i].equals(y[y0 + j])) { out.add(new int[]{x0 + i, y0 + j}); i++; j++; }
-                else if (L[(i + 1) * (m + 1) + j] >= L[i * (m + 1) + j + 1]) i++; else j++;
+    static ArrayList<int[]> pairs(String[] x, String[] y, java.util.function.IntPredicate fixed) {
+        ArrayList<int[]> out = new ArrayList<>(); int n = x.length, m = y.length, a = 0, b = 0;
+        while (a < n && a < m && x[a].equals(y[a])) out.add(new int[]{a, a++});
+        while (b < n - a && b < m - a && x[n - 1 - b].equals(y[m - 1 - b])) b++;
+        gap(x, a, n - b, y, a, m - b, fixed, out);
+        for (; b > 0; b--) out.add(new int[]{n - b, m - b});
+        int[] to = new int[n]; Arrays.fill(to, -1); for (int[] p : out) to[p[0]] = p[1];
+        boolean moved = false;
+        for (int i = 0; i < n; i++) { // a line deleted that can't go, next to others with the same text: one of those goes
+            if (to[i] >= 0 || !fixed.test(i)) continue;
+            for (int way = -1; way <= 1; way += 2) {
+                int k = i + way; while (k >= 0 && k < n && to[k] >= 0 && x[k].equals(x[i]) && x[k].equals(y[to[k]]) && fixed.test(k)) k += way;
+                if (k < 0 || k >= n || to[k] < 0 || !x[k].equals(x[i]) || !x[k].equals(y[to[k]])) continue;
+                for (int t = i; t != k; t += way) to[t] = to[t + way];
+                to[k] = -1; moved = true; break;
             }
         }
-        out.add(new int[]{x1, y1});
+        if (moved) { out.clear(); for (int i = 0; i < n; i++) if (to[i] >= 0) out.add(new int[]{i, to[i]}); }
+        out.add(new int[]{n, m});
         return out;
     }
+    private static void gap(String[] x, int x0, int x1, String[] y, int y0, int y1, java.util.function.IntPredicate fixed, ArrayList<int[]> out) {
+        int n = x1 - x0, m = y1 - y0;
+        if (n == 0 || m == 0) return;
+        if ((long) n * m > 2_000_000) { // too many to compare each with each: lines that are there once in both hold the rest in place
+            HashMap<String, int[]> at = new HashMap<>(); // text: {times and place in x, times and place in y}
+            for (int i = x0; i < x1; i++) { int[] c = at.computeIfAbsent(x[i], k -> new int[4]); c[0]++; c[1] = i; }
+            for (int j = y0; j < y1; j++) { int[] c = at.get(y[j]); if (c != null) { c[2]++; c[3] = j; } }
+            ArrayList<int[]> once = new ArrayList<>(); // of those, the longest run in order in both
+            for (int i = x0; i < x1; i++) { int[] c = at.get(x[i]); if (c[0] == 1 && c[2] == 1) once.add(new int[]{i, c[3], -1}); }
+            ArrayList<Integer> ends = new ArrayList<>(); // for each length, the run of it that ends first in y
+            for (int k = 0; k < once.size(); k++) {
+                int lo = 0, hi = ends.size(); while (lo < hi) { int mid = (lo + hi) / 2; if (once.get(ends.get(mid))[1] < once.get(k)[1]) lo = mid + 1; else hi = mid; }
+                if (lo > 0) once.get(k)[2] = ends.get(lo - 1);
+                if (lo == ends.size()) ends.add(k); else ends.set(lo, k);
+            }
+            if (ends.isEmpty()) { for (int k = 0; k < Math.min(n, m); k++) out.add(new int[]{x0 + k, y0 + k}); return; } // nothing in common: line for line
+            ArrayDeque<int[]> run = new ArrayDeque<>();
+            for (int k = ends.get(ends.size() - 1); k >= 0; k = once.get(k)[2]) run.push(once.get(k));
+            for (int[] p : run) { gap(x, x0, p[0], y, y0, p[1], fixed, out); out.add(new int[]{p[0], p[1]}); x0 = p[0] + 1; y0 = p[1] + 1; }
+            gap(x, x0, x1, y, y0, y1, fixed, out);
+            return;
+        }
+        int w = m + 1; int[] cost = new int[(n + 1) * w], gone = new int[n]; // cost[i * w + j]: of turning x[i..] into y[j..]
+        for (int i = 0; i < n; i++) gone[i] = fixed.test(x0 + i) ? 4 : 2; // (one that can't go stays as an empty line)
+        for (int j = m - 1; j >= 0; j--) cost[n * w + j] = 2 * (m - j);
+        for (int i = n - 1; i >= 0; i--) {
+            cost[i * w + m] = cost[(i + 1) * w + m] + gone[i];
+            for (int j = m - 1; j >= 0; j--) cost[i * w + j] = Math.min(turn(x[x0 + i], y[y0 + j]) + cost[(i + 1) * w + j + 1], Math.min(gone[i] + cost[(i + 1) * w + j], 2 + cost[i * w + j + 1]));
+        }
+        int had = out.size(); boolean stays = false;
+        for (int i = 0, j = 0; i < n; ) {
+            if (j < m && cost[i * w + j] == turn(x[x0 + i], y[y0 + j]) + cost[(i + 1) * w + j + 1]) out.add(new int[]{x0 + i++, y0 + j++});
+            else if (cost[i * w + j] == gone[i] + cost[(i + 1) * w + j]) stays |= gone[i++] > 2;
+            else j++;
+        }
+        if (stays && n == m) { // as many lines as before, so none has to stay empty
+            while (out.size() > had) out.remove(out.size() - 1);
+            for (int k = 0; k < n; k++) out.add(new int[]{x0 + k, y0 + k});
+        }
+    }
+    /** What changing a line into another costs: nothing if they are the same, less if they share half their text at the ends (adding or deleting one costs 2). */
+    private static int turn(String x, String y) {
+        if (x.equals(y)) return 0;
+        int[] d = changed(x, y); return 2 * (x.length() - (d[1] - d[0])) >= Math.max(x.length(), y.length()) && !x.isEmpty() ? 2 : 3;
+    }
 
-    /** A paragraph with its text changed from old to now: the characters between what both share at the start and end. */
+        /** A paragraph with its text changed from old to now: the characters between what both share at the start and end. */
     static String edit(String p, String old, String now) { return edit(p, old, now, new ArrayDeque<>()); }
     /** As edit(p, old, now); a picture in the typed text is the next of moved (the pictures taken out of their lines). */
     static String edit(String p, String old, String now, ArrayDeque<String> moved) {

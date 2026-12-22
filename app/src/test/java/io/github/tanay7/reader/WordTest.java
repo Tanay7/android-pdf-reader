@@ -99,6 +99,43 @@ public class WordTest {
         assertTrue(out, out.startsWith(HEAD + "<w:p><w:pPr></w:pPr><w:r><w:t xml:space=\"preserve\">Top</w:t></w:r></w:p>"));
     }
 
+    /** Text typed into some of many empty table cells is in those cells, in one save as in many (the saver gets only the lines). */
+    @Test public void formsFilledIn() throws IOException {
+        java.util.Random r = new java.util.Random(5);
+        for (int it = 0; it < 600; it++) {
+            int n = 2 + r.nextInt(12); java.util.List<String> want = new java.util.ArrayList<>(); StringBuilder x = new StringBuilder("<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>Form</w:t></w:r></w:p><w:tbl><w:tr>");
+            for (int i = 0; i < n; i++) { String t = r.nextInt(3) == 0 ? "Name" + (r.nextBoolean() ? i : 0) : ""; want.add(t); x.append("<w:tc><w:p>").append(t.isEmpty() ? "" : "<w:r><w:t>" + t + "</w:t></w:r>").append("</w:p></w:tc>"); }
+            Word w = Word.parse(x + "</w:tr></w:tbl><w:p/><w:p><w:r><w:t>End</w:t></w:r></w:p></w:body></w:document>"); String[] l = w.lines().split("\n", -1);
+            for (int k = 1 + r.nextInt(4); k > 0; k--) { int i = r.nextInt(n); want.set(i, want.get(i) + "v" + r.nextInt(3)); l[i + 1] = want.get(i); }
+            String typed = String.join("\n", l) + (r.nextBoolean() ? "\nmore" : ""), out = w.apply(typed);
+            assertEquals(typed, Word.parse(out).lines());
+            java.util.regex.Matcher c = java.util.regex.Pattern.compile("(?s)<w:tc>(.*?)</w:tc>").matcher(out);
+            for (int i = 0; i < n; i++) { assertTrue(c.find()); assertEquals(typed, want.get(i), c.group(1).replaceAll("<[^>]*>", "")); assertEquals(1, c.group(1).split("<w:p[ >/]", -1).length - 1); }
+        }
+    }
+    /** Each paragraph keeps its own style whatever is added, changed and deleted around it, in long documents too. */
+    @Test(timeout = 60000) public void stylesStayWithTheirParagraphs() throws IOException {
+        for (int n : new int[]{30, 4000}) {
+            StringBuilder x = new StringBuilder("<w:document xmlns:w=\"w\"><w:body>");
+            for (int i = 0; i < n; i++) x.append("<w:p><w:pPr><w:pStyle w:val=\"S").append(i).append("\"/></w:pPr>").append(i % 5 == 0 ? "" : "<w:r><w:t>" + i + " is a line</w:t></w:r>").append("</w:p>");
+            Word w = Word.parse(x + "<w:sectPr/></w:body></w:document>"); java.util.List<String> l = new java.util.ArrayList<>(java.util.List.of(w.lines().split("\n", -1)));
+            l.set(n - 1, l.get(n - 1) + " at the end"); l.set(n / 2 + 1, "changed to something else"); l.remove(n / 3); l.add(2, "added"); l.set(1, l.get(1) + " too");
+            String typed = String.join("\n", l); Word g = Word.parse(w.apply(typed)); assertEquals(typed, g.lines());
+            for (int i = 0; i < g.ps.length; i++) { String p = g.xml.substring(g.ps[i], g.pe[i]), t = g.text[i]; if (t.contains(" is a line")) assertTrue(p, p.contains("\"S" + t.substring(0, t.indexOf(' ')) + "\"")); if (t.startsWith("changed")) assertTrue(p, p.contains("\"S" + (n / 2 + 1) + "\"")); }
+        }
+        Word w = Word.parse("<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>a</w:t></w:r></w:p><w:p/><w:p/><w:sectPr/></w:body></w:document>");
+        assertEquals("a\n", Word.parse(w.apply("a\n")).lines()); // one of two empty lines at the end deleted: the one that can go
+    }
+    /** A line that has to stay (a cell's only one) is no reason for the lines after it to get each other's look. */
+    @Test public void looksAfterALineThatStays() throws IOException {
+        Word w = Word.parse("<w:document xmlns:w=\"w\"><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p></w:body></w:document>");
+        Word g = Word.parse(w.apply("one\ntwo", new Word.Fmt() {
+            @Override public int[][] want(int line) { int[][] f = new int[Word.KINDS][3]; java.util.Arrays.fill(f[Word.SIZE], 20); if (line == 0) java.util.Arrays.fill(f[Word.B], 1); return f; }
+            @Override public String style(int line) { return null; }
+        }));
+        assertEquals("\none\ntwo", g.lines()); assertEquals(1, looks(g, 1)[Word.B][0]); assertEquals(0, looks(g, 2)[Word.B][0]);
+    }
+
     @Test public void deletedLinesKeepWhatIsNotText() throws IOException {
         // a plain paragraph goes; one that held a picture or a text box stays, empty (the picture, a character of its line, goes with it); the last of a cell stays
         String edited = LINES.replace("Hello big world & you\nPicture:" + P + "\nA1\n", "").replace("Box:" + P + "\n", "");

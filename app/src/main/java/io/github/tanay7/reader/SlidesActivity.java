@@ -97,7 +97,7 @@ public class SlidesActivity extends Activity {
     boolean editing, dirty, writable, saving, recent; // editing slide text: a tap on a text box opens its text
     // the slides edited and not saved (parts of the file), also kept by the app while it is away (draft); the whole changed file, when saving it over the
     // original failed part-way; the file's size and date as it was read (Ui.stamp); a result that waits until the slides are read; what follows a save
-    volatile Map<String, byte[]> unsaved; File rescue; volatile String base = ""; Uri pend, first; Runnable after;
+    volatile Map<String, byte[]> unsaved; File rescue; volatile String base = ""; Uri pend, first; int pendRq; Runnable after;
     int reading; // a PDF or a print being made from the slides: not saved meanwhile
     static final Object WRITING = new Object(); // one save at a time, and no reading meanwhile
     final Worker work = new Worker();
@@ -209,7 +209,7 @@ public class SlidesActivity extends Activity {
         int i = pages.at(y); float left = pages.ox() + pages.m * pages.zoom - pages.sx, top = pages.top(i), w = pages.fitW * pages.zoom, h = pages.fitH * pages.zoom;
         if (x < left || x > left + w || y < top || y > top + h) return;
         float px = (x - left) / w * s.w, py = (y - top) / h * s.h;
-        work.add(0, "tap", () -> {
+        work.add(0, "box", () -> {
             org.w3c.dom.Element hit = null;
             List<Object[]> b = s.boxes(i);
             for (int k = b.size() - 1; k >= 0 && hit == null; k--) if (((RectF) b.get(k)[1]).contains(px, py)) hit = (org.w3c.dom.Element) b.get(k)[0];
@@ -269,7 +269,7 @@ public class SlidesActivity extends Activity {
         if (saving || reading > 0) { Ui.toast(this, saving ? "Saving… a moment" : "The slides are being printed or saved as PDF: try again in a moment"); if (!own) new Thread(() -> Ui.dropEmpty(getContentResolver(), dest)).start(); return; }
         if (own && !writable) { Ui.toast(this, "This file can't be saved in place: use Save as…"); return; }
         saving = true; Ui.toast(this, "Saving…");
-        work.add(0, "save", () -> {
+        work.add(0, "write", () -> { // (not a key with s, t or p first: jobs of the show, the grid and the list are dropped by that letter)
             String err = null; boolean harmed = false, closed = false; File tmp = null;
             synchronized (WRITING) { try {
                 tmp = Ui.temp(this, ".tmp");
@@ -364,7 +364,7 @@ public class SlidesActivity extends Activity {
         work.add(9, "index", () -> index(0));
         setNotes(notesOn);
         invalidateOptionsMenu();
-        Uri to = pend; pend = null; if (to != null) result(RQ_SAVEAS, to);
+        Uri to = pend; pend = null; if (to != null) result(pendRq, to);
     }
     void failed(String m) {
         if (Ui.gone(this)) return;
@@ -433,7 +433,7 @@ public class SlidesActivity extends Activity {
                     for (Job k : jobs) if (k.kind < j.kind || k.kind == j.kind && k.seq < j.seq) j = k;
                     jobs.remove(j);
                 }
-                try { j.r.run(); } catch (RuntimeException | OutOfMemoryError e) { Log.w(TAG, "slides: " + e); }
+                try { j.r.run(); } catch (RuntimeException | OutOfMemoryError | StackOverflowError e) { Log.w(TAG, "slides: " + e); }
             }
             Runnable r; synchronized (this) { r = last; }
             if (r != null) r.run();
@@ -633,9 +633,10 @@ public class SlidesActivity extends Activity {
     }
 
     // ---------- the slide show ----------
-    void play(int from) {
+    /** The show from a slide on; start: from the first one a show doesn't leave out. */
+    void play(int from, boolean start) {
         if (deck == null || show != null || n == 0) return;
-        show = new Show(Math.max(0, Math.min(n - 1, from)));
+        show = new Show(Math.max(0, Math.min(n - 1, from)), start);
         ((ViewGroup) getWindow().getDecorView()).addView(show, new ViewGroup.LayoutParams(MP, MP));
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); }
@@ -660,16 +661,16 @@ public class SlidesActivity extends Activity {
     /** The slide show: a slide at a time on black, as large as the screen allows; tap, swipe or press a key to go on. */
     final class Show extends View {
         final RectF sr = new RectF(); // onDraw's slide box, reused
-        int at, sw = 1, sh = 1; boolean forward = true, blank; // at: the slide shown (n: the end); sw × sh: the size slides are drawn at
+        int at, sw = 1, sh = 1; boolean forward, blank; // at: the slide shown (n: the end); forward: hidden slides are left out; sw × sh: the size slides are drawn at
         Bitmap now, was; Slides.Move move; long t0, hint;
         final HashMap<Integer, Bitmap> got = new HashMap<>(); final HashMap<Integer, Slides.Move> moves = new HashMap<>(); final HashSet<Integer> hid = new HashSet<>();
         final Paint p = new Paint(Paint.FILTER_BITMAP_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
         final GestureDetector gd;
         final Runnable auto = this::next;
 
-        Show(int first) {
+        Show(int first, boolean start) {
             super(SlidesActivity.this);
-            at = first;
+            at = first; forward = start; // (a hidden slide is shown when the show is started from it)
             setBackgroundColor(0xFF000000); setFocusable(true); setFocusableInTouchMode(true);
             text.setColor(0xFFBBBBBB); text.setTextAlign(Paint.Align.CENTER); text.setTextSize(Ui.dp(getContext(), 16));
             hint = SystemClock.uptimeMillis() + 3500;
@@ -705,7 +706,7 @@ public class SlidesActivity extends Activity {
             moves.put(i, mv); if (hide) hid.add(i);
             if (bm != null && bm.getWidth() == sw) got.put(i, bm);
             got.keySet().removeIf(k -> k < at - 1 || k > at + 1);
-            if (i == at && hide && forward && at > 0) { next(); return; } // hidden: a show leaves it out
+            if (i == at && hide && forward) { next(); return; } // hidden: a show leaves it out
             if (i == at && now == null && got.get(i) != null) { now = got.get(i); begin(); }
             invalidate();
         }
@@ -721,7 +722,7 @@ public class SlidesActivity extends Activity {
             removeCallbacks(auto);
             if (blank) { blank = false; invalidate(); return; }
             int j = at - 1;
-            while (j > 0 && hid.contains(j)) j--;
+            while (j >= 0 && hid.contains(j)) j--;
             if (j >= 0) go(j, false);
         }
         void go(int j, boolean fwd) {
@@ -816,6 +817,8 @@ public class SlidesActivity extends Activity {
     }
 
     // ---------- all slides, titles, find, go to ----------
+    /** The slide shown: in the show, or in the list. */
+    int here() { return show != null ? Math.min(n - 1, show.at) : pages.cur; }
     /** All slides, small, in a grid: tap one to go there. */
     void grid(IntConsumer go) {
         if (n == 0) return;
@@ -832,7 +835,7 @@ public class SlidesActivity extends Activity {
         });
         AlertDialog d = new AlertDialog.Builder(this).setTitle("All slides").setView(g).setNegativeButton(android.R.string.cancel, null).create();
         g.setOnItemClickListener((p, v, i, id) -> { d.dismiss(); go.accept(i); });
-        g.setSelection(Math.max(0, pages.cur - cols));
+        g.setSelection(Math.max(0, here() - cols));
         d.setOnDismissListener(x -> work.drop(j -> j.key.startsWith("t")));
         d.show();
         if (d.getWindow() != null) d.getWindow().setLayout(MP, MP);
@@ -854,7 +857,7 @@ public class SlidesActivity extends Activity {
             if (was >= 0 && was != i) work.drop(j -> j.key.equals("t" + was));
             slide = i;
             label.setText((i + 1) + (hidden[i] ? " · hidden" : "") + (titles[i] != null ? "  " + titles[i] : ""));
-            setBackground(i == pages.cur ? Ui.round(th[3] & 0x00FFFFFF | 0x60000000, Ui.dp(getContext(), 6)) : null);
+            setBackground(i == here() ? Ui.round(th[3] & 0x00FFFFFF | 0x60000000, Ui.dp(getContext(), 6)) : null);
             img.setAlpha(hidden[i] ? .45f : 1);
             Bitmap b = thumbs.get(i);
             int h = Math.max(1, Math.round(tw * ar));
@@ -907,7 +910,7 @@ public class SlidesActivity extends Activity {
                 .setItems(items.toArray(new CharSequence[0]), (d, k) -> { int[] w = where.get(k); pages.goTo(w[0]); if (w[1] == 1 && !notesOn) setNotes(true); }).show();
     }
     void askSlide(IntConsumer go) {
-        Ui.prompt(this, "Go to slide (1–" + n + ")", String.valueOf(Math.min(n, pages.cur + 1)), null, s -> {
+        Ui.prompt(this, "Go to slide (1–" + n + ")", String.valueOf(here() + 1), null, s -> {
             try { go.accept(Math.max(1, Math.min(n, Integer.parseInt(s.trim()))) - 1); } catch (NumberFormatException e) { Ui.toast(this, "Type a slide number"); }
         }).setInputType(InputType.TYPE_CLASS_NUMBER);
     }
@@ -961,7 +964,7 @@ public class SlidesActivity extends Activity {
     String mime() {
         String t = "file".equals(uri.getScheme()) ? null : getContentResolver().getType(uri);
         if (t != null && !t.equals("application/octet-stream")) return t;
-        return ext.length() == 3 ? "application/vnd.ms-powerpoint" : "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        return ViewerActivity.mime("x." + ext);
     }
     void share() {
         if (!"file".equals(uri.getScheme())) { send(uri); return; }
@@ -1017,8 +1020,8 @@ public class SlidesActivity extends Activity {
         if (id == TEXT) { leave(this::asText); return; }
         if (deck == null) return;
         switch (id) {
-            case PLAY: play(pages.cur); break;
-            case PLAYSTART: play(0); break;
+            case PLAY: play(pages.cur, false); break;
+            case PLAYSTART: play(0, true); break;
             case GRID: grid(pages::goTo); break;
             case NOTES: setNotes(!notesOn); break;
             case TITLES: titles(); break;
@@ -1045,7 +1048,7 @@ public class SlidesActivity extends Activity {
     }
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null || d.getData() == null) { after = null; return; }
-        if (deck == null && rq == RQ_SAVEAS) { pend = d.getData(); return; } // started again after the app was stopped: once the slides are read, with the changes kept
+        if (deck == null) { pend = d.getData(); pendRq = rq; return; } // started again after the app was stopped: once the slides are read, with the changes kept
         result(rq, d.getData());
     }
     void result(int rq, Uri out) {
@@ -1066,8 +1069,9 @@ public class SlidesActivity extends Activity {
         if (deck != null) {
             if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_F) { find(); return true; }
             if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_P) { print(); return true; }
+            if (e.isCtrlPressed() && k == KeyEvent.KEYCODE_S && canEdit()) { act(dirty && writable ? SAVE : SAVEAS); return true; }
             switch (k) {
-                case KeyEvent.KEYCODE_F5: play(e.isShiftPressed() ? pages.cur : 0); return true; // as PowerPoint: from the start; with Shift, from this slide
+                case KeyEvent.KEYCODE_F5: play(e.isShiftPressed() ? pages.cur : 0, !e.isShiftPressed()); return true; // as PowerPoint: from the start; with Shift, from this slide
                 case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_SPACE: pages.by(pages.vh - pages.m * 2); return true;
                 case KeyEvent.KEYCODE_PAGE_UP: pages.by(-(pages.vh - pages.m * 2)); return true;
                 case KeyEvent.KEYCODE_DPAD_DOWN: pages.by(Ui.dp(this, 64)); return true;

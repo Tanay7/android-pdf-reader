@@ -110,18 +110,13 @@ final class SlideText {
         int n = at.size(); String[] px = new String[n], old = new String[n];
         for (int i = 0; i < n; i++) { px[i] = tx.substring(at.get(i)[0], at.get(i)[1]); old[i] = parse(px[i]).text(); }
         String[] nw = Word.clean(edited).split("\n", -1);
-        int m = nw.length;
         String[] put = new String[n]; boolean[] del = new boolean[n];
         @SuppressWarnings({"unchecked", "rawtypes"}) ArrayList<String>[] after = new ArrayList[n + 1];
-        int a = 0; while (a < n && a < m && old[a].equals(nw[a])) a++;
-        int b = 0; while (b < n - a && b < m - a && old[n - 1 - b].equals(nw[m - 1 - b])) b++;
-        int i0 = a, j0 = a;
-        for (int[] q : Word.same(old, a, n - b, nw, a, m - b)) {
-            int k = Math.min(q[0] - i0, q[1] - j0);
-            for (int t = 0; t < k; t++) put[i0 + t] = nw[j0 + t];
-            int to = k > 0 ? i0 + k : i0;
-            for (int j = j0 + k; j < q[1]; j++) (after[to] != null ? after[to] : (after[to] = new ArrayList<>())).add(nw[j]);
-            for (int i = i0 + k; i < q[0]; i++) del[i] = true;
+        int i0 = 0, j0 = 0;
+        for (int[] q : Word.pairs(old, nw, i -> false)) {
+            for (int j = j0; j < q[1]; j++) (after[i0] != null ? after[i0] : (after[i0] = new ArrayList<>())).add(nw[j]);
+            for (int i = i0; i < q[0]; i++) del[i] = true;
+            if (q[0] < n && !old[q[0]].equals(nw[q[1]])) put[q[0]] = nw[q[1]];
             i0 = q[0] + 1; j0 = q[1] + 1;
         }
         StringBuilder o = new StringBuilder(); int kept = 0;

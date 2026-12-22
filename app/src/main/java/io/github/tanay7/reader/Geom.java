@@ -198,10 +198,11 @@ final class Geom {
      * (DrawingML's, not a circle's: turned into the angles on the circle the ellipse is stretched from).
      */
     private void arc(Path p, RectF r, double[] cur, double wr, double hr, double st, double sw, double sx, double sy, Part part) {
+        st = Double.isFinite(st) ? st % 360 : 0; sw = Double.isNaN(sw) ? 0 : Math.max(-360, Math.min(360, sw)); // (a damaged file's: an arc is one turn at most)
         double ts = param(st, wr, hr), te = param(st + sw, wr, hr), d = te - ts, swr = Math.toRadians(sw), turn = 2 * Math.PI;
         if (Math.abs(d) < 1e-9) d = 0;
         if (swr >= 0) { while (d < -1e-9) d += turn; } else { while (d > 1e-9) d -= turn; }
-        d += Math.signum(swr) * Math.floor(Math.abs(swr) / turn + 1e-9) * turn; // whole turns
+        if (Math.abs(swr) > turn - 1e-9) d += Math.signum(swr) * turn; // a whole turn
         double ox = cur[0] - wr * Math.cos(ts), oy = cur[1] - hr * Math.sin(ts); // the ellipse's centre, in path units
         double ex = ox + wr * Math.cos(ts + d), ey = oy + hr * Math.sin(ts + d);
         if (wr * sx < 1e-6 || hr * sy < 1e-6 || d == 0) p.lineTo(x(r, ex * sx), y(r, ey * sy));
