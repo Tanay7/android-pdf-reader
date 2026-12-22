@@ -243,7 +243,7 @@ final class Sheets {
                     int[] f = Docs.element(body, 0, body.length(), "f");
                     if (f == null) continue;
                     String fa = body.substring(f[1], f[2]), t = Docs.attr(fa, "t"), fref = Docs.attr(fa, "ref"), text = f[3] < 0 ? "" : Docs.xdec(Docs.unescape(body.substring(f[3], f[4])));
-                    x.formula(row, col, text.isEmpty() ? "" : "=" + text);
+                    x.formula(row, col, text.isEmpty() ? "" : "=" + SheetSave.functions(text, true));
                     if ("shared".equals(t) && fref != null) x.lock(row, col, row, col, "shared");
                     else if (("array".equals(t) || "dataTable".equals(t)) && fref != null) { int[] q = range(fref); if (q != null && (q[0] != q[2] || q[1] != q[3])) x.lock(q[0], q[1], q[2], q[3], "array"); }
                 }
@@ -445,15 +445,15 @@ final class Sheets {
     }
     /**
      * An OpenDocument formula as Excel writes it: "of:=SUM([.A1:.B2];[$Sheet2.C3])" becomes "=SUM(A1:B2,Sheet2!C3)".
-     * Null for one this can't turn exactly: with braces, the ! and ~ operators, another file's cells, or functions
-     * OpenDocument names its own way (a formula changed here is written the way Excel writes it, so what is shown
-     * must mean the same there).
+     * Functions OpenDocument names its own way get Excel's names for them (FDIST there is F.DIST in Excel, whose FDIST
+     * is another function), as LibreOffice gives them when it saves an .xlsx file. Null for one this can't turn
+     * exactly: with braces, the ! and ~ operators, another file's cells, or functions Excel doesn't have (a formula
+     * changed here is written the way Excel writes it, so what is shown must mean the same there).
      */
     static String excel(String f) {
         int c = f.indexOf(':');
-        if (c > 0 && c < 8 && f.length() > c + 1 && f.charAt(c + 1) == '=') { boolean xl = f.startsWith("msoxl:"); f = f.substring(c + 1); if (xl) return f; } // of:, ooow:, msoxl:
+        if (c > 0 && c < 8 && f.length() > c + 1 && f.charAt(c + 1) == '=') { boolean xl = f.startsWith("msoxl:"); f = f.substring(c + 1); if (xl) return SheetSave.functions(f, true); } // of:, ooow:, msoxl:
         else if (!f.startsWith("=")) return null;
-        if (f.contains("COM.MICROSOFT.") || f.contains("ORG.OPENOFFICE.") || f.contains("ORG.LIBREOFFICE.")) return null;
         StringBuilder o = new StringBuilder(f.length());
         for (int i = 0; i < f.length(); i++) {
             char ch = f.charAt(i);
@@ -483,9 +483,26 @@ final class Sheets {
                     r.append(cell); firstPart = false;
                 }
                 o.append(r); i = e;
+            } else if (Character.isLetter(ch)) { // a function (before a bracket), or a name
+                int e = i + 1; while (e < f.length() && (Character.isLetterOrDigit(f.charAt(e)) || f.charAt(e) == '_' || f.charAt(e) == '.')) e++;
+                String n = f.substring(i, e);
+                if (e < f.length() && f.charAt(e) == '(' && (n = function(n)) == null) return null;
+                o.append(n); i = e - 1;
             } else o.append(ch == ';' ? ',' : ch);
         }
         return o.toString();
+    }
+    /** Excel's name for an OpenDocument function; null for one Excel doesn't have, or that is another function there. */
+    static String function(String n) {
+        String x = n.startsWith("COM.MICROSOFT.") ? n.substring(14) : n.startsWith("LEGACY.") ? n.substring(7) : null;
+        if (x != null) return (n.charAt(0) == 'C' ? SheetSave.NEWER.contains(x) || x.matches("CEILING|FLOOR|ISO\\.CEILING|(NETWORKDAYS|WORKDAY)\\.INTL")
+                : x.matches("CHIDIST|CHIINV|CHITEST|FDIST|FINV|NORMSDIST|NORMSINV|TDIST")) ? x : null;
+        if (n.startsWith("ORG.") || n.startsWith("IM") && SheetSave.NEWER.contains(n)) return null; // (IMTAN and the like: LibreOffice reads those only by their OpenDocument names)
+        switch (n) {
+            case "CEILING": return "CEILING.MATH"; case "FLOOR": return "FLOOR.MATH"; case "FDIST": return "F.DIST"; case "FINV": return "F.INV";
+            case "FORMULA": return "FORMULATEXT"; case "SKEWP": return "SKEW.P"; case "B": case "MULTIPLE.OPERATIONS": return null;
+            default: return n;
+        }
     }
 
     // ---------- CSV and TSV ----------

@@ -8,8 +8,9 @@ import java.util.List;
 /**
  * Excel number formats for numbers that aren't dates or times: zeros and optional digits, decimals, thousands
  * separators and scaling, percentages, scientific notation, currency and other text around the number, and separate
- * formats for negative numbers and zero. Rounds half away from zero, as Excel does. Returns null for what it doesn't
- * handle (dates, fractions, conditions), so the caller shows the number as General. Pure Java (unit-tested).
+ * formats for negative numbers and zero (an empty one shows nothing: "0;-0;;@" hides zeros). Rounds half away from
+ * zero, as Excel does. Returns null for what it doesn't handle (dates, fractions, conditions), so the caller shows the
+ * number as General. Pure Java (unit-tested).
  */
 final class NumFmt {
     private NumFmt() { }
@@ -57,15 +58,16 @@ final class NumFmt {
         String r = s == null ? null : s.apply(Math.abs(v));
         if (r == null) return null;
         r = r.trim();
-        return neg && f.length == 1 ? "-" + r : r; // one section: negative numbers get a minus sign before everything
+        return neg && f.length == 1 && s != NOTHING ? "-" + r : r; // one section: negative numbers get a minus sign before everything
     }
     /** The sections of a code (not General), read; kept, as a workbook's cells share a few codes. */
     private static Fmt[] read(String code) {
         Fmt[] f = CACHE.get(code);
         if (f == null) {
             List<String> sec = sections(code);
-            f = new Fmt[sec.size()];
-            for (int i = 0; i < f.length; i++) f[i] = general(sec.get(i).trim()) ? null : compile(sec.get(i));
+            int n = sec.size();
+            f = new Fmt[n > 1 && n <= 4 && sec.get(n - 1).indexOf('@') >= 0 ? n - 1 : n]; // the last one, with an @, is for text: "0.00;@" has one for numbers
+            for (int i = 0; i < f.length; i++) { String x = sec.get(i).trim(); f[i] = x.isEmpty() ? NOTHING : general(x) ? null : compile(sec.get(i)); }
             if (CACHE.size() > 256) CACHE.clear(); // a workbook has few codes; many files, more
             CACHE.put(code, f);
         }
@@ -131,6 +133,9 @@ final class NumFmt {
             return String.join("", out);
         }
     }
+    /** An empty section: such numbers aren't shown. */
+    private static final Fmt NOTHING = new Fmt();
+    static { NOTHING.fixed = ""; }
     /** A section read into its tokens; Fmt.none for what this doesn't handle (text, fractions, dates and times, conditions). */
     private static Fmt compile(String s) {
         Fmt f = new Fmt();

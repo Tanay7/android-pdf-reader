@@ -209,6 +209,8 @@ public class CoreTest {
         assertArrayEquals(new int[0], Core.ranges("0, 12", 10));                                 // nothing inside the document
         assertArrayEquals(new int[0], Core.ranges("x", 10));
         assertArrayEquals(new int[]{9}, Core.ranges(" 10 ,, ", 10));
+        assertArrayEquals(new int[0], Core.ranges("12-", 10));                                   // from past the end: none (not the last page)
+        assertArrayEquals(new int[]{9}, Core.ranges("10-", 10));
     }
 
     @Test public void inkBoundsAndUniformTrim() {

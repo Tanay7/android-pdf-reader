@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.function.LongConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -93,11 +94,13 @@ final class SheetSave {
     static String text(String v) { return v.length() > 1 && v.charAt(0) == '\'' ? v.substring(1) : v; }
     /**
      * What is wrong with a formula typed, or null: Excel asks to repair a workbook that holds a formula it can't
-     * read, so brackets and quotes left open, and a formula that ends in an operator, are not saved. (Whether its
-     * functions exist and its cells make sense, Excel and LibreOffice say when they calculate it.)
+     * read, so brackets and quotes left open, operators with nothing on one side, arguments parted by ";" (which
+     * Excel shows in some languages, but never writes into a file) and formulas longer than Excel takes are not
+     * saved. (Whether its functions exist and its cells make sense, Excel and LibreOffice say when they calculate it.)
      */
     static String formulaProblem(String v) {
-        int depth = 0; char last = 0;
+        if (v.length() > 8193) return "it is longer than 8,192 characters"; // (v: with its =)
+        int depth = 0, braces = 0; char last = 0;
         for (int i = 1; i < v.length(); i++) {
             char c = v.charAt(i);
             if (c == '"' || c == '\'') { // text, or a sheet's name: to its closing quote (a doubled quote is a quote)
@@ -105,14 +108,62 @@ final class SheetSave {
                 while (true) { e = v.indexOf(c, e); if (e < 0) return c == '"' ? "a quote (\") is not closed" : "a quote (') is not closed"; if (e + 1 < v.length() && v.charAt(e + 1) == c) e += 2; else break; }
                 i = e; last = c; continue;
             }
+            if (c == '[') { // a table's column or another workbook: a name of any characters, to its closing bracket
+                i = bracket(v, i); last = ']';
+                if (i < 0) return "a bracket is not closed";
+                continue;
+            }
+            if (Character.isWhitespace(c)) continue;
             if (c == '(' || c == '{') depth++;
             else if ((c == ')' || c == '}') && --depth < 0) return "a bracket is closed that was not opened";
-            if (!Character.isWhitespace(c)) last = c;
+            if (c == '{') braces++; else if (c == '}') braces--;
+            if (c == ';' && braces <= 0) return "put a comma between the parts, not “;”";
+            boolean op = "+-*/^&=<>:".indexOf(last) >= 0, pair = last == '<' && (c == '=' || c == '>') || last == '>' && c == '='; // <=, <> and >= are one operator
+            if ("*/^&=<>:".indexOf(c) >= 0 && !pair && (last == 0 || op || "(,{;".indexOf(last) >= 0)) return "there is nothing before “" + c + "”";
+            if ((c == ')' || c == ',' || c == '}') && op) return "there is nothing after “" + last + "”";
+            last = c;
         }
         if (depth > 0) return "a bracket is not closed";
         if (last == 0) return "it is empty";
-        if ("+-*/^&=<>,;(".indexOf(last) >= 0) return "it ends in “" + last + "”";
+        if ("+-*/^&=<>:,;(".indexOf(last) >= 0) return "it ends in “" + last + "”";
         return null;
+    }
+    /** Where the [ at i closes: brackets in it nest, and ' keeps the character after it (as in Table1[It''s]). -1: nowhere. */
+    static int bracket(String v, int i) {
+        for (int b = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '\'') i++; else if (c == '[') b++; else if (c == ']' && --b == 0) return i;
+        }
+        return -1;
+    }
+    /**
+     * The functions Excel got after 2007 which a file holds under another name (with "_xlfn." before it): under their
+     * own, Excel and LibreOffice show #NAME?. (LET and LAMBDA aren't here: their variables have such names too.)
+     */
+    static final Set<String> NEWER = Set.of(("ACOT ACOTH AGGREGATE ARABIC BASE BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE BINOM.INV BITAND BITLSHIFT BITOR BITRSHIFT BITXOR "
+            + "CEILING.MATH CEILING.PRECISE CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST CHOOSECOLS CHOOSEROWS COMBINA CONCAT CONFIDENCE.NORM CONFIDENCE.T COT COTH COVARIANCE.P COVARIANCE.S CSC CSCH "
+            + "DAYS DECIMAL DROP ERF.PRECISE ERFC.PRECISE EXPAND EXPON.DIST F.DIST F.DIST.RT F.INV F.INV.RT F.TEST FILTER FLOOR.MATH FLOOR.PRECISE FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT FORECAST.LINEAR FORMULATEXT "
+            + "GAMMA GAMMA.DIST GAMMA.INV GAMMALN.PRECISE GAUSS HSTACK HYPGEOM.DIST IFNA IFS IMCOSH IMCOT IMCSC IMCSCH IMSEC IMSECH IMSINH IMTAN ISFORMULA ISOWEEKNUM LOGNORM.DIST LOGNORM.INV "
+            + "MAXIFS MINIFS MODE.MULT MODE.SNGL MUNIT NEGBINOM.DIST NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV NUMBERVALUE PDURATION PERCENTILE.EXC PERCENTILE.INC PERCENTRANK.EXC PERCENTRANK.INC PERMUTATIONA PHI POISSON.DIST "
+            + "QUARTILE.EXC QUARTILE.INC RANDARRAY RANK.AVG RANK.EQ RRI SEC SECH SEQUENCE SHEET SHEETS SKEW.P SORT SORTBY STDEV.P STDEV.S SWITCH T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TAKE TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT TOCOL TOROW "
+            + "UNICHAR UNICODE UNIQUE VAR.P VAR.S VSTACK WEIBULL.DIST WRAPCOLS WRAPROWS XLOOKUP XMATCH XOR Z.TEST").split(" "));
+    /** A formula (with or without its =) with the newer functions under the names a file holds them by; or, with shown, one from a file with them as they are typed. */
+    static String functions(String f, boolean shown) {
+        if (shown && f.indexOf("_xlfn.") < 0) return f;
+        StringBuilder o = new StringBuilder(f.length() + 16);
+        for (int i = 0, n = f.length(); i < n; ) {
+            char c = f.charAt(i); int e = i + 1;
+            if (c == '"' || c == '\'') { while (e < n && f.charAt(e) != c) e++; e = Math.min(n, e + 1); } // text or a sheet's name, as it is (a doubled quote: two in a row)
+            else if (c == '[') { int b = bracket(f, i); e = b < 0 ? n : b + 1; }
+            else if (Character.isLetterOrDigit(c) || c == '_' || c == '.') {
+                while (e < n && (Character.isLetterOrDigit(f.charAt(e)) || f.charAt(e) == '_' || f.charAt(e) == '.')) e++;
+                String name = f.substring(i, e), bare = shown ? name.replaceFirst("^_xlfn\\.(_xlws\\.)?", "") : name, up = bare.toUpperCase(Locale.ROOT);
+                if (e < n && f.charAt(e) == '(' && NEWER.contains(up)) name = shown ? bare : "_xlfn." + (up.equals("FILTER") || up.equals("SORT") ? "_xlws." : "") + up;
+                o.append(name); i = e; continue;
+            }
+            o.append(f, i, e); i = e;
+        }
+        return o.toString();
     }
     /** A number typed (1,234.5 or +1e3) as XML numbers are written: no grouping, no plus sign, no trailing zeros after the point. */
     static String number(String v) { return plain(new BigDecimal(v.replace(",", "").replace("+", ""))); }
@@ -368,7 +419,7 @@ final class SheetSave {
         String end = "</" + pre + "c>";
         switch (k) {
             case 'e': return sa == null || sa.equals("0") ? "" : o.append("/>").toString(); // its style stays
-            case 'f': return o.append("><").append(pre).append("f>").append(ooxml(v.substring(1))).append("</").append(pre).append("f>").append(end).toString();
+            case 'f': return o.append("><").append(pre).append("f>").append(ooxml(functions(v.substring(1), false))).append("</").append(pre).append("f>").append(end).toString();
             case 'b': return o.append(" t=\"b\"><").append(pre).append("v>").append(v.equalsIgnoreCase("TRUE") ? 1 : 0).append("</").append(pre).append("v>").append(end).toString();
             default:
                 if (num != null) return o.append("><").append(pre).append("v>").append(num).append("</").append(pre).append("v>").append(end).toString();
@@ -466,7 +517,7 @@ final class SheetSave {
                         else if (close && tables == 1) { tail(); tables--; ed = null; }
                         else if (close) tables--;
                         break;
-                    case "table:named-expressions": if (!close && tables == 1) tail(); break; // after the rows: new rows go before it
+                    case "table:named-expressions": case "calcext:conditional-formats": case "calcext:sparkline-groups": if (!close && tables == 1) tail(); break; // after the rows: new rows go before it
                     case "table:table-row":
                         if (tables != 1 || ed == null || close) break;
                         int rep = Math.max(1, Docs.toInt(Docs.attr(a, "table:number-rows-repeated"), 1));
@@ -576,7 +627,7 @@ final class SheetSave {
         char k = kind(v);
         switch (k) {
             case 'e': return keep.isEmpty() ? o.append("/>").toString() : o.append('>').append(keep).append("</table:table-cell>").toString();
-            case 'f': return o.append(" table:formula=\"").append(xml("msoxl:" + v, true)).append("\">").append(keep).append("</table:table-cell>").toString();
+            case 'f': return o.append(" table:formula=\"").append(xml("msoxl:" + functions(v, false), true)).append("\">").append(keep).append("</table:table-cell>").toString();
             case 'n': // an amount of money stays one
                 if ("currency".equals(Docs.attr(attrs, "office:value-type"))) o.append(" office:value-type=\"currency\"").append(cur == null ? "" : " office:currency=\"" + xml(cur, true) + "\"");
                 else o.append(" office:value-type=\"float\"");
@@ -646,7 +697,8 @@ final class SheetSave {
     static boolean same(String v, String got, boolean d1904) {
         char k = kind(v);
         if (k == 'e') return got.isEmpty();
-        if (got.equals(text(v))) return true; // text, a formula, or what a cell kept as text
+        if (k == 'f') return got.equals(functions(functions(v, false), true)); // (a newer function's name: in capitals)
+        if (got.equals(text(v))) return true; // text, or what a cell kept as text
         if (k == 'b') return got.equalsIgnoreCase(v);
         String want = k == 'n' ? number(v) : k == 'p' ? percent(v) : k == 'd' || k == 't' ? serial(v, d1904) : null;
         if (want == null) return false;
@@ -686,12 +738,12 @@ final class SheetSave {
     }
     /**
      * Checks a saved OpenDocument sheet or CSV file, read back as the grid shows it: every change is there as typed
-     * (in a sheet: TRUE and FALSE in capitals, text without the apostrophe that made it text).
+     * (in a sheet: TRUE, FALSE and newer functions' names in capitals, text without the apostrophe that made it text).
      */
     static void verifyShown(Sheets.Table back, NavigableMap<Long, String> ed, boolean csv) throws IOException {
         for (Map.Entry<Long, String> e : ed.entrySet()) {
             String v = e.getValue(), got = back.cell(row(e.getKey()), col(e.getKey()));
-            String want = csv ? v : kind(v) == 'b' ? v.toUpperCase(Locale.ROOT) : text(v);
+            String want = csv ? v : kind(v) == 'b' ? v.toUpperCase(Locale.ROOT) : kind(v) == 'f' ? functions(functions(v, false), true) : text(v);
             if (!got.equals(want)) throw new IOException("the saved file doesn't hold " + Sheets.colName(col(e.getKey())) + (row(e.getKey()) + 1) + " as typed");
         }
     }

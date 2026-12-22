@@ -874,7 +874,7 @@ final class Docs {
         String t = attr(a, "t");
         if ("inlineStr".equals(t)) return runs(body);
         String raw = inner(body, "v");
-        if (raw == null) { String f = inner(body, "f"); return f != null ? "=" + xdec(unescape(f)) : ""; } // a formula not yet calculated: itself
+        if (raw == null) { String f = inner(body, "f"); return f != null ? "=" + SheetSave.functions(xdec(unescape(f)), true) : ""; } // a formula not yet calculated: itself
         String v = unescape(raw);
         if ("s".equals(t)) { int i = toInt(v, -1); return i >= 0 && i < ss.size() ? ss.get(i) : ""; }
         if ("b".equals(t)) return v.trim().equals("1") ? "TRUE" : "FALSE";
@@ -933,7 +933,6 @@ final class Docs {
         while (e.find()) { o.append(b, last, e.start()).append((char) Integer.parseInt(e.group(1), 16)); last = e.end(); }
         return o.append(b, last, b.length()).toString();
     }
-    /** For each cell style (xf) of xl/styles.xml: 0 a number or text, 1 a date, 2 a time, 3 a date and time. */
     /** A workbook's cell styles, by style index: whether each shows a date or time (see fmtKind), and its number format code. */
     static final class Styles {
         static final Styles NONE = new Styles(new int[0], new String[0]);

@@ -38,7 +38,7 @@ public class ArchiveActivity extends Activity {
     Uri uri; String name = ""; File local, work; boolean copied, keep; final android.os.ParcelFileDescriptor[] held = {null}; // held: the archive read in place
     ZipFile zip; RandomAccessFile tar;
     final List<Object[]> entries = new ArrayList<>(); // {name, size, ZipEntry or tar data offset}
-    Object[] saving; ListView lv; TextView empty; int[] t;
+    Object[] saving; boolean opening; ListView lv; TextView empty; int[] t;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -123,7 +123,7 @@ public class ArchiveActivity extends Activity {
             } else throw new IOException("this isn't an archive this app can open (ZIP, tar or gzip)");
             l.sort((a, c) -> Archives.natural((String) a[0], (String) c[0]));
             runOnUiThread(() -> {
-                if (isDestroyed()) { try { if (zip != null) zip.close(); if (tar != null) tar.close(); if (held[0] != null) held[0].close(); } catch (IOException ignored) { } return; } // closed while loading
+                if (isDestroyed()) { closeFiles(); return; } // closed while loading
                 entries.addAll(l);
                 ((BaseAdapter) lv.getAdapter()).notifyDataSetChanged();
                 empty.setText("This archive is empty.");
@@ -132,9 +132,10 @@ public class ArchiveActivity extends Activity {
             });
         } catch (Exception | OutOfMemoryError e) {
             String m = msg(e); // Java refuses an archive with encrypted entries as it opens it
-            runOnUiThread(() -> { Ui.toast(this, "Can't open: " + m); finish(); });
+            runOnUiThread(() -> { if (isDestroyed()) { closeFiles(); return; } Ui.toast(this, "Can't open: " + m); finish(); });
         }
     }
+    void closeFiles() { try { if (zip != null) zip.close(); if (tar != null) tar.close(); if (held[0] != null) held[0].close(); } catch (IOException ignored) { } }
     void list(List<Object[]> l) {
         for (Enumeration<? extends ZipEntry> en = zip.entries(); en.hasMoreElements(); ) {
             ZipEntry e = en.nextElement();
@@ -153,18 +154,21 @@ public class ArchiveActivity extends Activity {
     InputStream stream(Object[] e) throws IOException {
         return zip != null ? zip.getInputStream((ZipEntry) e[2]) : Archives.part(tar, (Long) e[2], (Long) e[1]);
     }
-    /** Unpacks one file into the cache and opens it with the viewer for its type. */
+    /** Unpacks one file into the cache and opens it with the viewer for its type; one at a time (a second tap while a large one unpacks: nothing). */
     void open(Object[] e) {
+        if (opening) return;
+        opening = true;
+        if ((Long) e[1] > 20 << 20) Ui.toast(this, "Unpacking…");
         new Thread(() -> {
             try {
                 File dir = new File(work, "open"); dir.mkdirs();
                 File f = new File(dir, Archives.safeName((String) e[0]));
                 try (InputStream in = stream(e); OutputStream os = new FileOutputStream(f)) { in.transferTo(os); }
-                runOnUiThread(() -> startActivity(MainActivity.viewer(this, Uri.fromFile(f), f.getName()).putExtra("temp", true)));
-            } catch (Exception | OutOfMemoryError x) { String m = msg(x); runOnUiThread(() -> Ui.toast(this, "Can't open: " + m)); }
+                runOnUiThread(() -> { opening = false; if (!Ui.gone(this)) startActivity(MainActivity.viewer(this, Uri.fromFile(f), f.getName()).putExtra("temp", true)); });
+            } catch (Exception | OutOfMemoryError x) { String m = msg(x); runOnUiThread(() -> { opening = false; if (!Ui.gone(this)) Ui.toast(this, "Can't open: " + m); }); }
         }).start();
     }
-    static String msg(Throwable x) { String m = String.valueOf(x.getMessage()); return m.toLowerCase(java.util.Locale.ROOT).contains("encrypt") ? "this archive is password-protected" : m; }
+    static String msg(Throwable x) { String m = Ui.why(x); return m.toLowerCase(java.util.Locale.ROOT).contains("encrypt") ? "this archive is password-protected" : m; }
 
     @Override public boolean onCreateOptionsMenu(Menu m) {
         if (!entries.isEmpty()) ViewerActivity.item(m, ALL, "Extract all to a folder…", false);
@@ -178,12 +182,15 @@ public class ArchiveActivity extends Activity {
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
         if (rs != RESULT_OK || d == null || d.getData() == null) return;
         Uri out = d.getData();
-        if (rq == RQ_SAVE && saving != null) {
+        if (rq == RQ_ALL && entries.isEmpty() || rq == RQ_SAVE && saving == null) { // the app was stopped while the system's screen was open, and has started again
+            Ui.toast(this, "Not saved: please try again once the archive shows");
+            if (rq == RQ_SAVE) new Thread(() -> Ui.dropEmpty(getContentResolver(), out)).start();
+        } else if (rq == RQ_SAVE) {
             Object[] e = saving;
             new Thread(() -> {
                 String err = null;
                 if (Ui.sameFile(this, uri, null, out)) { runOnUiThread(() -> Ui.toast(this, "That is the archive that is open here: save under another name")); return; } // (read while it is written)
-                try (InputStream in = stream(e); Ui.Out os = Ui.saveAs(getContentResolver(), out)) { in.transferTo(os); os.done(); } catch (Exception x) { err = msg(x); }
+                try (InputStream in = stream(e); Ui.Out os = Ui.saveAs(getContentResolver(), out)) { in.transferTo(os); os.done(); } catch (Exception | OutOfMemoryError x) { err = msg(x); }
                 if (err != null) Ui.dropEmpty(getContentResolver(), out); // (a file that was there before, and was not written to, stays)
                 String m = err == null ? "Saved" : "Save failed: " + err;
                 runOnUiThread(() -> Ui.toast(this, m));
@@ -225,7 +232,7 @@ public class ArchiveActivity extends Activity {
     }
     @Override protected void onDestroy() {
         super.onDestroy();
-        try { if (zip != null) zip.close(); if (tar != null) tar.close(); if (held[0] != null) held[0].close(); } catch (IOException ignored) { }
+        closeFiles();
         if (isFinishing() && !keep) new Thread(() -> delete(work)).start(); // the unpacked copies (open viewers keep what they already read)
     }
     static void delete(File f) { File[] l = f.listFiles(); if (l != null) for (File c : l) delete(c); f.delete(); }

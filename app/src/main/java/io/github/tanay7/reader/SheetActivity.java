@@ -90,6 +90,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
 
     Uri uri; String name, ext, query, busy, count; int[] th, want; boolean inRecents, restored, writable, saving, leaving;
     volatile String kind = "", utf16, base = ""; // what the file is (set while it is read, in the background); a UTF-16 CSV file's byte order; base: the file's size and date when it was read (see stamp)
+    Uri saveTo; // where Save as goes, picked in the system's screen, once the file is read (the app had been stopped meanwhile)
     File rescue; // the whole file with its changes, kept when writing it over the original failed part-way
     File work, src, side; int gen; final ParcelFileDescriptor[] held = {null}; // work: the sheets' cell files ("v" + gen); src and held: the file read in place
     final List<Sheets.Sheet> sheets = new ArrayList<>(); int cur = -1;
@@ -194,6 +195,8 @@ public class SheetActivity extends Activity implements SheetView.Host {
             else grid.freezeTop = sheets.get(0).csv; // a CSV file's first row is almost always its column names
             if (o != null) restoreEdits(o);
             showSheet(s, o == null ? 0 : o.optInt("row"), o == null ? 0 : o.optInt("col"));
+            Uri to = saveTo; saveTo = null;
+            if (to != null && !Ui.gone(this)) saveAs(to);
         });
     }
     boolean csvKind() { return kind.equals("csv") || kind.equals("tsv") || kind.equals("txt"); } // "txt": an old Excel name on text (web sites export tab-separated text so)
@@ -649,7 +652,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
     void replace(File f) throws IOException {
         if ("file".equals(uri.getScheme())) {
             File dst = new File(uri.getPath()), next = new File(dst.getParentFile(), "." + dst.getName() + ".saving");
-            try { try (InputStream in = new FileInputStream(f); OutputStream o = new FileOutputStream(next)) { in.transferTo(o); } }
+            try { try (InputStream in = new FileInputStream(f); FileOutputStream o = new FileOutputStream(next)) { in.transferTo(o); o.getFD().sync(); } } // on the storage itself before it takes the original's place
             catch (IOException | RuntimeException e) { next.delete(); throw e; }
             if (!next.renameTo(dst)) { next.delete(); throw new IOException("the file could not be replaced"); }
         } else copy(f, uri, false);
@@ -814,6 +817,10 @@ public class SheetActivity extends Activity implements SheetView.Host {
             Ui.dropEmpty(getContentResolver(), out);
             return;
         }
+        if (table == null) { saveTo = out; return; } // started again after the app was stopped: once the file is read, with the changes kept
+        saveAs(out);
+    }
+    void saveAs(Uri out) {
         if (changes() > 0 || rescue != null) { save(out); return; }
         Uri from = uri;
         new Thread(() -> {
@@ -896,6 +903,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
     @Override protected void onDestroy() {
         super.onDestroy();
         closed = true; job++;
+        if (saveTo != null && isFinishing()) { Uri to = saveTo; android.content.ContentResolver r = getContentResolver(); new Thread(() -> Ui.dropEmpty(r, to)).start(); } // the file could not be read: nothing to save there
         if (table != null) table.close();
         if (held[0] != null) try { held[0].close(); } catch (IOException ignored) { }
         if (isFinishing()) { // gone for good: its folder goes (after a save still running; a restarted screen finds it again)

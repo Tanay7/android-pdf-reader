@@ -97,6 +97,8 @@ public class BigFileTest {
         Object[] first = res.get(0);
         assertEquals(newlines(t.substring(0, t.indexOf("line 4\n"))), first[2]);
         assertEquals("line 4", ((String) first[3]).trim());
+        List<Object[]> over = b.results("\nline 7", 3, never::get, null); // what is looked for may begin with a line break (a paste)
+        assertEquals(3, over.size()); assertEquals("line 7", every0(b, over.get(0)).trim());
         String every = all(b); long[] old = {0, 5, every.length() - 1, b.chunk(0).length(), b.chunk(0).length() - 1}; // char offsets earlier versions saved
         long[] conv = b.chunksOfChars(old);
         assertArrayEquals(new long[]{0, 0, b.start(b.count() - 1), b.start(1), 0}, conv);
@@ -105,6 +107,8 @@ public class BigFileTest {
         b.close();
         assertEquals("", b.chunk(0)); // closed: nothing is read any more
     }
+    /** The seven characters at a match. */
+    static String every0(BigFile b, Object[] m) { return b.chunk((Integer) m[0]).substring((Integer) m[1], (Integer) m[1] + 7); }
     static final class BooleanHolder { volatile boolean v; boolean get() { return v; } }
 
     @Test public void fastScanFindsWhatCoreScanFinds() {

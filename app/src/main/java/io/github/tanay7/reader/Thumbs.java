@@ -84,8 +84,6 @@ final class Thumbs {
     private static final AtomicBoolean PRUNED = new AtomicBoolean();
     static { POOL.allowCoreThreadTimeOut(true); }
 
-    static int dp(Context c, float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
-
     /** Shows s's thumbnail on a card (left of its text): at once if it is known, else its type tile while it is made. null: none. */
     static void bind(TextView tv, Src s) {
         String old = BOUND.put(tv, s == null ? null : s.key);
@@ -93,10 +91,10 @@ final class Thumbs {
         if (s == null) { tv.setCompoundDrawablesRelative(null, null, null, null); return; }
         WANTED.merge(s.key, 1, Integer::sum);
         Context c = tv.getContext();
-        int w = dp(c, 52), h = dp(c, 64);
-        tv.setCompoundDrawablePadding(dp(c, 14));
+        int w = Ui.dp(c, 52), h = Ui.dp(c, 64);
+        tv.setCompoundDrawablePadding(Ui.dp(c, 14));
         Bitmap b = MEM.get(s.key);
-        tv.setCompoundDrawablesRelative(b != null ? new Pic(b, dp(c, 6), dp(c, 1)) : tile(c, s, w, h), null, null, null);
+        tv.setCompoundDrawablesRelative(b != null ? new Pic(b, Ui.dp(c, 6), Ui.dp(c, 1)) : tile(c, s, w, h), null, null, null);
         if (b != null || s.dir || NONE.contains(s.key) || !PENDING.add(s.key)) return;
         Context app = c.getApplicationContext();
         POOL.execute(() -> run(app, s, w, h));
@@ -126,7 +124,7 @@ final class Thumbs {
         Bitmap fb = b; MEM.put(s.key, fb);
         MAIN.post(() -> {
             for (Map.Entry<TextView, String> e : BOUND.entrySet())
-                if (s.key.equals(e.getValue())) { Context x = e.getKey().getContext(); e.getKey().setCompoundDrawablesRelative(new Pic(fb, dp(x, 6), dp(x, 1)), null, null, null); }
+                if (s.key.equals(e.getValue())) { Context x = e.getKey().getContext(); e.getKey().setCompoundDrawablesRelative(new Pic(fb, Ui.dp(x, 6), Ui.dp(x, 1)), null, null, null); }
         });
     }
     /** The cache folder stays under 40 MB: the oldest thumbnails go first. */
@@ -343,7 +341,7 @@ final class Thumbs {
     // ---------- the drawables on the cards ----------
     /** The coloured tile of a file type, with its extension (or a folder). */
     static Drawable tile(Context c, Src s, int w, int h) {
-        if (s.dir) return new Tile(0x22808080, "📁", w, h, dp(c, 6));
+        if (s.dir) return new Tile(0x22808080, "📁", w, h, Ui.dp(c, 6));
         String n = s.name.toLowerCase(Locale.ROOT), ext = n.endsWith(".fb2.zip") ? "fb2" : n.lastIndexOf('.') > 0 ? n.substring(n.lastIndexOf('.') + 1) : "";
         int color;
         switch (MainActivity.kind(s.name)) {
@@ -354,7 +352,7 @@ final class Thumbs {
             case "TEXT": color = 0xFF546E7A; break; default: color = 0xFF757575;
         }
         String label = ext.isEmpty() ? "FILE" : ext.substring(0, Math.min(4, ext.length())).toUpperCase(Locale.ROOT);
-        return new Tile(color, label, w, h, dp(c, 6));
+        return new Tile(color, label, w, h, Ui.dp(c, 6));
     }
     static final class Tile extends Drawable {
         final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG), fg = new Paint(Paint.ANTI_ALIAS_FLAG); final String label; final int w, h; final float r;

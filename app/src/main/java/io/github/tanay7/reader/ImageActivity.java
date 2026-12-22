@@ -9,6 +9,7 @@ import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.ImageDecoder;
 import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -39,7 +40,7 @@ import java.util.function.IntConsumer;
 public class ImageActivity extends Activity {
     static final int RQ_SAVE = 1, RQ_PDF = 2, PREV = 1, NEXT = 2, TURN = 3, INFO = 4, SAVEAS = 5, PDF = 6, SHARE = 7, EDIT = 8, STUDIO = 9, GALLERY = 10;
     final ArrayList<Uri> list = new ArrayList<>();
-    int at, w0, h0; Uri uri; String name = ""; Pic pv; boolean focus;
+    volatile int at; int w0, h0; volatile Uri uri; String name = ""; Pic pv; boolean focus;
     java.util.zip.ZipFile comic; final ArrayList<String> pages = new ArrayList<>(); File comicCopy; // a comic book and its pages
     final android.os.ParcelFileDescriptor[] comicFd = {null}; // a comic book read in place
 
@@ -52,6 +53,7 @@ public class ImageActivity extends Activity {
         if (l != null && !l.isEmpty()) { list.addAll(l); at = Math.max(0, Math.min(l.size() - 1, in.getIntExtra("at", 0))); }
         else if (u != null) list.add(u);
         if (list.isEmpty()) { finish(); return; }
+        if (b != null) at = Math.max(0, b.getInt("at")); // the screen was started again: the picture (or page) that was shown, which Save as may be waiting for
         boolean book = list.size() == 1 && (Ui.name(this, list.get(0)).toLowerCase(Locale.ROOT).endsWith(".cbz") || String.valueOf(in.getType()).matches("application/(vnd\\.comicbook\\+zip|x-cbz)"));
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
         pv = new Pic(this);
@@ -60,8 +62,9 @@ public class ImageActivity extends Activity {
         pv.swipe = d -> show(at + d);
         FrameLayout f = new FrameLayout(this); f.addView(pv);
         Ui.content(this, f);
-        if (book) openComic(list.get(0)); else show(at);
+        if (book) openComic(list.get(0)); else { at = Math.min(at, list.size() - 1); show(at); }
     }
+    @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); o.putInt("at", at); }
     int count() { return comic != null ? pages.size() : list.size(); }
     /** A comic book: a local copy for random access (unless it is a local file), then its pictures in natural order. */
     void openComic(Uri u) {
@@ -86,17 +89,20 @@ public class ImageActivity extends Activity {
                     } catch (IllegalArgumentException | java.util.zip.ZipException e) { if (z != null) z.close(); z = null; ps.clear(); if (cs != java.nio.charset.StandardCharsets.UTF_8) throw e; }
                 ps.sort(Archives::natural);
                 if (ps.isEmpty()) err = "there are no pictures in it";
-            } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
             String fe = err; java.util.zip.ZipFile fz = z;
             runOnUiThread(() -> {
                 if (isDestroyed()) { try { if (fz != null) fz.close(); if (comicFd[0] != null) comicFd[0].close(); } catch (Exception ignored) { } return; }
-                if (fe != null) { Ui.toast(this, "Can't open this comic book: " + fe); finish(); return; }
+                if (fe != null) { if (fz != null) try { fz.close(); } catch (java.io.IOException ignored) { } Ui.toast(this, "Can't open this comic book: " + fe); finish(); return; }
                 comic = fz; pages.addAll(ps);
-                show(0);
+                show(Math.min(at, ps.size() - 1));
             });
         }, "comic").start();
     }
-    /** Decodes picture i off the main thread; very large photos are read at a reduced size (at most ~24 megapixels). */
+    /**
+     * Decodes picture i off the main thread, one at a time (a picture passed by quickly isn't decoded at all); very
+     * large photos are read at a reduced size (see decode).
+     */
     void show(int i) {
         if (i < 0 || i >= count()) return;
         at = i;
@@ -106,25 +112,33 @@ public class ImageActivity extends Activity {
         Uri u = uri; java.util.zip.ZipFile z = comic; String page = z != null ? pages.get(i) : null;
         new Thread(() -> {
             Drawable d = null; String err = null; int[] wh = {0, 0};
-            try {
-                ImageDecoder.Source s;
-                if (z == null) s = ImageDecoder.createSource(getContentResolver(), u);
-                else try (InputStream in = z.getInputStream(z.getEntry(page))) { s = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(in.readAllBytes())); } // a page of the comic book
-                d = ImageDecoder.decodeDrawable(s, (dec, info, src) -> {
-                    wh[0] = info.getSize().getWidth(); wh[1] = info.getSize().getHeight();
-                    int ss = 1; while ((long) wh[0] * wh[1] / ((long) ss * ss) > 24_000_000L) ss *= 2;
-                    dec.setTargetSampleSize(ss);
-                    dec.setOnPartialImageListener(e -> true); // a damaged file shows what could be read
-                });
-            } catch (Exception | OutOfMemoryError e) { err = e.getMessage(); }
+            synchronized (list) {
+                if (isDestroyed() || u != uri || at != i) return; // another picture was asked for meanwhile
+                try {
+                    ImageDecoder.Source s;
+                    if (z == null) s = ImageDecoder.createSource(getContentResolver(), u);
+                    else try (InputStream in = z.getInputStream(z.getEntry(page))) { s = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(in.readAllBytes())); } // a page of the comic book
+                    d = decode(s, wh, 24_000_000L);
+                    if (d instanceof BitmapDrawable && ((BitmapDrawable) d).getBitmap().getByteCount() > 100 << 20) d = decode(s, wh, 12_000_000L); // 16 bits a colour: twice the memory, more than Android draws
+                } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            }
             Drawable fd = d; String fe = err;
             runOnUiThread(() -> {
                 if (isDestroyed() || u != uri || at != i) return;
                 w0 = wh[0]; h0 = wh[1];
                 pv.set(fd);
-                if (fd == null) Ui.toast(this, "Can't show this picture" + (fe == null ? "" : ": " + fe));
+                if (fd == null) Ui.toast(this, "Can't show this picture: " + fe);
             });
         }, "picture").start();
+    }
+    /** A picture in at most max pixels (halved in size until it fits); wh gets its full size. */
+    static Drawable decode(ImageDecoder.Source s, int[] wh, long max) throws java.io.IOException {
+        return ImageDecoder.decodeDrawable(s, (dec, info, src) -> {
+            wh[0] = info.getSize().getWidth(); wh[1] = info.getSize().getHeight();
+            int ss = 1; while ((long) wh[0] * wh[1] / ((long) ss * ss) > max) ss *= 2;
+            dec.setTargetSampleSize(ss);
+            dec.setOnPartialImageListener(e -> true); // a damaged file shows what could be read
+        });
     }
     void setFocus(boolean on) {
         focus = on;
@@ -193,7 +207,7 @@ public class ImageActivity extends Activity {
                 if (rq == RQ_SAVE) try (InputStream in = getContentResolver().openInputStream(src)) { in.transferTo(os); } // byte-for-byte copy
                 else if (PdfLite.imagesPdf(1, i -> MainActivity.jpeg(this, src), os) == 0) err = "the picture could not be read";
                 if (err == null) os.done();
-            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
             if (err != null) Ui.dropEmpty(getContentResolver(), out); // no empty file left behind (one that was there before, and was not written to, stays)
             String m = err == null ? "Saved" : "Save failed: " + err;
             runOnUiThread(() -> Ui.toast(this, m));

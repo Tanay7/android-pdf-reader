@@ -65,6 +65,42 @@ public class ArchivesTest {
         assertEquals(List.of("cover.jpg", "img 99999999999999999999", "img 100000000000000000000", "page 1.jpg", "page 2.jpg", "page 02a.jpg", "Page 3.jpg", "page 10.jpg"), l);
     }
 
+    @Test public void naturalOrderIsOneOrderWhateverTheDigits() {
+        String[] parts = {"", "1", "2", "10", "010", "\u0661\u0660", "\u0663", "a", "Z", "/", ":", "-", "\u0e53", "\u7b2c"}; // digits of other scripts too
+        List<String> all = new ArrayList<>();
+        for (String a : parts) for (String b : parts) for (String c : new String[]{"", "x", "5"}) all.add(a + b + c);
+        for (String a : all) for (String b : all) {
+            int ab = Archives.natural(a, b);
+            assertEquals(a + " " + b, Integer.signum(ab), -Integer.signum(Archives.natural(b, a)));
+            for (int i = 0; i < all.size(); i += 7) if (ab <= 0 && Archives.natural(b, all.get(i)) <= 0) assertTrue(a + " " + b + " " + all.get(i), Archives.natural(a, all.get(i)) <= 0);
+        }
+        assertTrue(Archives.natural("page \u0662", "page \u0661\u0660") < 0); // 2 before 10 there too
+        assertEquals(0, Archives.natural("a01", "a1"));
+    }
+
+    /** One tar header: name, type and size (in octal digits, or as a binary number), with the ustar mark. */
+    static byte[] head(String name, char type, long size, boolean octal) {
+        byte[] h = new byte[512], n = name.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(n, 0, h, 0, n.length); h[156] = (byte) type;
+        if (octal) System.arraycopy(String.format("%011o", size).getBytes(StandardCharsets.US_ASCII), 0, h, 124, 11);
+        else { h[124] = (byte) 0x80; for (int i = 0; i < 8; i++) h[135 - i] = (byte) (size >>> 8 * i); }
+        System.arraycopy("ustar".getBytes(StandardCharsets.US_ASCII), 0, h, 257, 5);
+        return h;
+    }
+    static byte[] pad(String s) { byte[] b = s.getBytes(StandardCharsets.UTF_8); return Arrays.copyOf(b, (b.length + 511) / 512 * 512); }
+    static List<Object[]> tar(byte[]... parts) throws IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); for (byte[] p : parts) o.write(p);
+        File f = File.createTempFile("made", ".tar"); f.deleteOnExit(); Files.write(f.toPath(), o.toByteArray());
+        try (RandomAccessFile r = new RandomAccessFile(f, "r")) { return Archives.tar(r); }
+    }
+    @Test public void tarSizesFromExtendedHeadersAndOnesThatCantBe() throws IOException {
+        // a file whose size its own header can't hold (over 8 GB: 0 there) has it in the extended header before it
+        List<Object[]> l = tar(head("x", 'x', 13, true), pad("13 size=700\n"), head("big.bin", '0', 0, true), new byte[1024], head("after.txt", '0', 3, true), pad("abc"), new byte[1024]);
+        assertEquals("big.bin (700)\nafter.txt (3)\n", names(l));
+        assertEquals("a.txt (1)\n", names(tar(head("a.txt", '0', 1, true), pad("a"), head("bad", '0', Long.MAX_VALUE, false), new byte[1024]))); // past the end (and past what adding to it holds)
+        assertEquals("a.txt (1)\n", names(tar(head("old folder/", (char) 0, 0, true), head("a.txt", (char) 0, 1, true), pad("a"), new byte[1024]))); // folders as old tar marked them
+    }
+
     @Test public void safeNamesStayInside() {
         assertEquals(List.of("etc", "passwd"), Archives.safePath("../../etc/passwd"));
         assertEquals("passwd", Archives.safeName("../../etc/passwd"));
@@ -75,6 +111,12 @@ public class ArchivesTest {
         String n = Archives.safeName("n".repeat(300) + ".jpeg");
         assertEquals(120, n.length());
         assertTrue(n.endsWith("n.jpeg"));
+        for (String c : new String[]{"\u0939", "\u65e5", "\uD83D\uDE00", "\u00e9"}) for (int k : new int[]{79, 80, 81, 100, 121, 300}) { // 2 to 4 bytes a character: a file name holds 255 bytes
+            String m = Archives.safeName(c.repeat(k) + ".docx");
+            assertTrue(m, m.endsWith(".docx") && m.length() <= 120 && m.getBytes(StandardCharsets.UTF_8).length <= 240 && m.indexOf('?') < 0);
+            assertEquals(m, new String(m.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)); // no half of an emoji
+        }
+        assertEquals("\u65e5".repeat(75) + ".docx", Archives.safeName("\u65e5".repeat(75) + ".docx")); // short enough: whole
         assertTrue(Archives.picture("Pages/001.JPG") && Archives.picture("x.webp") && !Archives.picture("notes.txt"));
         assertTrue(Archives.clutter("__MACOSX/a/._b.jpg") && Archives.clutter("comic/._001.jpg") && Archives.clutter("x/Thumbs.db") && !Archives.clutter("comic/001.jpg"));
     }

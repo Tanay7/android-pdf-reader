@@ -235,6 +235,44 @@ public class SheetSaveTest {
         assertEquals("<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">1e999</t></is></c>", SheetSave.cell("", 0, 0, null, "1e999", st, false));
     }
 
+    @Test public void formulasExcelCouldNotReadAreNotSaved() {
+        for (String f : new String[]{"=A1<=B1", "=A1>=B1", "=A1<>\"x\"", "=-A1*-2", "=2^-1", "=IF(A1=1,,2)", "=IF(A1=1,)", "=SUM(A1:A3,B1:INDEX(B:B,3))", "={1,2;3,4}*2", "=SUM({1;2})", "=A1%*2", "=1--1", "=@A1", "=A1#",
+                "=Table1[[#This Row],[It's; (a]]", "=SUM(Table1[Price ($)])", "=[1]Sheet1!A1+1", "=Table1['#a'[b]", "=#REF!+1", "=IFERROR(1/0,\"a;b\")", "='a;b'!A1", "=Sheet1:Sheet3!A1"}) assertNull(f, SheetSave.formulaProblem(f));
+        assertEquals("put a comma between the parts, not “;”", SheetSave.formulaProblem("=SUM(A1;A2)")); // as typed where a comma is the decimal sign
+        for (String f : new String[]{"=1+*2", "=*2", "==A1", "=A1==B1", "=A1=>B1", "=SUM(*2)", "=SUM(1,/2)", "=(1+=2)"}) assertTrue(f, SheetSave.formulaProblem(f).startsWith("there is nothing before"));
+        for (String f : new String[]{"=(1+)", "=SUM(1*,2)", "=IF(A1=,1,2)"}) assertTrue(f, SheetSave.formulaProblem(f).startsWith("there is nothing after"));
+        assertEquals("it ends in “:”", SheetSave.formulaProblem("=A1:")); assertEquals("a bracket is not closed", SheetSave.formulaProblem("=Table1[a"));
+        assertNull(SheetSave.formulaProblem("=" + "1+".repeat(4095) + "1")); assertEquals("it is longer than 8,192 characters", SheetSave.formulaProblem("=" + "1+".repeat(4096) + "1"));
+    }
+    @Test public void newerFunctionsAreStoredUnderTheNamesExcelReads() throws IOException {
+        String[][] f = {{"IFS(A1>2,\"IFS(\",TRUE,'IFS('!A1)", "_xlfn.IFS(A1>2,\"IFS(\",TRUE,'IFS('!A1)"}, {"SUM(FILTER(A1:A3,A1:A3>1),STDEV.S(A1:A3))", "SUM(_xlfn._xlws.FILTER(A1:A3,A1:A3>1),_xlfn.STDEV.S(A1:A3))"},
+                {"SORT(T1[IFS(])", "_xlfn._xlws.SORT(T1[IFS(])"}, {"MYIFS(1)+IFS+A.IFS(1)+IFERROR(1,2)+SUM(A1:B2)", "MYIFS(1)+IFS+A.IFS(1)+IFERROR(1,2)+SUM(A1:B2)"},
+                {"_xlfn.LET(_xlpm.x,1,_xlpm.x)", "_xlfn.LET(_xlpm.x,1,_xlpm.x)"}, {"\"open", "\"open"}, {"T1[open", "T1[open"}, {"", ""}};
+        for (String[] x : f) { assertEquals(x[1], SheetSave.functions(x[0], false)); assertEquals(x[0], SheetSave.functions(x[1], true)); assertEquals(x[1], SheetSave.functions(x[1], false)); }
+        assertEquals("_xlfn.TEXTJOIN(\"-\",TRUE,a)", SheetSave.functions("textjoin(\"-\",TRUE,a)", false));
+        // an OpenDocument file: shown by Excel's names, saved the Excel way
+        String[][] of = {{"of:=COM.MICROSOFT.IFS([.A1]>2;\"a;b\";TRUE();0)", "=IFS(A1>2,\"a;b\",TRUE(),0)"}, {"of:=FDIST(1;2;3;1)+LEGACY.FDIST(1;2;3)", "=F.DIST(1,2,3,1)+FDIST(1,2,3)"}, {"of:=CEILING([.A1];5)+COM.MICROSOFT.CEILING(1;2)", "=CEILING.MATH(A1,5)+CEILING(1,2)"},
+                {"of:=SKEWP([.A1:.A3])*1.5E+3+total", "=SKEW.P(A1:A3)*1.5E+3+total"}, {"msoxl:=_xlfn.STDEV.S(A1:A3)", "=STDEV.S(A1:A3)"}, {"of:=ORG.LIBREOFFICE.REGEX([.A1];\"a\")", null}, {"of:=B(1;2;3)", null}, {"of:=IMTAN(1)", null}, {"of:=IMSUM(1;2)", "=IMSUM(1,2)"}, {"of:=COM.MICROSOFT.SOMETHING(1)", null}, {"of:=SUM([.B1];2)", "=SUM(B1,2)"}};
+        for (String[] x : of) assertEquals(x[0], x[1], Sheets.excel(x[0]));
+        String flat = "<office:document xmlns:office=\"o\"><office:body><office:spreadsheet><table:table table:name=\"S\"><table:table-row><table:table-cell/></table:table-row><calcext:conditional-formats/></table:table></office:spreadsheet></office:body></office:document>";
+        NavigableMap<Long, String> of1 = ed(0, 0, "=ifs(1>2,1,TRUE,2)", 3, 1, "=SUM(1,\"2\")"); StringWriter sw = new StringWriter();
+        SheetSave.ods(new StringReader(flat), sw, Map.of(0, of1), null);
+        assertTrue(sw.toString(), sw.toString().contains("\"msoxl:=_xlfn.IFS(1&gt;2,1,TRUE,2)\"") && sw.toString().contains("\"msoxl:=SUM(1,&quot;2&quot;)\"") && sw.toString().contains("</table:table-row><calcext:conditional-formats/></table:table>"));
+        try (Sheets.Table t = Sheets.Table.open(Sheets.ods(new StringReader(sw.toString()), tmp.newFolder(), null).get(0))) { t.index(null); assertEquals("=IFS(1>2,1,TRUE,2)", t.cell(0, 0)); SheetSave.verifyShown(t, of1, false); }
+        // typed, saved, read back and checked; and shown again as it was typed
+        File src = tmp.newFile("src.xlsx"), out = tmp.newFile("fx.xlsx"); Files.write(src.toPath(), book());
+        NavigableMap<Long, String> ed = ed(0, 0, "=ifs(1>2,\"a\",TRUE,\"b\")", 1, 1, "=CONCAT(A1:A3)&\"CONCAT(\"", 9, 0, "=_xlfn.MAXIFS(A1:A3,A1:A3,1)", 9, 1, "=SUM(1,2)");
+        try (ZipFile z = new ZipFile(src); FileOutputStream o = new FileOutputStream(out)) { SheetSave.xlsx(z, o, Map.of("xl/worksheets/sheet1.xml", ed), null); }
+        try (ZipFile z = new ZipFile(out)) {
+            String x = Docs.utf8(Docs.entry(z, "xl/worksheets/sheet1.xml"));
+            assertTrue(x, x.contains("<f>_xlfn.IFS(1&gt;2,\"a\",TRUE,\"b\")</f>") && x.contains("<f>_xlfn.CONCAT(A1:A3)&amp;\"CONCAT(\"</f>") && x.contains("<f>_xlfn.MAXIFS(") && x.contains("<f>SUM(1,2)</f>"));
+            SheetSave.verifyXlsx(z, Map.of("xl/worksheets/sheet1.xml", ed), tmp.newFolder());
+            List<Sheets.Sheet> l = Sheets.xlsx(z, tmp.newFolder(), null);
+            keep("fx.xlsx", Files.readAllBytes(out.toPath()));
+            assertEquals("=IFS(1>2,\"a\",TRUE,\"b\")", Sheets.formula(l.get(0).file, 0, 0)); assertEquals("=MAXIFS(A1:A3,A1:A3,1)", Sheets.formula(l.get(0).file, 9, 0));
+        }
+    }
+
     @Test public void openDocumentValuesToTypeAgainAndFormulasThatCantBeShown() throws IOException {
         String cells = "<table:table-cell office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"3.5\"><text:p>3.50 €</text:p></table:table-cell>"
                 + "<table:table-cell office:value-type=\"percentage\" office:value=\"0.125\"><text:p>12.50%</text:p></table:table-cell>"
@@ -253,7 +291,7 @@ public class SheetSaveTest {
         assertEquals("1: 3.50 €|12.50%|03/15/24|03/15/24 06:30 PM|06:30:05 PM|WAHR|42|5 days|36:00:00|1|x|7.00\n", SheetsTest.grid(SheetsTest.table(s))); // shown as the file shows them
         String[] raw = {"3.5", "12.5%", "2024-03-15", "2024-03-15 18:30", "18:30:05", "TRUE", null, null, null, null, null, "7"};
         for (int c = 0; c < raw.length; c++) assertEquals("column " + c, raw[c], Sheets.raw(s.file, 0, c));
-        assertEquals(Sheets.UNSHOWN, Sheets.formula(s.file, 0, 9)); assertEquals(Sheets.UNSHOWN, Sheets.formula(s.file, 0, 10)); assertEquals("=A1*2", Sheets.formula(s.file, 0, 11)); assertNull(Sheets.formula(s.file, 0, 0));
+        assertEquals(Sheets.UNSHOWN, Sheets.formula(s.file, 0, 9)); assertEquals("=CONCAT(A1,B1)", Sheets.formula(s.file, 0, 10)); assertEquals("=A1*2", Sheets.formula(s.file, 0, 11)); assertNull(Sheets.formula(s.file, 0, 0));
         for (int c = 0; c < raw.length; c++) if (raw[c] != null) assertTrue(raw[c], SheetSave.kind(raw[c]) != 's'); // each is typed back as what it is
         for (String f : new String[]{"of:=[.A1]![.B1]", "of:=[.A1]~[.B1]", "of:=['file:///x.ods'#$Sheet1.A1]", "of:=SUM([.A1", "of:=ORG.OPENOFFICE.EASTERSUNDAY(2024)", "of:=#REF!", "plain text"}) assertNull(f, Sheets.excel(f));
         assertEquals("=IF(A1>0,\"{~!#}\",B2)", Sheets.excel("of:=IF([.A1]>0;\"{~!#}\";[.B2])")); // inside text they are text

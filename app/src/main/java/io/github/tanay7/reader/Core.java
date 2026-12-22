@@ -137,7 +137,10 @@ final class Core {
         return new int[]{w, s.codePointCount(0, s.length()), ns, lines};
     }
 
-    /** Pages from text like "1-5, 8, 12-" (1-based, inclusive, an open end runs to the last page): 0-based, first-seen order, no repeats; empty if invalid. */
+    /**
+     * Pages from text like "1-5, 8, 12-" (1-based, inclusive, an open end runs to the last page): 0-based, first-seen
+     * order, no repeats; empty if invalid. Pages the document doesn't have are left out: "12-" of 10 pages is none.
+     */
     static int[] ranges(String spec, int n) {
         LinkedHashSet<Integer> out = new LinkedHashSet<>();
         for (String part : spec.split(",")) {
@@ -146,7 +149,7 @@ final class Core {
             int a, b, d = part.indexOf('-');
             try {
                 if (d < 0) a = b = Integer.parseInt(part);
-                else { String x = part.substring(0, d).trim(), y = part.substring(d + 1).trim(); a = x.isEmpty() ? 1 : Integer.parseInt(x); b = y.isEmpty() ? n : Integer.parseInt(y); }
+                else { String x = part.substring(0, d).trim(), y = part.substring(d + 1).trim(); a = x.isEmpty() ? 1 : Integer.parseInt(x); b = y.isEmpty() ? Math.max(a, n) : Integer.parseInt(y); }
             } catch (NumberFormatException e) { return new int[0]; }
             if (a > b) { int t = a; a = b; b = t; }
             for (int p = Math.max(1, a); p <= Math.min(n, b); p++) out.add(p - 1);

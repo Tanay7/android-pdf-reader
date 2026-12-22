@@ -248,6 +248,8 @@ public class SheetsTest {
         for (String n : new String[]{"a.docx", "csv", ".csv", "a.csv.txt", "a.pdf"}) assertSame(n, ViewerActivity.class, MainActivity.viewerClass(n));
         for (String e : SheetActivity.TYPES) assertTrue(e, ViewerActivity.CONVERT.contains(e) || e.equals("csv") || e.equals("tsv")); // "View as text" reads them as before
         assertEquals("a …", SheetView.shown("a\r\nb")); assertEquals("a", SheetView.shown("a"));
+        assertEquals("x".repeat(600), SheetView.shown("x".repeat(600))); assertEquals("x".repeat(600) + "…", SheetView.shown("x".repeat(601))); assertEquals("x".repeat(600) + "…", SheetView.shown("x".repeat(700) + "\nb"));
+        assertEquals("x".repeat(599) + "…", SheetView.shown("x".repeat(599) + "\uD83D\uDE00" + "x")); // never half of an emoji
         double[] cx = {0, 10, 30, 35};
         assertEquals(0, SheetView.colAt(cx, -5)); assertEquals(0, SheetView.colAt(cx, 9.9)); assertEquals(1, SheetView.colAt(cx, 10)); assertEquals(2, SheetView.colAt(cx, 99));
     }

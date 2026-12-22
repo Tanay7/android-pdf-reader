@@ -50,6 +50,16 @@ public class NumFmtTest {
         is("-0", -0.001, "0");
     }
 
+    @Test public void emptySectionsShowNothing() {
+        is("", 0, "0;-0;;@"); is("5", 5, "0;-0;;@"); is("-5", -5, "0;-0;;@"); // the format Excel's help gives to hide zeros
+        for (double v : new double[]{1.5, -1.5, 0}) is("", v, ";;;");
+        is("1.50", 1.5, "0.00;"); is("", -1.5, "0.00;"); is("0.00", 0, "0.00;");
+        is("", 3, ";-0"); is("-3", -3, ";-0");
+    }
+    @Test public void theLastSectionWithAnAtSignIsForText() {
+        is("-1.50", -1.5, "0.00;@"); is("0.00", 0, "0.00;(0.00);@"); is("(1.50)", -1.5, "0.00;(0.00);@"); is("-", 0, "0.00;(0.00);\"-\";@");
+    }
+
     @Test public void leftToGeneral() {
         for (String c : new String[]{"General", "@", "", "# ?/?", "m/d/yyyy", "h:mm", "[h]:mm:ss", "[>=100]0;0.00", "yyyy-mm-dd", "General;[Red]-General"})
             assertNull(c, NumFmt.format(3.5, c));

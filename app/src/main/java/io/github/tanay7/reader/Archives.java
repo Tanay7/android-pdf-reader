@@ -14,29 +14,37 @@ final class Archives {
 
     /**
      * The files in a tar archive: {name, size, offset of the data}. Folders and links are left out; GNU long names and
-     * POSIX extended headers give long paths. Stops at the end marker, or at a damaged header.
+     * POSIX extended headers give long paths, and the sizes of files over 8 GB. Stops at the end marker, or at a header
+     * whose size can't be right.
      */
     static List<Object[]> tar(RandomAccessFile r) throws IOException {
         ArrayList<Object[]> out = new ArrayList<>();
         byte[] h = new byte[512];
         long pos = 0, len = r.length();
-        String longName = null;
+        String longName = null; long bigSize = -1;
         for (int guard = 0; pos + 512 <= len && guard < 2_000_000; guard++) {
             r.seek(pos);
             r.readFully(h);
             boolean zero = true;
             for (byte x : h) if (x != 0) { zero = false; break; }
             if (zero) break; // the end
-            long size = octal(h, 124, 12), data = pos + 512;
-            if (size < 0 || data + size > len) break;
-            pos = data + (size + 511) / 512 * 512;
             char type = (char) h[156];
+            boolean about = type == 'L' || type == 'K' || type == 'x' || type == 'g'; // says something about the next entry
+            long size = bigSize >= 0 && !about ? bigSize : octal(h, 124, 12), data = pos + 512;
+            if (size < 0 || size > len - data) break;
+            pos = data + (size + 511) / 512 * 512;
+            if (!about) bigSize = -1;
             if (type == 'L') { longName = cstr(read(r, data, (int) Math.min(size, 1 << 16))); continue; } // the next entry's GNU long name
-            if (type == 'x') { String p = pax(read(r, data, (int) Math.min(size, 1 << 20)), "path"); if (p != null) longName = p; continue; }
+            if (type == 'x') {
+                byte[] x = read(r, data, (int) Math.min(size, 1 << 20)); String p = pax(x, "path"), z = pax(x, "size");
+                if (p != null) longName = p;
+                if (z != null) try { bigSize = Long.parseLong(z.trim()); } catch (NumberFormatException ignored) { }
+                continue;
+            }
             if (type == 'g' || type == 'K') continue;
             String name = longName != null ? longName : (Docs.at(h, 512, 257, "ustar") && h[345] != 0 ? cstr(h, 345, 155) + "/" : "") + cstr(h, 0, 100);
             longName = null;
-            if (type == '0' || type == 0 || type == '7') out.add(new Object[]{name, size, data});
+            if ((type == '0' || type == 0 || type == '7') && !name.endsWith("/")) out.add(new Object[]{name, size, data});
         }
         return out;
     }
@@ -84,27 +92,33 @@ final class Archives {
         int i = 0, j = 0;
         while (i < a.length() && j < b.length()) {
             char x = a.charAt(i), y = b.charAt(j);
-            if (Character.isDigit(x) && Character.isDigit(y)) {
-                int si = i, sj = j;
-                while (i < a.length() && Character.isDigit(a.charAt(i))) i++;
-                while (j < b.length() && Character.isDigit(b.charAt(j))) j++;
-                String p = a.substring(si, i).replaceFirst("^0+(?=.)", ""), q = b.substring(sj, j).replaceFirst("^0+(?=.)", "");
-                int c = p.length() != q.length() ? Integer.compare(p.length(), q.length()) : p.compareTo(q);
-                if (c != 0) return c;
-            } else {
-                int c = Character.compare(Character.toLowerCase(x), Character.toLowerCase(y));
+            boolean dx = Character.isDigit(x), dy = Character.isDigit(y);
+            if (dx && dy) {
+                int ei = i, ej = j;
+                while (ei < a.length() && Character.isDigit(a.charAt(ei))) ei++;
+                while (ej < b.length() && Character.isDigit(b.charAt(ej))) ej++;
+                while (i < ei - 1 && Character.digit(a.charAt(i), 10) == 0) i++; // leading zeros
+                while (j < ej - 1 && Character.digit(b.charAt(j), 10) == 0) j++;
+                if (ei - i != ej - j) return Integer.compare(ei - i, ej - j);
+                for (; i < ei; i++, j++) { int c = Character.digit(a.charAt(i), 10) - Character.digit(b.charAt(j), 10); if (c != 0) return c; }
+            } else { // (every number has the place of '0' among other characters, also one in another script's digits: one order for all names)
+                int c = Character.compare(dx ? '0' : Character.toLowerCase(x), dy ? '0' : Character.toLowerCase(y));
                 if (c != 0) return c;
                 i++; j++;
             }
         }
         return Integer.compare(a.length() - i, b.length() - j);
     }
-    /** A name an extracted file can safely have: the entry's last part, without characters file names can't hold. */
+    /** A name an extracted file can safely have: the entry's last part, without characters file names can't hold, at most 120 characters and 240 bytes (a file name can have 255). */
     static String safeName(String entry) {
         List<String> p = safePath(entry);
         String n = p.isEmpty() ? "file" : p.get(p.size() - 1);
-        if (n.length() > 120) { int d = n.lastIndexOf('.'); String ext = d > 0 && n.length() - d <= 12 ? n.substring(d) : ""; n = n.substring(0, 120 - ext.length()) + ext; }
-        return n;
+        if (n.length() <= 80) return n; // (240 bytes at most)
+        int d = n.lastIndexOf('.'); String ext = d > 0 && n.length() - d <= 12 ? n.substring(d) : "";
+        int k = Math.min(n.length(), 120) - ext.length(), max = 240 - ext.getBytes(StandardCharsets.UTF_8).length;
+        String s = n.substring(0, k);
+        while (s.getBytes(StandardCharsets.UTF_8).length > max || Character.isHighSurrogate(s.charAt(s.length() - 1))) s = s.substring(0, s.length() - 1);
+        return s + ext;
     }
     /** The parts of an entry's path that can be made into folders and a file: never "..", "." or empty, so nothing lands outside the target. */
     static List<String> safePath(String entry) {

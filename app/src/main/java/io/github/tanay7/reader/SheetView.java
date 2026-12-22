@@ -103,8 +103,12 @@ final class SheetView extends View {
     private final HashMap<String, Boolean> nums = new HashMap<>(); private String[] names = new String[0];
     boolean numeric(String s) { Boolean b = nums.get(s); if (b == null) { if (nums.size() > 4096) nums.clear(); nums.put(s, b = Sheets.numeric(s)); } return b; }
     String colName(int c) { if (c >= names.length) names = Arrays.copyOf(names, Math.max(c + 1, names.length * 2)); String n = names[c]; return n != null ? n : (names[c] = Sheets.colName(c)); }
-    /** A cell's text as one line: its first line, with "…" when there is more. */
-    static String shown(String v) { int n = v.indexOf('\n'); return n < 0 ? v : v.substring(0, n).replace("\r", "") + " …"; }
+    /** A cell's text as one line: its first line (at most 600 characters: no cell is so wide, and this is measured in every frame), with "…" when there is more. */
+    static String shown(String v) {
+        int n = v.indexOf('\n');
+        if (n < 0 && v.length() <= 600) return v;
+        return n >= 0 && n <= 600 ? v.substring(0, n).replace("\r", "") + " …" : SheetActivity.cut(v, 600) + "…";
+    }
     /** The column whose span holds x (both at zoom 1); edges: the nearest column. */
     static int colAt(double[] cx, double x) {
         int lo = 0, hi = cx.length - 2;

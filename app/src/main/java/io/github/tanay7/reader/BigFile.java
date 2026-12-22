@@ -222,7 +222,7 @@ final class BigFile implements Closeable {
             long ln = lineOf(k); int seen = 0;
             for (int i = scan(x, q, 0, 1); i >= 0 && i < t.length() && out.size() < max; i = scan(x, q, i + 1, 1)) {
                 for (; seen < i; seen++) if (t.charAt(seen) == '\n') ln++;
-                int ls = t.lastIndexOf('\n', i) + 1, le = x.indexOf('\n', i);
+                int ls = Math.min(i, t.lastIndexOf('\n', i) + 1), le = x.indexOf('\n', i); // (q itself may begin with a line break)
                 if (le < 0) le = x.length();
                 out.add(new Object[]{k, i, ln, x.substring(Math.max(ls, i - 40), Math.min(le, i + q.length() + 60))});
             }
