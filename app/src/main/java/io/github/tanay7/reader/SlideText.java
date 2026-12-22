@@ -76,7 +76,7 @@ final class SlideText {
     /** The text of a run or field: its a:t, unescaped. */
     static String text(String x, String pre) {
         Matcher t = Pattern.compile("(?s)<" + Pattern.quote(pre) + "t(?:\\s[^>]*)?>(.*?)</" + Pattern.quote(pre) + "t>").matcher(x);
-        return t.find() ? Docs.unescape(t.group(1)) : "";
+        return t.find() ? Docs.unescape(t.group(1)).replace('\n', ' ').replace('\r', ' ') : ""; // (a line feed in the file is a space, as in PowerPoint)
     }
     /** A run's properties made from a paragraph's end properties (a:endParaRPr becomes a:rPr). */
     static String endToRun(String end, String pre) {
@@ -166,59 +166,64 @@ final class SlideText {
         return q.xml();
     }
     /**
+     * The steps from old to now, in order: {0, i, j} character i of old kept as character j of now, {1, i, -1} deleted,
+     * {2, -1, j} typed. The longest run of characters both share is kept, but a short match (1 or 2) inside a change
+     * is part of the change: a word replaced keeps no stray letters of the old one.
+     */
+    private static ArrayList<int[]> ops(String old, String now) {
+        int n = old.length(), m = now.length();
+        int[] L = new int[(n + 1) * (m + 1)]; // the most characters old from i on and now from j on share
+        for (int i = n - 1; i >= 0; i--) for (int j = m - 1; j >= 0; j--)
+            L[i * (m + 1) + j] = old.charAt(i) == now.charAt(j) ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
+        ArrayList<int[]> all = new ArrayList<>(), out = new ArrayList<>();
+        for (int i = 0, j = 0; i < n || j < m; ) {
+            if (i < n && j < m && old.charAt(i) == now.charAt(j)) all.add(new int[]{0, i++, j++});
+            else if (j < m && (i >= n || L[i * (m + 1) + j + 1] >= L[(i + 1) * (m + 1) + j])) all.add(new int[]{2, -1, j++});
+            else all.add(new int[]{1, i++, -1});
+        }
+        for (int k = 0, e; k < all.size(); k = e) {
+            boolean same = all.get(k)[0] == 0;
+            for (e = k; e < all.size() && all.get(e)[0] == 0 == same; ) e++;
+            if (!same || e - k >= 3 || k == 0 || e == all.size()) { out.addAll(all.subList(k, e)); continue; }
+            for (int t = k; t < e; t++) out.add(new int[]{1, all.get(t)[1], -1});
+            for (int t = k; t < e; t++) out.add(new int[]{2, -1, all.get(t)[2]});
+        }
+        return out;
+    }
+    /**
      * Paragraph q with its text changed from old to now character by character (the longest run of characters both
      * share stays in its own runs): typed text joins the run of the character before it (else after it), a typed break
      * becomes an a:br, pieces without text stay where they were.
      */
     static Para align(Para q, String old, String now) {
-        int n = old.length(), m = now.length();
-        int[] L = new int[(n + 1) * (m + 1)];
-        for (int i = n - 1; i >= 0; i--) for (int j = m - 1; j >= 0; j--)
-            L[i * (m + 1) + j] = old.charAt(i) == now.charAt(j) ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
+        int n = old.length();
         Item[] owner = new Item[n]; int off = 0;
         for (Item it : q.items) { for (int k = 0; k < it.length(); k++) owner[off + k] = it; off += it.length(); }
-        ArrayList<int[]> ops = new ArrayList<>(); // {0 kept, old index, new index} {1 deleted, old index} {2 typed, new index}
-        for (int i = 0, j = 0; i < n || j < m; ) {
-            if (i < n && j < m && old.charAt(i) == now.charAt(j)) ops.add(new int[]{0, i++, j++});
-            else if (j < m && (i >= n || L[i * (m + 1) + j + 1] >= L[(i + 1) * (m + 1) + j])) ops.add(new int[]{2, -1, j++});
-            else ops.add(new int[]{1, i++, -1});
-        }
-        // a short match inside a change is part of the change (a word replaced keeps no stray letters of the old one)
-        for (int k = 0; k < ops.size(); ) {
-            if (ops.get(k)[0] != 0) { k++; continue; }
-            int e = k; while (e < ops.size() && ops.get(e)[0] == 0) e++;
-            if (e - k < 3 && k > 0 && e < ops.size()) {
-                ArrayList<int[]> rep = new ArrayList<>();
-                for (int t = k; t < e; t++) rep.add(new int[]{1, ops.get(t)[1], -1});
-                for (int t = k; t < e; t++) rep.add(new int[]{2, -1, ops.get(t)[2]});
-                for (int t = k; t < e; t++) ops.remove(k);
-                ops.addAll(k, rep); k += rep.size();
-            } else k = e;
-        }
+        ArrayList<int[]> ops = ops(old, now);
         // what each output character is: {owner item, char} kept, {rPr, char} typed; and the pieces without text, where they were
         String fallback = endToRun(q.end, q.pre); for (Item it : q.items) if (it.kind == 0) { fallback = it.rpr; break; }
         ArrayList<Object[]> out = new ArrayList<>();
         ArrayList<Item> zero = new ArrayList<>(); ArrayList<Integer> zeroAt = new ArrayList<>(); off = 0;
         for (Item it : q.items) { if (it.length() == 0) { zero.add(it); zeroAt.add(off); } off += it.length(); }
-        int zi = 0, oldAt = 0;
+        int zi = 0;
         for (int k = 0; k < ops.size(); ) {
             int[] o = ops.get(k);
             if (o[0] == 0) {
                 while (zi < zero.size() && zeroAt.get(zi) <= o[1]) out.add(new Object[]{zero.get(zi++)});
-                out.add(new Object[]{owner[o[1]], now.charAt(o[2])}); oldAt = o[1] + 1; k++; continue;
+                out.add(new Object[]{owner[o[1]], now.charAt(o[2])}); k++; continue;
             }
             int e = k; while (e < ops.size() && ops.get(e)[0] != 0) e++; // a change: what it deletes and types
             String r = null;
             for (int t = k; t < e && r == null; t++) { // replaced: the old text's look (a break's own, if it has one)
                 Item w = ops.get(t)[0] == 1 ? owner[ops.get(t)[1]] : null;
-                if (w != null && (w.kind == 0 || w.kind == 1 && w.rpr != null && !w.rpr.isEmpty())) r = w.kind == 1 ? w.rpr.replace("<" + q.pre + "rPr", "<" + q.pre + "rPr") : w.rpr;
+                if (w != null && (w.kind == 0 || w.kind == 1 && w.rpr != null && !w.rpr.isEmpty())) r = w.rpr;
             }
             for (int t = out.size() - 1; t >= 0 && r == null; t--) { Object[] x = out.get(t); if (x.length == 2 && x[0] instanceof Item && ((Item) x[0]).kind == 0) r = ((Item) x[0]).rpr; }
             for (int t = e; t < ops.size() && r == null; t++) if (ops.get(t)[0] == 0 && owner[ops.get(t)[1]].kind == 0) r = owner[ops.get(t)[1]].rpr;
             if (r == null) r = fallback;
             for (int t = k; t < e; t++) {
                 int[] x = ops.get(t);
-                if (x[0] == 1) { while (zi < zero.size() && zeroAt.get(zi) <= x[1]) out.add(new Object[]{zero.get(zi++)}); oldAt = x[1] + 1; }
+                if (x[0] == 1) { while (zi < zero.size() && zeroAt.get(zi) <= x[1]) out.add(new Object[]{zero.get(zi++)}); }
                 else out.add(new Object[]{r, now.charAt(x[2])});
             }
             k = e;
@@ -253,26 +258,7 @@ final class SlideText {
     static int[][] map(String old, String now) {
         int n = old.length(), m = now.length();
         if ((long) n * m > 16_000_000) throw new IllegalArgumentException("too much text to compare");
-        int[] L = new int[(n + 1) * (m + 1)];
-        for (int i = n - 1; i >= 0; i--) for (int j = m - 1; j >= 0; j--)
-            L[i * (m + 1) + j] = old.charAt(i) == now.charAt(j) ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
-        ArrayList<int[]> ops = new ArrayList<>();
-        for (int i = 0, j = 0; i < n || j < m; ) {
-            if (i < n && j < m && old.charAt(i) == now.charAt(j)) ops.add(new int[]{0, i++, j++});
-            else if (j < m && (i >= n || L[i * (m + 1) + j + 1] >= L[(i + 1) * (m + 1) + j])) ops.add(new int[]{2, -1, j++});
-            else ops.add(new int[]{1, i++, -1});
-        }
-        for (int k = 0; k < ops.size(); ) { // a short match inside a change is part of the change
-            if (ops.get(k)[0] != 0) { k++; continue; }
-            int e = k; while (e < ops.size() && ops.get(e)[0] == 0) e++;
-            if (e - k < 3 && k > 0 && e < ops.size()) {
-                ArrayList<int[]> rep = new ArrayList<>();
-                for (int t = k; t < e; t++) rep.add(new int[]{1, ops.get(t)[1], -1});
-                for (int t = k; t < e; t++) rep.add(new int[]{2, -1, ops.get(t)[2]});
-                for (int t = k; t < e; t++) ops.remove(k);
-                ops.addAll(k, rep); k += rep.size();
-            } else k = e;
-        }
+        ArrayList<int[]> ops = ops(old, now);
         int[] src = new int[m + 1], at = new int[n + 1]; src[m] = n;
         int prev = -1;
         for (int k = 0; k < ops.size(); ) {
@@ -305,7 +291,7 @@ final class SlideText {
         String[] parts = (before + s + after).split(String.valueOf(BREAK), -1);
         ArrayList<Item> made = new ArrayList<>();
         for (int k = 0; k < parts.length; k++) {
-            if (k > 0) made.add(new Item(1, "<" + q.pre + "br>" + r.replaceFirst("^<" + Pattern.quote(q.pre) + "rPr(?=[\\s/>])", "<" + Matcher.quoteReplacement(q.pre) + "rPr") + "</" + q.pre + "br>", null, null));
+            if (k > 0) made.add(new Item(1, "<" + q.pre + "br>" + r + "</" + q.pre + "br>", null, null));
             if (!parts[k].isEmpty() || k == 0 && parts.length == 1) made.add(new Item(0, null, r, parts[k]));
         }
         if (t != null) { q.items.remove(target); q.items.addAll(target, made); } else q.items.addAll(Math.min(pos, q.items.size()), made);
