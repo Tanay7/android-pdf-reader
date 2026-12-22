@@ -5,14 +5,11 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
-import android.database.Cursor;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
-import android.provider.DocumentsContract;
-import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
@@ -120,14 +117,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
         if (getActionBar() != null) getActionBar().setDisplayHomeAsUpEnabled(true);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
         th = Ui.colors(this);
-        writable = (in.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
-        if ("file".equals(uri.getScheme())) { inRecents = true; writable = new File(uri.getPath()).canWrite(); } // from the built-in browser
-        else for (int f : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION})
-            try { getContentResolver().takePersistableUriPermission(uri, f); inRecents = true; writable |= f != Intent.FLAG_GRANT_READ_URI_PERMISSION; break; } catch (Exception ignored) { }
-        if (!inRecents && "content".equals(uri.getScheme())) // kept by the document viewer, or in a folder picked in the file browser
-            for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions())
-                if (p.isReadPermission() && (uri.equals(p.getUri()) || uri.toString().startsWith(p.getUri().toString() + "/document/"))) { inRecents = true; writable |= p.isWritePermission(); }
-        if (in.getBooleanExtra("temp", false)) { inRecents = false; writable = false; } // unpacked from an archive or an e-mail: Save as only
+        int may = Ui.access(this, in, uri); inRecents = (may & Ui.LASTING) != 0; writable = (may & Ui.WRITE) != 0; // (a file unpacked from an archive or an e-mail: Save as only)
         if (inRecents) Ui.addRecent(this, uri, name, MainActivity.kind(name), null);
         if (Ui.prefs(this).getBoolean("awake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         side = new File(getFilesDir(), Integer.toHexString((uri + "#grid").hashCode()) + ".json"); // the sheet, cell, zoom... last shown; changes not saved
@@ -161,7 +151,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
             if (closed) return;
             File[] others = work.getParentFile().listFiles(); // folders of screens that are gone (the app was stopped with one open)
             if (others != null) for (File d : others) if (!LIVE.contains(d.getName())) ArchiveActivity.delete(d);
-            base = stamp(); // before it is read: a file changed meanwhile is told apart later
+            base = Ui.stamp(this, uri); // before it is read: a file changed meanwhile is told apart later
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("unreadable file");
                 kind = Docs.kind(new BufferedInputStream(in, 1 << 16), ext);
@@ -557,13 +547,13 @@ public class SheetActivity extends Activity implements SheetView.Host {
                         try { back.index(null); SheetSave.verifyShown(back, e.getValue(), false); } finally { back.close(); }
                     }
                 }
-                if (out != null) copy(tmp, out, true);
+                if (out != null) put(tmp, out);
                 else {
                     harmed = !"file".equals(uri.getScheme()); // written into the file itself: if that fails part-way, the file is incomplete
-                    replace(tmp);
+                    put(tmp, null);
                     harmed = false; written = true;
                     dropKeptEdits(); // they are in the file now
-                    base = stamp();
+                    base = Ui.stamp(this, uri);
                     // The file is read anew from now on: an app may have put the new file in the old one's place
                     if (held[0] != null) try { held[0].close(); } catch (IOException ignored) { }
                     held[0] = null; src = null;
@@ -622,7 +612,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
         saving = true; busy("Saving…");
         new Thread(() -> {
             String err = null;
-            try { if (out != null) copy(f, out, true); else replace(f); }
+            try { put(f, out); }
             catch (Exception | OutOfMemoryError e) { err = e.getMessage() != null ? e.getMessage() : e.toString(); }
             if (err == null) dropKeptEdits();
             else if (out != null) Ui.dropEmpty(getContentResolver(), out);
@@ -644,19 +634,8 @@ public class SheetActivity extends Activity implements SheetView.Host {
             for (int k; (k = r.read(buf)) > 0; ) w.write(buf, 0, k);
         }
     }
-    /** f's bytes into the document at out. chosen: one picked in the system's save screen (else: the file that is open). */
-    void copy(File f, Uri out, boolean chosen) throws IOException {
-        try (InputStream in = new FileInputStream(f); Ui.Out o = chosen ? Ui.saveAs(getContentResolver(), out) : Ui.out(getContentResolver(), out)) { in.transferTo(o); o.done(); }
-    }
-    /** The saved file over the original: on storage, written beside it and renamed over it (the original stays whole until then); elsewhere, written into it. */
-    void replace(File f) throws IOException {
-        if ("file".equals(uri.getScheme())) {
-            File dst = new File(uri.getPath()), next = new File(dst.getParentFile(), "." + dst.getName() + ".saving");
-            try { try (InputStream in = new FileInputStream(f); FileOutputStream o = new FileOutputStream(next)) { in.transferTo(o); o.getFD().sync(); } } // on the storage itself before it takes the original's place
-            catch (IOException | RuntimeException e) { next.delete(); throw e; }
-            if (!next.renameTo(dst)) { next.delete(); throw new IOException("the file could not be replaced"); }
-        } else copy(f, uri, false);
-    }
+    /** f's bytes into the document at out (Save as), or (null) over the file itself. */
+    void put(File f, Uri out) throws IOException { try (InputStream in = new FileInputStream(f)) { Ui.put(this, in, out != null ? out : uri, out == null); } }
 
     // ---------- find, go to ----------
     void askFind() {
@@ -804,7 +783,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
     }
     /** This file in the document viewer, as text (spreadsheets were shown so before; it also reads web-page tables, and edits CSV files). */
     void asText() {
-        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | (writable && !"file".equals(uri.getScheme()) ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0))
+        startActivity(new Intent(this, ViewerActivity.class).setData(uri).addFlags(Ui.grants(uri, writable))
                 .putExtra("astext", true).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
         finish();
     }
@@ -842,33 +821,11 @@ public class SheetActivity extends Activity implements SheetView.Host {
     JSONObject readSide() {
         try { return new JSONObject(new String(Files.readAllBytes(side.toPath()), StandardCharsets.UTF_8)); } catch (Exception e) { return null; }
     }
-    /** The file's size as its app tells it (-1 if unknown). */
-    long size() {
-        if ("file".equals(uri.getScheme())) return new File(uri.getPath()).length();
-        try (Cursor q = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
-            if (q != null && q.moveToFirst() && !q.isNull(0)) return q.getLong(0);
-        } catch (Exception ignored) { }
-        return -1;
-    }
-    /**
-     * The file's size and date, as its app tells them: the sheets read from it, and changes typed but not saved, belong
-     * to the file as it was then. (An app that doesn't tell a date: the size alone.)
-     */
-    String stamp() {
-        if ("file".equals(uri.getScheme())) { File f = new File(uri.getPath()); return f.length() + ":" + f.lastModified(); }
-        try (Cursor q = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED}, null, null, null)) {
-            if (q != null && q.moveToFirst()) {
-                int si = q.getColumnIndex(OpenableColumns.SIZE), di = q.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
-                return (si >= 0 && !q.isNull(si) ? q.getLong(si) : -1) + ":" + (di >= 0 && !q.isNull(di) ? q.getLong(di) : 0);
-            }
-        } catch (Exception ignored) { } // an app that doesn't know one of the two
-        return size() + ":0";
-    }
     /** Changes not saved when this screen last closed (it was stopped, or the app with it): back, if the file is as it was. */
     void restoreEdits(JSONObject o) {
         JSONArray a = o.optJSONArray("edits");
         if (a == null || a.length() == 0 || !canEdit()) return;
-        if (o.has("stamp") ? !o.optString("stamp").equals(base) : o.optLong("len", -2) != size()) return; // ("len": as versions 3.8 and 3.9 kept it)
+        if (o.has("stamp") ? !o.optString("stamp").equals(base) : !base.startsWith(o.optLong("len", -2) + ":")) return; // ("len": as versions 3.8 and 3.9 kept it)
         for (int i = 0; i < a.length(); i++) {
             JSONArray e = a.optJSONArray(i);
             if (e == null || e.length() != 4) continue;
@@ -882,7 +839,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
         JSONObject o = readSide();
         if (o == null || !o.has("edits")) return;
         o.remove("edits"); o.remove("stamp"); o.remove("len");
-        try { Files.write(side.toPath(), o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
+        Ui.write(side, o.toString().getBytes(StandardCharsets.UTF_8));
     }
     @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); o.putString("work", work.getName()); }
     @Override protected void onPause() {
@@ -896,7 +853,7 @@ public class SheetActivity extends Activity implements SheetView.Host {
                     for (Map.Entry<Long, String> x : e.getValue().entrySet()) a.put(new JSONArray().put(e.getKey()).put(SheetSave.row(x.getKey())).put(SheetSave.col(x.getKey())).put(x.getValue()));
                 o.put("edits", a).put("stamp", base); // they belong to the file as it was read: once saved (or changed elsewhere) it is another
             }
-            Files.write(side.toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+            Ui.write(side, o.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) { }
         if (inRecents) { Ui.addRecent(this, uri, name, MainActivity.kind(name), (sheets.size() > 1 ? sheets.get(cur).name + " · " : "") + address()); Ui.shortcut(this, uri, name); }
     }

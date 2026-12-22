@@ -360,6 +360,69 @@ final class Ui {
         } catch (Exception e) { return false; }
         finally { if (mine != null) try { mine.close(); } catch (java.io.IOException ignored) { } }
     }
+    /** What access tells of a file: it can be opened again later (it goes into Recent); it can be saved in place. */
+    static final int LASTING = 1, WRITE = 2;
+    /**
+     * What this app may do with the file at u, which the intent in opened: a file of the built-in browser as its folder
+     * allows; one from another app as that app allows (kept for later when it can be), or as the folder picked in the
+     * file browser it is in does. A file unpacked from an archive or an e-mail (temp) is a copy that goes: neither.
+     */
+    static int access(Activity a, android.content.Intent in, Uri u) {
+        final int rd = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION, wr = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if (in.getBooleanExtra("temp", false)) return 0;
+        if ("file".equals(u.getScheme())) return LASTING | (u.getPath() != null && new java.io.File(u.getPath()).canWrite() ? WRITE : 0);
+        int r = (in.getFlags() & wr) != 0 ? WRITE : 0;
+        for (int f : new int[]{rd | wr, rd}) try { a.getContentResolver().takePersistableUriPermission(u, f); return r | LASTING | (f != rd ? WRITE : 0); } catch (Exception ignored) { }
+        for (android.content.UriPermission p : a.getContentResolver().getPersistedUriPermissions())
+            if (p.isReadPermission() && (u.equals(p.getUri()) || u.toString().startsWith(p.getUri() + "/document/"))) r |= LASTING | (p.isWritePermission() ? WRITE : 0);
+        return r;
+    }
+    /** The flags that hand the file at u on to another screen of this app, with the right to save it if this one has it. */
+    static int grants(Uri u, boolean writable) {
+        return android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION | (writable && "content".equals(u.getScheme()) ? android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0);
+    }
+    /**
+     * The file's size and date, as its app tells them ("" when there is no file): what was read from it, and changes
+     * typed but not saved, belong to the file as it was then. (An app that doesn't tell a date: the size alone.)
+     */
+    static String stamp(Context c, Uri u) {
+        if (u == null) return "";
+        if ("file".equals(u.getScheme())) { java.io.File f = new java.io.File(String.valueOf(u.getPath())); return f.length() + ":" + f.lastModified(); }
+        String date = android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED;
+        for (String[] want : new String[][]{{OpenableColumns.SIZE, date}, {OpenableColumns.SIZE}}) // an app may not know the date
+            try (Cursor q = c.getContentResolver().query(u, want, null, null, null)) {
+                if (q == null || !q.moveToFirst()) continue;
+                int si = q.getColumnIndex(OpenableColumns.SIZE), di = q.getColumnIndex(date);
+                return (si >= 0 && !q.isNull(si) ? q.getLong(si) : -1) + ":" + (di >= 0 && !q.isNull(di) ? q.getLong(di) : 0);
+            } catch (Exception ignored) { }
+        return "-1:0";
+    }
+    /**
+     * in's bytes into the document at u: the one that is open (own), or one picked in the system's save screen. The
+     * open file on storage is written beside itself, then takes its own place, so it is whole at every moment; one of
+     * another app is written over (see out).
+     */
+    static void put(Context c, java.io.InputStream in, Uri u, boolean own) throws java.io.IOException {
+        if (own && "file".equals(u.getScheme()) && u.getPath() != null) {
+            java.io.File dst = new java.io.File(u.getPath()), next = new java.io.File(dst.getParentFile(), "." + dst.getName() + ".saving");
+            java.io.FileOutputStream o = null;
+            try { o = new java.io.FileOutputStream(next); } catch (java.io.IOException e) { /* no new file may be made in that folder: written over, below */ }
+            if (o != null) {
+                try { try { in.transferTo(o); o.getFD().sync(); } finally { o.close(); } } // on the storage itself before it takes the original's place
+                catch (java.io.IOException | RuntimeException e) { next.delete(); throw e; }
+                if (!next.renameTo(dst)) { next.delete(); throw new java.io.IOException("the file could not be replaced"); }
+                return;
+            }
+        }
+        try (Out o = own ? out(c.getContentResolver(), u) : saveAs(c.getContentResolver(), u)) { in.transferTo(o); o.done(); }
+    }
+    /** A file of the app's own (notes, places...) with new contents: whole at every moment, also if the app is stopped while it is written. */
+    static boolean write(java.io.File f, byte[] data) {
+        java.io.File t = new java.io.File(f.getPath() + ".new");
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(t)) { o.write(data); } catch (java.io.IOException e) { t.delete(); return false; }
+        if (t.renameTo(f)) return true;
+        t.delete(); return false;
+    }
     static String name(Context c, Uri u) {
         try (Cursor q = c.getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst() && q.getString(0) != null) return q.getString(0);

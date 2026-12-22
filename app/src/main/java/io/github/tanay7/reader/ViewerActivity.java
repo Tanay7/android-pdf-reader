@@ -219,7 +219,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
 
     Uri uri; String name, query, sharedText, charset; File side; int[] th; int savedOff, ttsPage = -1, rev; Bundle state;
+    // saving: one at a time, whichever window; the change the file holds; leaving: the screen closes once saved. A result that came back
+    // from the system's screens while the document was being read again (Android had stopped the app): it waits (pend).
+    // Changes that can't be saved in the file are kept by the app while it is away (draft); base: the file as it was read (Ui.stamp)
+    static final Object WRITING = new Object(); int savedRev = -1; boolean leaving, opening; Object[] pend; volatile String base = ""; Uri first; // first: the file this screen was opened with
     boolean focus, speaking, ttsOk, ttsInit, editing, dirty, loaded, truncated, bom, inRecents, writable, editableSave, reflow, backOn, editNew, converted, asText;
+    boolean replacing; // many places are being replaced: the lines are counted once, after the last
     int insAt, insN; // text just typed: in a Word document, at a line's start it takes the look of what follows (as in Word)
     final List<Object[]> attach = new ArrayList<>(); Object[] saving; // an e-mail's attachments {name, bytes}; the one being saved
     PdfView pv; TextPane tv; ScrollView sv; FrameLayout tbox; TextToSpeech tts; ArrayList<Object[]> toc; Turn frame; Pages pages; ListView rv; String ocrText;
@@ -252,6 +257,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             CharSequence t = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
             if (uri == null && t != null) sharedText = t.toString();
         }
+        first = uri;
+        if (b != null) {
+            Uri u = b.getParcelable("doc", Uri.class); if (u != null) { uri = u; sharedText = null; } // saved under another name since (become)
+            pngPage = b.getInt("png"); editableSave = b.getBoolean("editable"); ocrText = b.getString("ocr");
+        }
         if (uri == null && sharedText == null) { finish(); return; }
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
         th = Ui.colors(this);
@@ -260,23 +270,15 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         setTitle(name);
         boolean pdf = uri != null && ("application/pdf".equals(getContentResolver().getType(uri)) || name.toLowerCase(Locale.ROOT).endsWith(".pdf") || "pdf".equals(in.getStringExtra("as")));
         if (uri != null) {
-            writable = (in.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
-            if ("file".equals(uri.getScheme())) { inRecents = true; writable = new File(uri.getPath()).canWrite(); } // from the built-in browser
-            else for (int f : new int[]{Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION})
-                try { getContentResolver().takePersistableUriPermission(uri, f); inRecents = true; writable |= f != Intent.FLAG_GRANT_READ_URI_PERMISSION; break; } catch (Exception ignored) { }
-            if (!inRecents && "content".equals(uri.getScheme())) // a file in a folder picked in the file browser: that folder's lasting permission covers it
-                for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions())
-                    if (uri.toString().startsWith(p.getUri().toString() + "/document/")) { inRecents = true; writable |= p.isWritePermission(); }
-            if (in.getBooleanExtra("temp", false)) inRecents = false; // unpacked from an archive or an e-mail: not worth keeping in Recent
+            int may = Ui.access(this, in, uri); inRecents = (may & Ui.LASTING) != 0; writable = (may & Ui.WRITE) != 0;
             if (inRecents) Ui.addRecent(this, uri, name, pdf ? "PDF" : MainActivity.kind(name), null);
             if (!pdf && !in.getBooleanExtra("astext", false) && SheetActivity.TYPES.contains(ext())) { // a spreadsheet: the grid (its "View as text" comes back here)
-                startActivity(new Intent(this, SheetActivity.class).setData(uri).putExtra("temp", in.getBooleanExtra("temp", false))
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | (writable && "content".equals(uri.getScheme()) ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0))); // it can save changes where this could
+                startActivity(new Intent(this, SheetActivity.class).setData(uri).putExtra("temp", in.getBooleanExtra("temp", false)).addFlags(Ui.grants(uri, writable))); // it can save changes where this could
                 finish();
                 return;
             }
             if (!pdf && !in.getBooleanExtra("astext", false) && SlidesActivity.TYPES.contains(ext())) { // a presentation: its slides (their "View as text" comes back here)
-                startActivity(new Intent(this, SlidesActivity.class).setData(uri).putExtra("temp", in.getBooleanExtra("temp", false)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                startActivity(new Intent(this, SlidesActivity.class).setData(uri).putExtra("temp", in.getBooleanExtra("temp", false)).addFlags(Ui.grants(uri, writable)));
                 finish();
                 return;
             }
@@ -290,7 +292,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (pdf) openPdf(null); else openText();
     }
 
-    void fail(Exception e) { Ui.toast(this, "Can't open: " + e.getMessage()); finish(); }
+    void fail(Exception e) { Ui.toast(this, "Can't open: " + Ui.why(e)); finish(); }
     String base() { return name.replaceAll("\\.[A-Za-z0-9]{1,8}$", ""); }
     void copy(String s) { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(name, s)); }
     void list(String title, List<? extends CharSequence> items, IntConsumer click) {
@@ -304,7 +306,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
 
     /** A presentation shown as its text: its slides again (the slides screen). */
     void asSlides() {
-        startActivity(new Intent(this, SlidesActivity.class).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
+        startActivity(new Intent(this, SlidesActivity.class).setData(uri).addFlags(Ui.grants(uri, writable)).putExtra("temp", getIntent().getBooleanExtra("temp", false)));
         finish();
     }
 
@@ -349,7 +351,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
         pv.open(fd, pass, e -> {
             if (Ui.gone(this)) return;
-            if (e == null) { invalidateOptionsMenu(); return; }
+            if (e == null) { invalidateOptionsMenu(); pended(); return; }
             if (e instanceof SecurityException)
                 Ui.prompt(this, pass == null ? "Password required" : "Wrong password, try again", "", null, this::openPdf)
                         .setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -618,7 +620,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             }
             @Override public void afterTextChanged(Editable s) {
                 if (insN > 0) { int a = insAt, n = insN; insN = 0; if (word != null && (a == 0 || s.charAt(a - 1) == '\n')) Rich.leading(s, a, a + n); } // typed at a line's start: the look of what follows, as in Word
-                if (editing) { dirty = true; rev++; tv.index(); }
+                if (editing) { dirty = true; rev++; if (!replacing) tv.index(); }
             }
         });
         Ui.content(this, tbox);
@@ -649,6 +651,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         String ext = ext();
         new Thread(() -> {
             byte[] b = null; CharSequence doc = null; String err = null, kind = null; ArrayList<Object[]> files = new ArrayList<>();
+            String was = Ui.stamp(this, uri); // before it is read: a file changed meanwhile is told apart later
             if (uri != null && !asText && !converts(ext) && !MainActivity.known(name)) // a file of a type its name doesn't tell: what its first bytes say
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     byte[] h = in.readNBytes(1 << 16); kind = Docs.sniff(h, Math.min(h.length, 2048));
@@ -674,16 +677,20 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             } catch (Exception ignored) { }
             String[] cs = {cs0}; boolean[] bm = {false};
             String s = doc != null || err != null ? null : b != null ? Core.decode(b, truncated, cs, bm) : sharedText;
-            CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null; BigFile hf0 = hf; boolean sh = sheets;
+            byte[] mine = null; // changes not saved last time, if the file is as it was then: a text, or a whole Word file
+            if (o != null && o.has("draft") && !truncated && hf == null && err == null) try { if (o.optString("draft").equals(was)) mine = java.nio.file.Files.readAllBytes(draft().toPath()); } catch (Exception | OutOfMemoryError ignored) { }
+            if (mine != null && doc == null) s = new String(mine, StandardCharsets.UTF_16BE);
+            byte[] kept = mine; CharSequence text = doc != null ? doc : s; String e0 = err; boolean conv = doc != null; BigFile hf0 = hf; boolean sh = sheets;
             runOnUiThread(() -> {
                 if (isDestroyed()) { if (hf0 != null) hf0.close(); return; }
-                if (hf0 != null) { converted = sh; truncated = false; attach.clear(); charset = hf0.cs.name(); bom = false; tbm.clear(); loaded = true; showHuge(hf0, o); return; }
+                base = was;
+                if (hf0 != null) { converted = sh; truncated = false; attach.clear(); charset = hf0.cs.name(); bom = false; tbm.clear(); loaded = true; showHuge(hf0, o); pended(); return; }
                 if (text == null) { fail(new IOException(e0 != null ? e0 : "unreadable file")); return; }
                 converted = conv;
                 attach.clear(); attach.addAll(files);
                 charset = cs[0] == null ? "UTF-8" : cs[0]; bom = bm[0];
                 tbm.clear(); loaded = true;
-                if (text.length() > LARGE) { showBig(text.toString(), o); return; }
+                if (text.length() > LARGE && (kept == null || conv)) { showBig(text.toString(), o); pended(); return; }
                 if (big != null || huge != null) { closeHuge(); big = null; lv = null; Ui.content(this, tbox); } // back from a list view (encoding change)
                 tv.rich = Rich.bind(text, tv); // before the text is laid out: its pictures and tables take the view's sizes
                 if (tv.rich != null && tv.getWidth() > 0) tv.rich.avail = tv.getWidth() - tv.getCompoundPaddingLeft() - tv.getCompoundPaddingRight();
@@ -692,7 +699,12 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 applyMd();
                 if (truncated) Ui.toast(this, "Large file: showing the first 4 MB (read-only)");
                 if (editNew && !editing) { editNew = false; setEditing(true); }
+                if (kept != null) {
+                    Ui.toast(this, "Your changes not saved last time are back");
+                    if (conv) startWord(kept); else { if (!editing) setEditing(true); dirty = true; rev++; }
+                }
                 invalidateOptionsMenu();
+                pended();
             });
         }).start();
     }
@@ -774,10 +786,9 @@ public class ViewerActivity extends Activity implements PdfView.Host {
      * null if that fails (no space left...).
      */
     File copyStream(byte[] head, InputStream in) {
-        File dir = new File(getCacheDir(), "streamed"), f = new File(dir, Integer.toHexString(uri.toString().hashCode()) + "-" + Archives.safeName(name));
-        long n = 0, last = 0;
+        long n = 0, last = 0; File f = null;
         try {
-            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            f = streamed("." + ext());
             try (OutputStream o = new FileOutputStream(f)) {
                 if (head != null) { o.write(head); n = head.length; }
                 byte[] buf = new byte[1 << 20];
@@ -788,8 +799,15 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 }
             }
             return f;
-        } catch (Exception | OutOfMemoryError e) { f.delete(); return null; }
+        } catch (Exception | OutOfMemoryError e) { if (f != null) f.delete(); return null; }
         finally { runOnUiThread(() -> { if (huge == null) { hugeRead = null; hugeSubtitle(); } }); }
+    }
+    /** A new file in the cache for a copy of this document (each window its own); those left when the app was stopped go after a day. */
+    File streamed(String end) throws IOException {
+        File dir = new File(getCacheDir(), "streamed");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no space left");
+        File[] old = dir.listFiles(); if (old != null) for (File x : old) if (x.lastModified() < System.currentTimeMillis() - 86_400_000L) x.delete();
+        return File.createTempFile("copy", end, dir);
     }
     /** The file read where it is (memory-mapped), for readers that need only parts of it; an app that only streams it: a copy in the cache. Null if neither works. */
     PdfLite.Buf mapped() {
@@ -809,7 +827,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         File src = "file".equals(uri.getScheme()) && uri.getPath() != null ? new File(uri.getPath()) : streamCopy != null ? streamCopy : Ui.inPlace(this, uri, keep);
         if (src == null) try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) src = streamCopy = copyStream(null, in); } catch (Exception ignored) { }
         if (src == null) return null;
-        File out = new File(new File(getCacheDir(), "streamed"), Integer.toHexString(uri.toString().hashCode()) + "-sheets.txt");
+        File out;
+        try { out = streamed(".txt"); } catch (IOException e) { return null; }
         try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(src);
              java.io.Writer w = new java.io.BufferedWriter(new java.io.OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8), 1 << 16)) {
             long[] last = {0};
@@ -1056,7 +1075,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
     void setEditing(boolean on) {
         if (on && converted && word == null) {
-            if (WORDX.contains(ext()) && big == null && uri != null) startWord();
+            if (WORDX.contains(ext()) && big == null && uri != null) startWord(null);
             else Ui.toast(this, "This document opens read-only (its text is shown, the file is not changed)");
             return;
         }
@@ -1088,27 +1107,45 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     boolean canSave() { return writable && !truncated && uri != null; }
     /** Word files edited as text: .doc and other formats stay read-only. */
     static final Set<String> WORDX = Set.of("docx", "docm", "dotx", "dotm");
-    /** Opens a Word file's paragraphs for editing, from a copy of the file (it is also where the parts not edited come from). */
-    void startWord() {
-        Uri src = uri; File f = new File(getCacheDir(), "edit-" + Integer.toHexString(src.hashCode()) + ".docx");
-        Ui.toast(this, "Opening for editing…"); int screen = screenPx();
+    /**
+     * Opens a Word file's paragraphs for editing, from a copy of the file (it is also where the parts not edited come
+     * from). kept: the file with changes not saved last time (keepDraft), to go on with; null: the file itself.
+     */
+    void startWord(byte[] kept) {
+        if (opening) return;
+        opening = true;
+        Uri src = uri; int screen = screenPx();
+        if (kept == null) Ui.toast(this, "Opening for editing…");
         new Thread(() -> {
-            String err = null; Word w = null; CharSequence t = null;
+            String err = null; Word w = null; CharSequence t = null; File f = null;
             try {
-                try (InputStream in = getContentResolver().openInputStream(src); OutputStream o = new FileOutputStream(f)) { in.transferTo(o); }
+                File[] old = getCacheDir().listFiles((d, n) -> n.startsWith("edit") && n.endsWith(".docx")); // copies left when the app was stopped
+                if (old != null) for (File x : old) if (x.lastModified() < System.currentTimeMillis() - 86_400_000L) x.delete();
+                f = File.createTempFile("edit", ".docx", getCacheDir());
+                try (InputStream in = kept != null ? new java.io.ByteArrayInputStream(kept) : getContentResolver().openInputStream(src); OutputStream o = new FileOutputStream(f)) {
+                    if (in == null) throw new IOException("unreadable file");
+                    in.transferTo(o);
+                }
                 try (ZipFile z = new ZipFile(f)) {
                     w = Word.open(z);
                     if (w.text.length == 0) err = "it has no paragraphs"; else if (w.lines().length() > LARGE) err = "it is too long to edit here";
                     else t = Rich.word(w, z, screen);
                 }
             } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
-            String m = err; Word w0 = w; CharSequence t0 = t;
+            String m = err; Word w0 = w; CharSequence t0 = t; File f0 = f;
             runOnUiThread(() -> {
-                if (m != null || isDestroyed() || editing) { f.delete(); if (m != null && !isDestroyed()) Ui.toast(this, "Can't edit this document: " + m); return; }
-                wordState = textState(); word = w0; wordSrc = f;
+                opening = false;
+                if (m != null || isDestroyed() || editing) {
+                    if (f0 != null) f0.delete();
+                    if (m != null && !isDestroyed()) Ui.toast(this, "Can't edit this document: " + m);
+                    pended(); return;
+                }
+                wordState = textState(); word = w0; wordSrc = f0;
                 showWord(t0); dirty = false;
                 setEditing(true);
-                Ui.toast(this, "Select text to make it bold, italic, underlined, coloured or another size, or to set its paragraph's style (also in ⋮). Each paragraph is a line; " + Word.BREAK + " is a line break inside one");
+                if (kept != null) { dirty = true; rev++; invalidateOptionsMenu(); }
+                else Ui.toast(this, "Select text to make it bold, italic, underlined, coloured or another size, or to set its paragraph's style (also in ⋮). Each paragraph is a line; " + Word.BREAK + " is a line break inside one");
+                pended();
             });
         }).start();
     }
@@ -1150,40 +1187,82 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         wordSrc = null; dirty = false;
         loadText(o != null && o.has("cs") ? o.optString("cs") : null, o);
     }
-    /** The Word file with the edited lines, to dest: the open file (Save) or one picked in the save screen (Save as). */
+    /** The Word file with the edited lines, to dest: the open file (Save) or one picked in the save screen (Save as), which is then the one open. */
     void saveWord(Uri dest, boolean sync, boolean finish) {
         if (word == null || wordSrc == null) return;
         boolean own = dest.equals(uri);
-        if (!own && Ui.sameFile(this, uri, null, dest)) { Ui.toast(this, "That is the file that is open here: use Save"); return; }
+        if (!own && Ui.sameFile(this, uri, null, dest)) { leaving = false; Ui.toast(this, "That is the file that is open here: use Save"); return; }
         Word w = word; File src = wordSrc; String s = all(); int r = rev, screen = screenPx();
         Word.Fmt fmt = Rich.fmt(tv.getText(), w); String styles = w.stylesChanged ? w.styles : null; // what the editor shows, read now
-        int bold = 0, ital = 0; for (int i = 0; fmt.want(i) != null; i++) for (int k = 0; k < fmt.want(i)[0].length; k++) { bold += fmt.want(i)[Word.B][k]; ital += fmt.want(i)[Word.I][k]; }
+        int bold = 0, ital = 0; for (int i = 0; fmt.want(i) != null; i++) { for (int x : fmt.want(i)[Word.B]) bold += x; for (int x : fmt.want(i)[Word.I]) ital += x; }
         android.util.Log.i(PdfView.TAG, "word: saving; characters bold " + bold + ", italic " + ital);
         Runnable job = () -> {
-            String err = null; Word now = null; CharSequence fresh = null;
-            try {
-                String x = w.apply(s, fmt); now = w.again(x);
-                try (ZipFile z = new ZipFile(src); Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) {
-                    BufferedOutputStream b = new BufferedOutputStream(o, 1 << 16);
-                    Word.write(z, b, x, styles); b.flush();
-                    o.done();
+            String err = null; Word now = null; CharSequence fresh = null; File made = null; boolean old = false;
+            synchronized (WRITING) { try {
+                old = own && r < savedRev; // a later change is in the file already
+                if (!old) {
+                    String x = w.apply(s, fmt); now = w.again(x);
+                    made = File.createTempFile("edit", ".docx", getCacheDir()); // whole and read back before the file itself is touched
+                    try (ZipFile z = new ZipFile(src); OutputStream o = new BufferedOutputStream(new FileOutputStream(made), 1 << 16)) { Word.write(z, o, x, styles); }
+                    try (ZipFile z = new ZipFile(made)) { if (!Word.read(z).equals(x)) throw new IOException("the saved file doesn't read back as it should"); }
+                    try (InputStream in = new FileInputStream(made)) { Ui.put(this, in, dest, own); }
+                    if (own) { savedRev = r; base = Ui.stamp(this, dest); }
+                    if (!now.lines().equals(s)) try (ZipFile z = new ZipFile(src)) { fresh = Rich.word(now, z, screen); } // what was written differs: show that
                 }
-                if (own && !now.lines().equals(s)) try (ZipFile z = new ZipFile(src)) { fresh = Rich.word(now, z, screen); } // what was written differs: show that
-            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); if (own) base = Ui.stamp(this, dest); } }
+            if (made != null) made.delete();
             if (err != null && !own) Ui.dropEmpty(getContentResolver(), dest);
-            String m = err; Word w1 = now; CharSequence t1 = fresh;
+            String m = err; Word w1 = now; CharSequence t1 = fresh; boolean late = old;
             runOnUiThread(() -> {
                 if (m != null && own) writable = false; // offer "Save as…" from now on
-                Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
-                if (m == null && own && word == w) {
+                if (!late) Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
+                if (m == null && !late && word == w) {
                     word = w1;
                     if (r == rev) { dirty = false; if (t1 != null && !w1.lines().equals(all())) { int c = tv.getSelectionStart(); showWord(t1); tv.setSelection(Math.max(0, Math.min(c, tv.length()))); dirty = false; } }
-                    if (finish && !editing) endWord();
+                    if (!own) become(dest);
+                    if ((finish || !own) && !editing && !dirty) endWord();
                 }
-                invalidateOptionsMenu();
+                left(m == null);
             });
         };
-        if (sync) job.run(); else new Thread(job).start();
+        if (sync) job.run(); else new Thread(job, "save").start();
+    }
+    /** After a save: closes the screen if it is being left (and everything is in the file); a save that failed keeps it open. */
+    void left(boolean saved) {
+        invalidateOptionsMenu();
+        if (!leaving || Ui.gone(this)) return;
+        leaving = false;
+        if (saved && !dirty) finish(); else leave(); // failed: Save as is offered; typed meanwhile: saved again
+    }
+    /** The document was saved under another name (Save as): from now on that file is the one open here, as in other editors. */
+    void become(Uri out) {
+        draft().delete();
+        uri = out; name = Ui.name(this, out); setTitle(name);
+        writable = true; inRecents = false;
+        try { getContentResolver().takePersistableUriPermission(out, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); inRecents = true; } catch (Exception ignored) { }
+        savedRev = -1;
+        side = new File(getFilesDir(), sideName(out.toString(), converts(ext()), ext()));
+        setIntent(new Intent(getIntent()).setAction(Intent.ACTION_VIEW).setData(out).putExtra("temp", false).putExtra("edit", false));
+        new Thread(() -> { String b = Ui.stamp(this, out); runOnUiThread(() -> { if (out.equals(uri)) base = b; }); }).start();
+    }
+    /** Where changes that could not be saved in the file are kept (keepDraft). */
+    File draft() { return new File(getFilesDir(), side.getName().replace(".json", ".draft")); }
+    /**
+     * Changes that are not in the file (it is read-only, or saving failed) are kept while the app is away, as Android
+     * may stop it: they are back when the file is opened again, if it is as it was. A text as UTF-16, a Word document as
+     * the whole file with its changes. True if they are kept.
+     */
+    boolean keepDraft() {
+        File f = draft(), t = new File(f.getPath() + ".new");
+        if (!dirty) { f.delete(); return false; }
+        try {
+            if (word != null) {
+                String x = word.apply(all(), Rich.fmt(tv.getText(), word));
+                try (ZipFile z = new ZipFile(wordSrc); OutputStream o = new BufferedOutputStream(new FileOutputStream(t), 1 << 16)) { Word.write(z, o, x, word.stylesChanged ? word.styles : null); }
+            } else java.nio.file.Files.write(t.toPath(), all().getBytes(StandardCharsets.UTF_16BE));
+            if (t.renameTo(f)) return true;
+        } catch (Exception | OutOfMemoryError e) { android.util.Log.w(PdfView.TAG, "changes not kept: " + e); }
+        t.delete(); return false;
     }
     void saveAs() { if (loaded && !truncated) create(RQ_SAVEAS, mime(name), name); }
     /**
@@ -1209,35 +1288,36 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         final boolean fits = charset != null && Charset.forName(charset).newEncoder().canEncode(s);
         if (!fits) { charset = "UTF-8"; bom = false; }
         String cs = charset; boolean b = bom; int r = rev;
+        boolean own = dest.equals(uri); // the file that is open; else one picked in the system's save screen
         Runnable job = () -> {
-            String err = null;
-            boolean own = dest.equals(uri); // the file that is open; else one picked in the system's save screen
-            try {
-                byte[] data = s.getBytes(Charset.forName(cs)); // made before the file is opened: opening may empty it
-                try (Ui.Out o = own ? Ui.out(getContentResolver(), dest) : Ui.saveAs(getContentResolver(), dest)) {
-                    if (b) o.write(cs.equals("UTF-8") ? new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF} : cs.equals("UTF-16LE") ? new byte[]{(byte) 0xFF, (byte) 0xFE} : new byte[]{(byte) 0xFE, (byte) 0xFF});
-                    o.write(data);
-                    o.done(); // all of it: the file ends here (what a longer one held before is cut off)
+            String err = null; boolean old = false;
+            synchronized (WRITING) { try {
+                old = own && r < savedRev; // a later change is in the file already
+                if (!old) {
+                    Ui.put(this, new java.io.ByteArrayInputStream(((b ? "\uFEFF" : "") + s).getBytes(Charset.forName(cs))), dest, own); // (b: with the byte order mark it had)
+                    if (own) { savedRev = r; base = Ui.stamp(this, dest); }
                 }
-            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); }
+            } catch (Exception | OutOfMemoryError e) { err = Ui.why(e); if (own) base = Ui.stamp(this, dest); } }
             if (err != null && !own) Ui.dropEmpty(getContentResolver(), dest);
-            String m = err;
+            String m = err; boolean late = old;
             runOnUiThread(() -> {
-                if (m == null && r == rev) dirty = false;              // nothing was typed while saving
-                if (m != null && dest.equals(uri)) writable = false;   // offer "Save as…" from now on
-                Ui.toast(this, m != null ? "Save failed: " + m : fits ? "Saved" : "Saved as UTF-8 (the old encoding can't store some characters)");
-                invalidateOptionsMenu();
+                if (m == null && r == rev) dirty = false; // nothing was typed while saving
+                if (m != null && own) writable = false;   // offer "Save as…" from now on
+                if (!late) Ui.toast(this, m != null ? "Save failed: " + m : fits ? "Saved" : "Saved as UTF-8 (the old encoding can't store some characters)");
+                if (m == null && !own) become(dest);
+                left(m == null);
             });
         };
-        if (sync) job.run(); else new Thread(job).start();
+        if (sync) job.run(); else new Thread(job, "save").start();
     }
-    /** Leaves the document; asks first when edits would be lost (text that can't be saved in place, form entries). */
+    /** Leaves the document: changed text is saved first; asks when edits would be lost (text that can't be saved in place, form entries). */
     void leave() {
-        boolean text = tv != null && dirty && !canSave(), forms = pv != null && pv.formsDirty;
+        boolean text = tv != null && dirty, forms = pv != null && pv.formsDirty;
         if (!text && !forms) { finish(); return; }
+        if (text && canSave()) { leaving = true; if (word != null) saveWord(uri, false, false); else saveText(uri, false); return; }
         new AlertDialog.Builder(this).setMessage(text ? "Your changes to this file are not saved." : "Your form entries or text edits are not saved.")
-                .setPositiveButton(text ? "Save as…" : "Save copy…", (d, w) -> { if (text) saveAs(); else act(SAVE); })
-                .setNegativeButton("Discard", (d, w) -> finish()).setNeutralButton(android.R.string.cancel, null).show();
+                .setPositiveButton(text ? "Save as…" : "Save copy…", (d, w) -> { if (text) { leaving = true; saveAs(); } else act(SAVE); })
+                .setNegativeButton("Discard", (d, w) -> { dirty = false; if (pv != null) pv.formsDirty = false; finish(); }).setNeutralButton(android.R.string.cancel, null).show();
     }
     void toggleTextBookmark() {
         if (huge != null) { long off = hugePos(); boolean had = hbm.remove(off); if (!had) hbm.add(off); Ui.toast(this, had ? "Bookmark removed" : "Bookmarked"); return; }
@@ -1287,7 +1367,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (huge != null) { hugeResults(); return; }
         String s = all(); ArrayList<CharSequence> items = new ArrayList<>(); ArrayList<Integer> at = new ArrayList<>();
         for (int i = Core.scan(s, query, 0, 1); i >= 0 && items.size() < 500; i = Core.scan(s, query, i + 1, 1)) {
-            int ls = s.lastIndexOf('\n', i) + 1, le = s.indexOf('\n', i);
+            int ls = s.lastIndexOf('\n', i - 1) + 1, le = s.indexOf('\n', i);
             if (le < 0) le = s.length();
             items.add(s.substring(Math.max(ls, i - 40), Math.min(le, i + query.length() + 60))); at.add(i);
         }
@@ -1522,7 +1602,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (!editing) setEditing(true);
                 if (!editing) return;
                 Editable t = tv.getText(); int[] at = Core.all(t.toString(), q);
-                for (int k = at.length - 1; k >= 0; k--) t.replace(at[k], at[k] + q.length(), r.getText());
+                replacing = true; tv.beginBatchEdit();
+                try { for (int k = at.length - 1; k >= 0; k--) t.replace(at[k], at[k] + q.length(), r.getText()); } finally { tv.endBatchEdit(); replacing = false; tv.index(); }
                 query = q; Ui.toast(this, at.length == 0 ? "Not found" : "Replaced " + at.length + (at.length == 1 ? " time" : " times"));
                 if (at.length > 0) d.dismiss();
             });
@@ -1736,9 +1817,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
             case SAVEAS: if (pv != null) pdfSave("Save as", name.toLowerCase(Locale.ROOT).endsWith(".pdf") ? name : base() + ".pdf"); else saveAs(); break;
             case FLAT: create(RQ_FLAT, "application/pdf", base() + "-flattened.pdf"); break;
             case PRINT: print(); break;
-            case THEME: if (tv != null && dirty && !canSave()) Ui.toast(this, "Save your changes first (Save as…)"); // the theme change restarts this screen
-                else Ui.pickTheme(this);
-                break;
+            case THEME: Ui.pickTheme(this); break; // (it restarts this screen: changes not saved are kept, see keepDraft)
             case ABOUT: Ui.about(this); break;
             case BACK: if (pv != null) pv.goBack(); break;
             case STOPFIND: if (pv != null) pv.stopSearch(); else if (huge != null) { hugeJob++; hugeBusy(null); } break;
@@ -1771,7 +1850,8 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 fitText(); tv.invalidate();
             } break;
             case FONT: { int f = (Ui.prefs(this).getInt("font", 0) + 1) % 3; Ui.prefs(this).edit().putInt("font", f).apply(); tv.setTypeface(FONTS[f]); refreshBig(); invalidateOptionsMenu(); } break;
-            case ENC: new AlertDialog.Builder(this).setTitle("Text encoding").setItems(ENCS, (d, i) -> loadText(ENCS[i], textState())).show(); break;
+            case ENC: if (dirty) { Ui.toast(this, "Save your changes first"); break; } // the file is read again
+                new AlertDialog.Builder(this).setTitle("Text encoding").setItems(ENCS, (d, i) -> loadText(ENCS[i], textState())).show(); break;
         }
     }
     @Override public boolean onKeyDown(int k, KeyEvent e) {
@@ -1809,24 +1889,41 @@ public class ViewerActivity extends Activity implements PdfView.Host {
     }
 
     @Override protected void onActivityResult(int rq, int rs, Intent d) {
-        if (rs != RESULT_OK || d == null || d.getData() == null) return;
+        if (rs != RESULT_OK || d == null || d.getData() == null) { if (rq == RQ_SAVEAS) leaving = false; return; }
+        pend = new Object[]{rq, d};
+        pended();
+    }
+    /** The result of a system screen, once the document is open: at once, or (Android had stopped the app meanwhile) when it has been read again. */
+    void pended() {
+        Object[] p = pend;
+        if (p == null || Ui.gone(this) || (pv != null ? pv.n == 0 : !loaded || opening)) return;
+        pend = null;
+        result((Integer) p[0], (Intent) p[1]);
+    }
+    static boolean writes(int rq) { return rq == RQ_ATTACH || rq == RQ_NOTES || rq == RQ_OCR || rq == RQ_PAGES || rq == RQ_PNG || rq == RQ_FLAT || rq == RQ_SAVE; }
+    void result(int rq, Intent d) {
         Uri out = d.getData();
-        boolean writes = rq == RQ_ATTACH || rq == RQ_NOTES || rq == RQ_OCR || rq == RQ_PAGES || rq == RQ_PNG || rq == RQ_FLAT || rq == RQ_SAVE;
-        if (writes && pv != null && Ui.sameFile(this, uri, pv.fd, out)) { // its pages are read from that file while it is shown; and its notes would be in it twice
+        if (writes(rq) && pv != null && Ui.sameFile(this, uri, pv.fd, out)) { // its pages are read from that file while it is shown; and its notes would be in it twice
             Ui.toast(this, "That is the PDF that is open here: save under another name");
             return;
         }
-        if (rq == RQ_ATTACH && saving != null) { byte[] data = (byte[]) saving[1]; writeBytes(out, data); return; }
+        if (rq == RQ_ATTACH) {
+            int k = state == null ? -1 : state.getInt("attach", -1);
+            Object[] a = saving != null ? saving : k >= 0 && k < attach.size() ? attach.get(k) : null;
+            if (a != null) writeBytes(out, (byte[]) a[1]); else lost(out);
+            return;
+        }
         if (rq == RQ_SAVEAS && tv != null) { if (word != null) saveWord(out, false, false); else if (converted || huge != null) copyOriginal(out); else saveText(out, false); return; }
-        if (rq == RQ_NOTES || rq == RQ_OCR) { String txt = rq == RQ_NOTES ? summary() : ocrText; writeText(out, txt == null ? "" : txt); return; }
+        if (rq == RQ_NOTES || rq == RQ_OCR) { String txt = rq == RQ_NOTES ? summary() : ocrText; if (txt != null) writeBytes(out, txt.getBytes(StandardCharsets.UTF_8)); else lost(out); return; }
         if (pv == null) return;
         if (rq == RQ_PIC) { addPicture(out); return; }
-        if (rq == RQ_MERGE && pages != null) {
+        if (rq == RQ_MERGE) {
+            if (pages == null) { pages = new Pages(this, pv); pages.show(); }
             ArrayList<Uri> us = new ArrayList<>();
             if (d.getClipData() != null) for (int i = 0; i < d.getClipData().getItemCount(); i++) us.add(d.getClipData().getItemAt(i).getUri()); else us.add(out);
             pages.add(us); return;
         }
-        if (rq == RQ_PAGES && pages != null) { pages.save(out); return; }
+        if (rq == RQ_PAGES) { if (pages != null) pages.save(out); else lost(out); return; }
         if (rq == RQ_PNG) try {
             OutputStream os = Ui.saveAs(getContentResolver(), out);
             Ui.toast(this, "Saving picture…");
@@ -1859,6 +1956,11 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
     }
 
+    /** What was to be saved is gone (Android stopped the app while the save screen was open): the empty file made for it goes too, and the person is told. */
+    void lost(Uri out) {
+        new Thread(() -> Ui.dropEmpty(getContentResolver(), out)).start();
+        Ui.toast(this, "Nothing was saved: Android had closed the app meanwhile. Please try again");
+    }
     /** Save as for a converted document (e-book, office file, RTF): a byte-for-byte copy of the original file. */
     void copyOriginal(Uri out) {
         Uri src = uri;
@@ -1933,7 +2035,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                     .setNegativeButton("Close", (d, i) -> finish()).setOnCancelListener(d -> finish()).show();
             return;
         }
-        Intent i = new Intent(this, c).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("temp", getIntent().getBooleanExtra("temp", false));
+        Intent i = new Intent(this, c).setData(uri).addFlags(Ui.grants(uri, writable)).putExtra("temp", getIntent().getBooleanExtra("temp", false));
         if (kind.equals("pdf")) i.putExtra("as", "pdf");
         startActivity(i);
         finish();
@@ -1969,31 +2071,26 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }).start();
     }
 
-    void writeText(Uri out, String txt) {
-        new Thread(() -> {
-            String err = null;
-            try (Ui.Out os = Ui.saveAs(getContentResolver(), out)) { os.write(txt.getBytes(StandardCharsets.UTF_8)); os.done(); } catch (Exception e) { err = Ui.why(e); }
-            if (err != null) Ui.dropEmpty(getContentResolver(), out);
-            String m = err == null ? "Saved" : "Save failed: " + err;
-            runOnUiThread(() -> Ui.toast(this, m));
-        }).start();
-    }
-
     // ---------- persistence: annotations, bookmarks and position in a per-document JSON sidecar ----------
     @Override protected void onPause() {
         super.onPause();
         JSONObject o = null; String prog = null;
         if (pv != null && pv.n > 0) { o = pv.save(); prog = "p. " + (pv.curPage() + 1) + "/" + pv.n; }
-        else if (tv != null && loaded && (big != null || huge != null || tv.getLayout() != null)) { // not while loading: the empty view would overwrite the saved state
-            o = textState();
-            prog = (huge != null ? hugePercent() : big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
+        else if (tv != null && loaded) { // not while loading: the empty view would overwrite the saved state
             if (dirty && canSave()) { if (word != null) saveWord(uri, true, false); else saveText(uri, true); } // synchronous: must be on disk before this screen can restart
+            boolean kept = keepDraft();
+            if (kept || big != null || huge != null || tv.getLayout() != null) o = textState(); // (before it is laid out the place isn't known)
+            if (kept) try { o = new JSONObject(o.toString()).put("draft", base); } catch (Exception ignored) { }
+            prog = (huge != null ? hugePercent() : big != null ? lv.getFirstVisiblePosition() * 100 / Math.max(1, cs.length - 1) : Math.min(100, sv.getScrollY() * 100 / Math.max(1, tv.getHeight() - sv.getHeight()))) + "%";
         }
-        if (o != null) try (FileOutputStream f = new FileOutputStream(side)) { f.write(o.toString().getBytes(StandardCharsets.UTF_8)); } catch (Exception ignored) { }
+        if (o != null) Ui.write(side, o.toString().getBytes(StandardCharsets.UTF_8));
         if (inRecents && prog != null) { Ui.addRecent(this, uri, name, pv != null ? "PDF" : MainActivity.kind(name), prog); Ui.shortcut(this, uri, name); }
     }
     @Override protected void onSaveInstanceState(Bundle o) { // form entries live only in the renderer: replay them after a restart
         super.onSaveInstanceState(o);
+        if (uri != null && !uri.equals(first)) o.putParcelable("doc", uri);
+        o.putInt("png", pngPage); o.putBoolean("editable", editableSave); o.putInt("attach", saving == null ? -1 : attach.indexOf(saving));
+        if (ocrText != null && ocrText.length() < 100_000) o.putString("ocr", ocrText); // (what is kept here has to be small)
         if (pv != null && !pv.edits.isEmpty()) { o.putParcelableArrayList("forms", pv.edits); o.putBoolean("formsDirty", pv.formsDirty); }
         if (pv != null && !pv.objEdits.isEmpty()) { // text changed in the PDF itself lives in the renderer too
             JSONArray a = new JSONArray();
@@ -2010,6 +2107,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         if (tts != null) tts.shutdown();
         if (pv != null) pv.close();
         closeHuge(); hugeTasks.shutdown();
-        if (isFinishing()) for (File f : new File[]{streamCopy, sheetText, wordSrc}) if (f != null) f.delete(); // copies made for this file
+        if (pend != null && isFinishing() && (writes((Integer) pend[0]) || (Integer) pend[0] == RQ_SAVEAS)) { Uri to = ((Intent) pend[1]).getData(); android.content.ContentResolver r = getContentResolver(); new Thread(() -> Ui.dropEmpty(r, to)).start(); } // the document could not be read: nothing to save there
+        for (File f : new File[]{streamCopy, sheetText, wordSrc}) if (f != null) f.delete(); // copies made for this file (started again, the screen makes its own)
     }
 }
