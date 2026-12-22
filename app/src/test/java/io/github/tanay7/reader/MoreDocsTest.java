@@ -236,6 +236,17 @@ public class MoreDocsTest {
         s.remove("__substg1.0_10130102"); s.put("__substg1.0_10090102", LZFU_EXAMPLE);
         o = read("mail.msg", cfbFile(s));
         assertTrue(o.text, o.text.endsWith("Subject: Quarterly report\n\nhello world"));
+        // 8-bit text: in the message's own code page, else windows-1252
+        s.remove("__substg1.0_0037001F"); s.put("__substg1.0_0037001E", "Отчёт".getBytes("windows-1251"));
+        assertTrue(read("mail.msg", cfbFile(s)).text.contains("Subject: Îò÷¸ò\n"));
+        s.put("__properties_version1.0", ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).putInt(48, 0x3FFD0003).putInt(56, 1251).array());
+        assertTrue(read("mail.msg", cfbFile(s)).text.contains("Subject: Отчёт\n"));
+    }
+    /** Files from before compound ones say so, instead of being shown as text made of their bytes. */
+    @Test public void olderThanCompoundFiles() throws IOException {
+        for (Object[] x : new Object[][]{{"a.xls", "090206000000100000000000", "Excel 4"}, {"a.xls", "090406000000100000000000", "Excel 4"}, {"a.xls", "0900040002001000", "Excel 4"}, {"a.doc", "dba52d000000090400000000", "Word 95"}})
+            try { kind((String) x[0], new String(hex((String) x[1] + "0000"), StandardCharsets.ISO_8859_1)); fail((String) x[1]); } catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains((String) x[2])); }
+        assertEquals("txt", kind("a.xls", "\ta\tb\n1\t2\t3\n")); // tab-separated text that starts with an empty cell
     }
 
     @Test public void kindlePalmAndFictionBooks() throws IOException {

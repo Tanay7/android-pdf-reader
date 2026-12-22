@@ -98,6 +98,7 @@ final class Slides {
     private final Map<String, Part> recent = new LinkedHashMap<>(16, .75f, true); // slides: the few drawn last
     private final Map<String, Bitmap> pics = new LinkedHashMap<>(16, .75f, true);
     private final Map<String, int[]> dims = new HashMap<>(); // a picture's own size in pixels
+    private final Map<String, String> keys = new HashMap<>(); // a picture's part and the size wanted: its name in pics
     private long picBytes;
     /** Parts whose text was edited here, as they are now (read before the file's own). */
     final Map<String, byte[]> edits = new LinkedHashMap<>();
@@ -168,6 +169,7 @@ final class Slides {
     }
     /** A relationship's target as a part name: relative to the part's folder, or from the root. */
     static String resolve(String part, String target) {
+        target = Docs.percent(target);
         if (target.startsWith("/")) return target.substring(1);
         ArrayList<String> p = new ArrayList<>(List.of(part.split("/"))); p.remove(p.size() - 1);
         for (String s : target.split("/")) { if (s.equals("..")) { if (!p.isEmpty()) p.remove(p.size() - 1); } else if (!s.equals(".") && !s.isEmpty()) p.add(s); }
@@ -415,7 +417,8 @@ final class Slides {
     /** The shapes of a shape tree; placeholders only from a slide (on layouts and masters they are prompts). */
     void tree(Canvas c, Element t, Part p, int slide, boolean ph) {
         for (Element e : kids(t)) {
-            try { shape(c, e, p, slide, ph); } catch (RuntimeException ignored) { } // one bad shape doesn't lose the slide
+            int n = c.getSaveCount();
+            try { shape(c, e, p, slide, ph); } catch (RuntimeException ignored) { c.restoreToCount(n); } // one bad shape doesn't lose the slide, nor leave the rest turned or clipped as it was
         }
     }
     void shape(Canvas c, Element e, Part p, int slide, boolean ph) {
@@ -749,17 +752,18 @@ final class Slides {
     Bitmap picture(Part p, Element blip, RectF r) {
         String part = blip == null ? null : p.rels.get(blip.getAttributeNS(R, "embed"));
         if (part == null) return null;
+        int want = Math.max(64, Math.min(2400, Math.round(Math.max(r.width(), r.height()) * 2.5f)));
+        String key = keys.get(part + "@" + want); Bitmap b = key == null ? null : pics.get(key);
+        if (b != null) return b; // drawn before at this size: its file isn't read again
         long size = z.size(part);
         if (size < 0 || size > 256L << 20) return null;
         try {
             byte[] data; try (InputStream in = z.open(part)) { data = in.readAllBytes(); }
-            int want = Math.max(64, Math.min(2400, Math.round(Math.max(r.width(), r.height()) * 2.5f)));
-            String key; Bitmap b;
             if (Metafile.is(data)) { // a Windows metafile (EMF, WMF): played at about the size a photo is decoded at
                 float[] ms = Metafile.size(data);
                 if (ms == null) return null;
                 dims.put(part, new int[]{Math.max(1, Math.round(ms[0])), Math.max(1, Math.round(ms[1]))});
-                key = part + "@m" + want;
+                keys.put(part + "@" + want, key = part + "@m" + want);
                 if ((b = pics.get(key)) != null) return b;
                 b = Metafile.bitmap(data, want);
             } else {
@@ -768,7 +772,7 @@ final class Slides {
                 if (o.outWidth <= 0 || o.outHeight <= 0) return null;
                 dims.put(part, new int[]{o.outWidth, o.outHeight});
                 int sample = 1; while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= want) sample *= 2;
-                key = part + "@" + sample;
+                keys.put(part + "@" + want, key = part + "@s" + sample);
                 if ((b = pics.get(key)) != null) return b;
                 o = new BitmapFactory.Options(); o.inSampleSize = sample;
                 b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
@@ -805,8 +809,9 @@ final class Slides {
         if (uri.endsWith("/chart")) { // drawn from the values saved with it
             Element ch = kid(gd, "chart");
             Element space = ch == null ? null : xml(p.rels.get(ch.getAttributeNS(R, "id")));
-            if (space != null) try { c.save(); Charts.draw(this, c, r, space, p); c.restore(); return; }
-            catch (RuntimeException ex) { c.restore(); android.util.Log.w(PdfView.TAG, "chart: " + ex); }
+            int n = c.getSaveCount();
+            if (space != null) try { Charts.draw(this, c, r, space, p); return; }
+            catch (RuntimeException ex) { c.restoreToCount(n); android.util.Log.w(PdfView.TAG, "chart: " + ex); }
         }
         if (uri.endsWith("/chart") || uri.endsWith("/chartex")) {
             Paint b = new Paint(Paint.ANTI_ALIAS_FLAG); b.setStyle(Paint.Style.STROKE); b.setColor(0xFFBBBBBB); b.setStrokeWidth(.75f);
@@ -1237,12 +1242,8 @@ final class Slides {
         m.put("ppt/slideMasters/_rels/slideMaster1.xml.rels", ("<Relationships xmlns=\"" + rel + "\"><Relationship Id=\"rId1\" Type=\"" + R + "/theme\" Target=\"../theme/theme1.xml\"/></Relationships>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         m.put("ppt/theme/theme1.xml", theme != null ? theme : OFFICE.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         m.put("ppt/charts/chart1.xml", chart);
-        Src z = new Src() {
-            @Override public long size(String part) { byte[] b = m.get(part); return b == null ? -1 : b.length; }
-            @Override public InputStream open(String part) throws IOException { byte[] b = m.get(part); if (b == null) throw new IOException("no " + part); return new java.io.ByteArrayInputStream(b); }
-        };
         try {
-            Slides s = new Slides(z);
+            Slides s = new Slides(parts(m));
             Part p = s.part("ppt/slideMasters/slideMaster1.xml");
             Element space = s.xml("ppt/charts/chart1.xml");
             if (p == null || space == null || !(w > 0 && h > 0)) return null;

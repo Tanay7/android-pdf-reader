@@ -37,7 +37,7 @@ final class Cfb {
             ss = 1 << shift; per = ss / 4; cutoff = i32(h, 0x38);
             int nFat = i32(h, 0x2C), difStart = i32(h, 0x44), nDif = i32(h, 0x48);
             for (int i = 0; i < 109 && fatSecs.size() < nFat; i++) fatSecs.add(i32(h, 0x4C + 4 * i));
-            for (int s = difStart, k = 0; k < nDif && s >= 0; k++) {
+            for (int s = difStart, k = 0; k < Math.min(nDif, nFat) && s >= 0; k++) {
                 difSecs.add(s); byte[] d = sector(s);
                 for (int j = 0; j < per - 1 && fatSecs.size() < nFat; j++) fatSecs.add(i32(d, 4 * j));
                 s = i32(d, ss - 4);

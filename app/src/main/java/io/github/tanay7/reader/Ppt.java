@@ -527,7 +527,7 @@ final class Ppt implements Slides.Src {
             if (q.at >= 0) { cx.hf = hf; cx.texts = q.texts; shapes(o, q.at, cx); cx.hf = null; cx.texts = s.texts; }
         }
         shapes(o, s.at, cx);
-        o.append("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>").append(ssi >= 0 ? transition(ssi) : "").append("</p:sld>");
+        o.append("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>").append(ssi >= 0 && end(ssi) - ssi >= 24 ? transition(ssi) : "").append("</p:sld>");
         if (s.notes >= 0) cx.rel("notesSlide", "../notesSlides/notesSlide" + (i + 1) + ".xml");
         keep("ppt/slides/slide" + (i + 1) + ".xml", o); keep("ppt/slides/_rels/slide" + (i + 1) + ".xml.rels", rels(cx.rels));
         bodies.put("ppt/slides/slide" + (i + 1) + ".xml", cx.bodies);
@@ -1295,7 +1295,7 @@ final class Ppt implements Slides.Src {
             if (m[3] == 3) f = Arrays.copyOfRange(src, off, off + len);
             else {
                 java.util.zip.Inflater z = new java.util.zip.Inflater(); z.setInput(src, off, len);
-                f = new byte[(int) m[6]]; int n = 0;
+                f = new byte[(int) Math.min(m[6], len * 1040L + 64)]; int n = 0; // (deflate makes nothing smaller than a 1,032nd)
                 try { while (n < f.length && !z.finished()) { int k = z.inflate(f, n, f.length - n); if (k == 0 && (z.needsInput() || z.needsDictionary())) break; n += k; } }
                 catch (java.util.zip.DataFormatException e) { throw new IOException("a damaged picture"); }
                 finally { z.end(); }

@@ -104,6 +104,11 @@ final class Docs {
         if (s.equals("ole") || s.equals("rtf") || s.equals("mobi")) return s;
         boolean zip = s.equals("zip");
         if (zip) { in.mark(1 << 16); byte[] z = in.readNBytes(1 << 16); in.reset(); String k = zipKind(z, z.length); if (k != null) return k; }
+        if (List.of("doc", "dot", "xls", "xlt").contains(ext) && h.length > 8) { // from before Office kept its files in compound ones: not text
+            int m = u16(h, 0), l = u16(h, 2);
+            if (ext.startsWith("d") ? m == 0xA59B || m == 0xA5DB || m == 0xA5DC : (m == 0x0009 || m == 0x0209 || m == 0x0409) && l >= 4 && l <= 16)
+                throw new IOException(ext.startsWith("d") ? "this Word file is too old (Word 95 or earlier)" : "this Excel file is too old (Excel 4 or earlier)");
+        }
         switch (ext) {
             case "doc": case "dot": case "rtf": return zip ? "docx" : web(h) ? "html" : ext.equals("rtf") ? "rtf" : "txt";
             case "xls": case "xlt": return zip ? "xlsx" : web(h) ? "html" : "txt"; // "Excel" exports from web sites are often HTML or tab-separated text
@@ -173,7 +178,6 @@ final class Docs {
         switch (kind) {
             case "rtf": return rtf(new String(bytes(in), StandardCharsets.ISO_8859_1));
             case "ole": try { return ole(cfb(bytes(in))); } catch (java.io.UncheckedIOException e) { throw e.getCause(); }
-            case "doc": return doc(bytes(in));
             case "docx": return docx(unzip(in, n -> n.matches("word/(document|numbering|footnotes|endnotes)\\.xml"), CAP));
             case "xlsx": return xlsx(unzip(in, n -> n.matches("xl/(workbook|sharedStrings|styles)\\.xml|xl/_rels/workbook\\.xml\\.rels|xl/worksheets/[^/]+\\.xml"), CAP));
             case "pptx": return pptx(unzip(in, n -> n.matches("ppt/presentation\\.xml|ppt/_rels/presentation\\.xml\\.rels|ppt/slides/[^/]+\\.xml"), CAP));
@@ -1324,7 +1328,6 @@ final class Docs {
     // ---- old Word (.doc)
 
     /** Old Word documents (Word 97 to 2003): the main text through the piece table; fields show their results. */
-    static String doc(byte[] f) throws IOException { return doc(cfb(f)); }
     static String doc(Map<String, byte[]> st) throws IOException {
         byte[] w = st.get("WordDocument");
         if (w == null) throw new IOException(st.containsKey("EncryptedPackage") ? "this file is password-protected" : "not a Word document");
@@ -1986,9 +1989,17 @@ final class Docs {
     static String mprop(Map<String, byte[]> st, String pre, String id) {
         byte[] u = st.get(pre + "__substg1.0_" + id + "001F"), a = u != null ? null : st.get(pre + "__substg1.0_" + id + "001E");
         if (u == null && a == null) return null;
-        String s = u != null ? new String(u, StandardCharsets.UTF_16LE) : new String(a, WIN);
+        String s = u != null ? new String(u, StandardCharsets.UTF_16LE) : new String(a, msgPage(st.get("__properties_version1.0")));
         int z = s.indexOf('\0');
         return (z >= 0 ? s.substring(0, z) : s).trim();
+    }
+    /** The code page a message's 8-bit text is in: its own (PidTagMessageCodepage), else its internet one, else windows-1252. */
+    static Charset msgPage(byte[] p) {
+        if (p != null) for (int tag : new int[]{0x3FFD0003, 0x3FDE0003}) for (int i = 32; i + 16 <= p.length; i += 16) {
+            ByteBuffer b = ByteBuffer.wrap(p, i, 16).slice().order(ByteOrder.LITTLE_ENDIAN);
+            if (b.getInt(0) == tag && b.getInt(8) > 0 && b.getInt(8) != 1200) return codePage(b.getInt(8)); // (1200: UTF-16, which 8-bit text can't be)
+        }
+        return WIN;
     }
     /** The delivery (else sending) time from a message's fixed-size property table, in UTC. */
     static String msgTime(byte[] p) {

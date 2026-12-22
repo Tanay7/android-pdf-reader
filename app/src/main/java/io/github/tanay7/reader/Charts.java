@@ -36,7 +36,7 @@ import static io.github.tanay7.reader.Slides.path;
 final class Charts {
     private final Slides s; private final Slides.Part p;
     private final Element chart, plot, txPr, space;
-    private final float base; private final int ink;
+    private final float base; private final int ink; private final boolean d1904; // whether its dates count from 1904 (old Excel for Mac)
     private final List<Group> groups = new ArrayList<>();
     private final Map<String, Axis> axes = new HashMap<>();
     private final List<Mark> marks = new ArrayList<>();
@@ -49,7 +49,7 @@ final class Charts {
 
     private Charts(Slides s, Element space, Slides.Part p) {
         this.s = s; this.p = p; this.space = space;
-        chart = kid(space, "chart"); plot = kid(chart, "plotArea"); txPr = kid(space, "txPr");
+        chart = kid(space, "chart"); plot = kid(chart, "plotArea"); txPr = kid(space, "txPr"); d1904 = flag(space, "date1904", false);
         Element d = path(txPr, "p", "pPr", "defRPr");
         base = Math.max(1, num(at(d, "sz"), 1000) / 100f);
         Element f = Slides.fillOf(d);
@@ -138,7 +138,7 @@ final class Charts {
             else { long m = Math.min(400, Math.round(Math.floor((hi - lo) / unit + 1e-9))); for (long i = 0; i <= m; i++) l.add(lo + i * unit); }
             double[] t = new double[l.size()]; for (int i = 0; i < t.length; i++) t[i] = l.get(i); return t;
         }
-        String text(double v) { return cat ? (v >= 0 && v < labels.length ? labels[(int) v] : "") : number(v, code); }
+        String text(double v) { return cat ? (v >= 0 && v < labels.length ? labels[(int) v] : "") : number(v, code, d1904); }
         double tickT(double v) { return cat ? slot(v) : t(v); }
     }
 
@@ -304,7 +304,7 @@ final class Charts {
         String t = r.cats[k];
         if (!r.catNum) return t;
         double v = parse(t);
-        return Double.isNaN(v) ? t : number(v, r.catFmt);
+        return Double.isNaN(v) ? t : number(v, r.catFmt, d1904);
     }
     private void values(Axis a) {
         double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY; boolean pct = false; String code = null;
@@ -411,12 +411,13 @@ final class Charts {
         if (a.labelled()) {
             Look k = look(base, false, kid(a.el, "txPr"));
             double[] ts = a.ticks(); float maxW = 0, lh = k.size * 1.2f;
+            if (ts.length > 200) ts = java.util.Arrays.stream(ts).boxed().sorted(java.util.Comparator.comparingInt((Double v) -> -a.text(v).length())).limit(200).mapToDouble(v -> v).toArray(); // the longest are the ones that count
             for (double v : ts) maxW = Math.max(maxW, new Text(a.text(v), k, 0, Layout.Alignment.ALIGN_NORMAL).w);
             if (a.horiz && k.rot != 0) {
                 double rad = Math.toRadians(Math.abs(k.rot));
                 room += (float) (maxW * Math.sin(rad) + lh * Math.cos(rad)) + 2;
             } else if (a.horiz) {
-                float slot = (a.cat ? in.width() / Math.max(1, a.between ? a.n : a.n - 1) : in.width() / Math.max(1, ts.length)) * .95f;
+                float slot = (a.cat ? in.width() / Math.max(1, a.between ? a.n : a.n - 1) : in.width() / Math.max(1, a.ticks().length)) * .95f;
                 float h = lh;
                 if (a.cat && maxW > slot && a.n > 0) {
                     float tall = 0; for (double v : ts) tall = Math.max(tall, new Text(a.text(v), k, slot, Layout.Alignment.ALIGN_CENTER).h);
@@ -992,12 +993,12 @@ final class Charts {
         if (flag(d, "showSerName", false)) parts.add(m.r.label());
         if (flag(d, "showCatName", false)) {
             Axis ca = m.g.x;
-            parts.add(m.g.xy() ? number(m.r.x(m.k), m.r.catFmt) : m.r.cats != null && m.k < m.r.cats.length && m.r.cats[m.k] != null ? catText(m.r, m.k) : ca != null && m.k < ca.labels.length ? ca.labels[m.k] : String.valueOf(m.k + 1));
+            parts.add(m.g.xy() ? number(m.r.x(m.k), m.r.catFmt, d1904) : m.r.cats != null && m.k < m.r.cats.length && m.r.cats[m.k] != null ? catText(m.r, m.k) : ca != null && m.k < ca.labels.length ? ca.labels[m.k] : String.valueOf(m.k + 1));
         }
         if (flag(d, "showVal", false)) {
             Element nf = kid(d, "numFmt");
             String code = nf != null && !"1".equals(at(nf, "sourceLinked")) ? at(nf, "formatCode") : m.r.fmt;
-            parts.add(number(m.v, code));
+            parts.add(number(m.v, code, d1904));
         }
         if (flag(d, "showPercent", false) && m.g.round()) {
             Element nf = kid(d, "numFmt");
@@ -1101,38 +1102,48 @@ final class Charts {
     static double[] numbers(String[] t) { double[] v = new double[t.length]; for (int i = 0; i < t.length; i++) v[i] = parse(t[i]); return v; }
     static double parse(String s) { try { return s == null ? Double.NaN : Double.parseDouble(s.trim()); } catch (NumberFormatException e) { return Double.NaN; } }
 
-    /** A number in a format code: Excel's number formats, dates, else as General shows it. */
-    static String number(double v, String code) {
+    /** A number in a format code: Excel's number formats, dates and times (counted from 1904 if the chart says so), else as General shows it. */
+    static String number(double v, String code) { return number(v, code, false); }
+    static String number(double v, String code, boolean d1904) {
         if (Double.isNaN(v)) return "";
         if (code != null && !NumFmt.general(code)) {
-            String bare = code.replaceAll("\"[^\"]*\"|\\[[^\\]]*\\]|\\\\.", "").toLowerCase(Locale.ROOT);
-            if (!bare.matches("(?s).*[0#?].*") && (bare.matches("(?s).*[dy].*") || bare.matches("(?s)[^hs]*m[^hs]*"))) { String d = date(v, code); if (d != null) return d; }
+            int kind = Docs.dateKind(code);
+            if (kind == 0 && code.replaceAll("\"[^\"]*\"|\\[[^\\]]*\\]|\\\\.|[_*].", "").matches("(?s)[^0#?]*[mM][^0#?]*")) kind = 1; // months alone ("mmm")
+            String d = kind == 0 ? null : kind == 2 || kind == 4 ? Docs.serial(v, kind, d1904) : date(v, code, d1904);
+            if (d != null) return kind == 3 ? d + " " + Docs.serial(v, 2, d1904) : d;
             String t = NumFmt.format(v, code);
             if (t != null) return t;
         }
         return Docs.decimal(BigDecimal.valueOf(v).round(new java.math.MathContext(10)));
     }
-    /** An Excel date serial in a date format (years, months, days and their names; times left out). */
-    static String date(double v, String code) {
-        String iso = Docs.serial(v, 1, false);
+    /** An Excel date serial in a date format (years, months, days and their names, and what is between them; not its time). */
+    static String date(double v, String code, boolean d1904) {
+        String iso = Docs.serial(v, 1, d1904);
         if (iso == null) return null;
         LocalDate d = LocalDate.parse(iso);
-        String c = code.split(";", -1)[0].replaceAll("\\[[^\\]]*\\]", "").replaceAll("\"([^\"]*)\"", "$1").replace("\\", "");
+        String c = NumFmt.sections(code).get(0);
         StringBuilder o = new StringBuilder();
         Locale loc = Locale.getDefault();
         for (int i = 0; i < c.length(); ) {
             char ch = Character.toLowerCase(c.charAt(i)); int j = i;
+            if (ch == '"' || ch == '[') { // quoted text; a colour or a language, not shown
+                int e = c.indexOf(ch == '"' ? '"' : ']', i + 1); if (e < 0) e = c.length();
+                if (ch == '"') o.append(c, i + 1, e);
+                i = e + 1; continue;
+            }
+            if (ch == '\\' || ch == '_' || ch == '*') { if (ch == '\\' && i + 1 < c.length()) o.append(c.charAt(i + 1)); i += 2; continue; }
             while (j < c.length() && Character.toLowerCase(c.charAt(j)) == ch) j++;
             int n = j - i;
             switch (ch) {
                 case 'y': o.append(n <= 2 ? String.format(Locale.ROOT, "%02d", d.getYear() % 100) : String.valueOf(d.getYear())); break;
                 case 'm': o.append(n == 1 ? String.valueOf(d.getMonthValue()) : n == 2 ? Docs.two(d.getMonthValue()) : n == 3 ? d.getMonth().getDisplayName(TextStyle.SHORT, loc) : n == 5 ? d.getMonth().getDisplayName(TextStyle.NARROW, loc) : d.getMonth().getDisplayName(TextStyle.FULL, loc)); break;
                 case 'd': o.append(n == 1 ? String.valueOf(d.getDayOfMonth()) : n == 2 ? Docs.two(d.getDayOfMonth()) : n == 3 ? d.getDayOfWeek().getDisplayName(TextStyle.SHORT, loc) : d.getDayOfWeek().getDisplayName(TextStyle.FULL, loc)); break;
-                case 'h': case 's': return o.toString().trim(); // the date part only
+                case 'h': case 's': i = c.length(); continue; // its time comes after it
                 default: o.append(c, i, j);
             }
             i = j;
         }
-        return o.toString().trim();
+        String t = o.toString().trim();
+        return t.isEmpty() ? iso : t;
     }
 }

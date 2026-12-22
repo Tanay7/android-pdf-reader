@@ -304,7 +304,7 @@ final class Sheets {
             }
             out.add(new Sheet(String.valueOf(sh[3]), f, false, '\t'));
         }
-        if (out.isEmpty()) throw new IOException("there are no sheets in this file");
+        if (out.isEmpty()) throw new IOException(x.sheets.isEmpty() ? "there are no sheets in this file" : "there are only charts, macros or hidden sheets in this file");
         return out;
     }
     /** An OpenDocument spreadsheet (.ods): its content.xml, read in pieces, each sheet into a cell file in dir. */

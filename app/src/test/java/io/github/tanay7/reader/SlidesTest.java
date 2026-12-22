@@ -53,6 +53,7 @@ public class SlidesTest {
         assertEquals("ppt/slideLayouts/slideLayout2.xml", Slides.resolve("ppt/slides/slide1.xml", "../slideLayouts/slideLayout2.xml"));
         assertEquals("ppt/media/image1.png", Slides.resolve("ppt/slides/slide1.xml", "/ppt/media/image1.png"));
         assertEquals("ppt/slides/media/a.png", Slides.resolve("ppt/slides/slide1.xml", "./media/a.png"));
+        assertEquals("ppt/media/a picture.png", Slides.resolve("ppt/slides/slide1.xml", "../media/a%20picture.png"));
         assertEquals("ppt/slides/_rels/slide1.xml.rels", Slides.rp("ppt/slides/slide1.xml"));
     }
 
@@ -302,6 +303,10 @@ public class SlidesTest {
         assertEquals(jan + "-26", Charts.number(46023, "mmm-yy"));
         assertEquals("1/1/2026", Charts.number(46023, "m/d/yyyy"));
         assertEquals(jan, Charts.number(46023, "[$-409]mmm"));
+        assertEquals("1 de " + java.time.Month.JANUARY.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()), Charts.number(46023, "d\" de \"mmmm;@")); // quoted text has no codes
+        assertEquals("1 d 2026", Charts.number(46023, "d \\d yyyy")); assertEquals("1/1/2026 18:00", Charts.number(46023.75, "m/d/yyyy h:mm")); assertEquals("1/1/2026", Charts.number(46023, "[Red]m/d/yyyy_)"));
+        assertEquals("06:00", Charts.number(.25, "h:mm")); assertEquals("30:30", Charts.number(30.5 / 24, "[h]:mm")); assertEquals("0.25 h", Charts.number(.25, "0.00\" h\""));
+        assertEquals("2/1/2030", Charts.number(46023, "d/m/yyyy", true)); // counted from 1904: 1,462 days later
         // points cached with a chart: by index, missing ones null, as many as ptCount says
         Element c = Slides.parse("<c:numCache xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart'><c:formatCode>General</c:formatCode>"
                 + "<c:ptCount val='4'/><c:pt idx='0'><c:v>1.5</c:v></c:pt><c:pt idx='2'><c:v>-3</c:v></c:pt></c:numCache>");

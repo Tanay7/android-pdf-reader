@@ -340,7 +340,7 @@ public class DocsTest {
             byte[] b = good.clone();
             for (int j = r.nextInt(24) + 1; j > 0; j--) b[r.nextInt(j % 2 == 0 ? 1024 : b.length)] = (byte) r.nextInt(256);
             if (k % 3 == 0) b = Arrays.copyOf(b, r.nextInt(b.length));
-            try { Docs.doc(b); } catch (IOException expected) { }
+            try { Docs.doc(Docs.cfb(b)); } catch (IOException expected) { }
         }
         String[] bits = {"{", "}", "\\", "\\'", "\\'9", "\\u", "\\u-", "\\bin", "\\*", "\\footnote", "\\cell", "\\row", "\\par", "\\ansicpg", "\\uc", "-", "9", "99999999999", " ", "a", "fe"};
         for (int k = 0; k < 3000; k++) { // RTF made of random pieces
@@ -348,7 +348,7 @@ public class DocsTest {
             for (int j = r.nextInt(40); j > 0; j--) s.append(bits[r.nextInt(bits.length)]);
             Docs.rtf(s.toString());
         }
-        try { Docs.doc("not an office file".getBytes(StandardCharsets.UTF_8)); fail(); } catch (IOException e) { assertTrue(e.getMessage().contains("not a valid")); }
+        try { Docs.doc(Docs.cfb("not an office file".getBytes(StandardCharsets.UTF_8))); fail(); } catch (IOException e) { assertTrue(e.getMessage().contains("not a valid")); }
     }
 
     @Test public void chapterMarkupForTheHtmlReader() {
