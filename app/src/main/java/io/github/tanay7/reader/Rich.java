@@ -178,7 +178,9 @@ final class Rich {
         @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint p) { }
     }
     /** A picture or chart on its U+FFFC: its size in the document, at most the view's width (or its table cell's). */
-    static final class Pic extends ReplacementSpan implements Bound {
+    /** What is drawn for a character of a document being edited; id: which of its pictures it is, counted from 0 (-1: none). */
+    abstract static class Drawn extends ReplacementSpan { int id = -1; }
+    static final class Pic extends Drawn implements Bound {
         final Doc doc; final Bitmap bm; final float w, h; final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG); int max;
         byte[] src, theme; Docs.Pic info; // where it came from: for a closer look (file)
         Pic(Doc doc, Bitmap bm, float w, float h) {
@@ -323,12 +325,18 @@ final class Rich {
     /** A paragraph style the editor set ("": the default). */
     static final class Para implements android.text.style.ParagraphStyle { final String id; Para(String id) { this.id = id; } }
     /** A picture that can't be shown, in the editor: a small framed box, so it can be seen, moved and deleted. */
-    static final class Box extends ReplacementSpan {
+    static final class Box extends Drawn {
         @Override public int getSize(Paint p, CharSequence text, int start, int end, Paint.FontMetricsInt fm) { return Math.round(p.getTextSize()); }
         @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint p) {
             Paint b = new Paint(p); b.setStyle(Paint.Style.STROKE); b.setStrokeWidth(Math.max(1, p.getTextSize() / 16)); float s = p.getTextSize() * .8f;
             c.drawRect(x + s * .1f, y - s, x + s * .9f, y, b);
         }
+    }
+    /** A character of a symbol font, in the editor: drawn as the sign it shows (the file keeps the character as it is). */
+    static final class Sign extends Drawn {
+        final String sign; Sign(String sign) { this.sign = sign; }
+        @Override public int getSize(Paint p, CharSequence text, int start, int end, Paint.FontMetricsInt fm) { return Math.round(p.measureText(sign)); }
+        @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint p) { c.drawText(sign, x, y, p); }
     }
     /** A paragraph of a table cell, in the editor: framed as its cell, shaded lightly (its own shading would hide text in a dark theme). */
     static final class CellLine implements LineBackgroundSpan, LeadingMarginSpan, Bound {
@@ -368,7 +376,7 @@ final class Rich {
         int[][] cells = w.cells(); long budget = 96L << 20; byte[] theme = null;
         Matcher th = Pattern.compile("<Relationship\\b[^>]*Type=\"[^\"]*/theme\"[^>]*>").matcher(w.rels);
         if (th.find()) theme = read(z, Docs.Look.part(String.valueOf(Docs.attr(th.group(), "Target"))));
-        int at = 0;
+        int at = 0, id = 0;
         for (int i = 0; i < w.text.length; i++) {
             String p = w.xml.substring(w.ps[i], w.pe[i]), line = w.text[i]; int n = line.length();
             int[][] f = w.looks(p);
@@ -384,12 +392,15 @@ final class Rich {
                 else if (pl[1] > 0 || pl[2] != 0) t.setSpan(new Indent(doc, pl[1] / 20f, pl[2] / 20f), at, end, Spanned.SPAN_PARAGRAPH);
             }
             List<String> d = n > 0 && line.indexOf(Word.PIC) >= 0 ? w.drawings(i) : List.of(); int q = 0;
-            for (int k = 0; k < n; k++) if (line.charAt(k) == Word.PIC) {
+            String[] signs = w.signs(i);
+            for (int k = 0; k < n; k++) if (signs != null && signs[k] != null) { Sign s = new Sign(signs[k]); if (line.charAt(k) == Word.PIC) { s.id = id++; q++; } t.setSpan(s, at + k, at + k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); }
+            else if (line.charAt(k) == Word.PIC) {
                 Docs.Pic pic = q < d.size() ? w.look.pic(d.get(q)) : null; q++;
                 byte[] b = pic == null || budget <= 0 ? null : read(z, pic.part);
                 Bitmap bm = b == null ? null : picture(pic, b, theme, screen);
                 if (bm != null) budget -= bm.getAllocationByteCount();
-                t.setSpan(bm != null ? new Pic(doc, bm, pic.w, pic.h) : new Box(), at + k, at + k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                Drawn s = bm != null ? new Pic(doc, bm, pic.w, pic.h) : new Box(); s.id = id++;
+                t.setSpan(s, at + k, at + k + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             at += n + 1;
         }
@@ -418,10 +429,25 @@ final class Rich {
             for (Para x : t.getSpans(at, at + n, Para.class)) if (t.getSpanStart(x) <= at && (t.getSpanEnd(x) > at || n == 0)) style[i] = x.id;
             at += n + 1;
         }
+        Drawn[] drawn = drawn(t); int[] pics = new int[drawn.length];
+        for (int k = 0; k < pics.length; k++) pics[k] = drawn[k] == null ? -1 : drawn[k].id;
         return new Word.Fmt() {
+            @Override public int[] pics() { return pics; }
             @Override public int[][] want(int line) { return line < want.length ? want[line] : null; }
             @Override public String style(int line) { return line < style.length ? style[line] : null; }
         };
+    }
+    /** What is drawn for each picture (Word.PIC) of the editor's text, in order (null: nothing, as for one that came back with Undo). */
+    static Drawn[] drawn(Spanned t) {
+        ArrayList<Drawn> o = new ArrayList<>();
+        for (int k = 0; k < t.length(); k++) if (t.charAt(k) == Word.PIC) { Drawn[] d = t.getSpans(k, k + 1, Drawn.class); o.add(d.length > 0 ? d[0] : null); }
+        return o.toArray(new Drawn[0]);
+    }
+    /** The document was saved with these pictures (see drawn), and is now w: which of its pictures each is, for the next save. all: those of the editor's text now. */
+    static void saved(Drawn[] these, Drawn[] all, Word w) {
+        int n = 0; for (String s : w.text) for (int k = 0; k < s.length(); k++) if (s.charAt(k) == Word.PIC) n++;
+        for (Drawn d : all) if (d != null) d.id = -1;
+        if (n == these.length) for (int k = 0; k < n; k++) if (these[k] != null) these[k].id = k;
     }
     static void fill(int[] a, Spanned t, Object x, int at, int n, int v) {
         int s = Math.max(0, t.getSpanStart(x) - at), e = Math.min(n, t.getSpanEnd(x) - at);

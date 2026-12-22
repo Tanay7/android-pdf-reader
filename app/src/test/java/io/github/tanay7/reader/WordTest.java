@@ -246,6 +246,59 @@ public class WordTest {
             Files.writeString(new File(out + ".lines.txt").toPath(), e);
         }
     }
+    static Word.Fmt pics(int... ids) {
+        return new Word.Fmt() {
+            @Override public int[][] want(int line) { return null; }
+            @Override public String style(int line) { return null; }
+            @Override public int[] pics() { return ids; }
+        };
+    }
+    static String art(String n) { return "<w:r><w:drawing><wp:inline><wp:docPr id=\"" + n + "\"/></wp:inline></w:drawing></w:r>"; }
+    static String order(String x) { StringBuilder b = new StringBuilder(); for (java.util.regex.Matcher m = java.util.regex.Pattern.compile("docPr id=\"(\\w)|(</w:p>)").matcher(x); m.find(); ) b.append(m.group(1) != null ? m.group(1) : "/"); return b.toString(); }
+    /** Two pictures next to each other look the same in a line's text: the one deleted has to go, and one moved has to be the one that moves. */
+    @Test public void eachPictureStaysItself() throws IOException {
+        Word w = Word.parse(HEAD + "<w:p>" + art("a") + art("b") + "<w:r><w:t>x</w:t></w:r>" + art("c") + "</w:p><w:p><w:r><w:t>y</w:t></w:r></w:p></w:body></w:document>");
+        assertEquals("\uFFFC\uFFFCx\uFFFC\ny", w.lines());
+        assertEquals("bc//", order(w.apply("\uFFFCx\uFFFC\ny", pics(1, 2))));          // the first deleted
+        assertEquals("ac//", order(w.apply("\uFFFCx\uFFFC\ny", pics(0, 2))));          // the second
+        assertEquals("ca/b/", order(w.apply("\uFFFC\uFFFCx\ny\uFFFC", pics(2, 0, 1)))); // moved about
+        assertEquals("ab/c/", order(w.apply("\uFFFC\uFFFC\n\uFFFCy", pics(0, 1, 2))));
+        assertEquals("ac/b/", order(w.apply("\uFFFC\uFFFCx\ny\uFFFC", pics(0, 2, -1)))); // one that came back with Undo: the one that is missing
+        assertEquals("a//", order(w.apply("\uFFFCx\ny", pics(0))));
+        assertEquals("abc//", order(w.apply("\uFFFC\uFFFCx\uFFFC\ny\uFFFC", pics(0, 1, 2, 1)))); // none can be made
+        String emoji = HEAD + "<w:p><w:r><w:t>\uD83D\uDE00\uE000</w:t></w:r>" + art("a") + art("b") + "</w:p></w:body></w:document>"; // text beyond the first plane, and of the private-use area
+        assertEquals("b/", order(Word.parse(emoji).apply("\uD83D\uDE01\uE000\uFFFC", pics(1))));
+        assertEquals("\uD83D\uDE01\uE000\uFFFC", Word.parse(Word.parse(emoji).apply("\uD83D\uDE01\uE000\uFFFC", pics(1))).lines());
+    }
+    /** Signs of symbol fonts: kept as they are in the file, shown as what they look like, and what is typed beside them stays plain text. */
+    @Test public void symbolsWhileEditing() throws IOException {
+        String wing = "<w:rPr><w:rFonts w:ascii=\"Wingdings\" w:hAnsi=\"Wingdings\"/><w:b/></w:rPr>", tick = "<w:sym w:font=\"Wingdings\" w:char=\"F0FC\"/>";
+        Word w = Word.parse(HEAD + "<w:p><w:r>" + tick + "</w:r><w:r><w:t>done</w:t></w:r></w:p><w:p><w:r>" + wing + "<w:t>\uF0FE\uF0A8</w:t></w:r></w:p><w:p><w:r><w:t>end</w:t></w:r></w:p></w:body></w:document>");
+        assertEquals("\uFFFCdone\n\uF0FE\uF0A8\nend", w.lines());
+        assertEquals("[✔, null, null, null, null]", java.util.Arrays.toString(w.signs(0))); assertEquals("[☑, ◻]", java.util.Arrays.toString(w.signs(1))); assertEquals(null, w.signs(2));
+        assertTrue(w.apply("\uFFFCdone\n\uF0FE\uF0A8\nend!").contains(tick));
+        for (String e : new String[]{"\uFFFCdone\n\uF0FE to do\uF0A8\nend", "\uFFFCdone\nto do\uF0FE\uF0A8\nend", "\uFFFCdone\n\uF0FE\uF0A8to do\nend", "\uFFFCdone\nto do\nend", "\uFFFCdone\n\uF0FE\nto do\uF0A8\nend", "\uFFFCto dodone\n\uF0FE\uF0A8\nend"}) {
+            Word n = Word.parse(w.apply(e)); assertEquals(e, n.lines());
+            for (int i = 0; i < n.text.length; i++) {
+                String[] s = n.signs(i); String t = n.text[i];
+                for (int k = 0; k < t.length(); k++) assertEquals(e + " " + i + ":" + k, t.charAt(k) == '\uF0FE' ? "☑" : t.charAt(k) == '\uF0A8' ? "◻" : t.charAt(k) == Word.PIC ? "✔" : null, s == null ? null : s[k]);
+            }
+        }
+        assertFalse(w.apply("\n\uF0FE\uF0A8\nend").contains(tick)); // deleted, and its line can go
+        assertEquals("\uF0FE\uF0A8\nend", Word.parse(w.apply("\uF0FE\uF0A8\nend")).lines());
+    }
+    /** Typing at the start of a paragraph without properties of its own that holds a text box: the box's paragraph has some, inside it. */
+    @Test public void propertiesOfATextBoxAreNotTheParagraphs() throws IOException {
+        String box = "<w:r><w:pict><w:txbxContent><w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>in</w:t></w:r></w:p></w:txbxContent></w:pict></w:r>";
+        Word w = Word.parse(HEAD + "<w:p>" + box + "</w:p></w:body></w:document>");
+        assertEquals("\uFFFC", w.lines()); assertEquals(0, w.paraLook(w.xml.substring(w.ps[0], w.pe[0]))[0]);
+        String x = w.apply("typed\uFFFC"); assertEquals("typed\uFFFC", Word.parse(x).lines()); assertTrue(x, x.contains("<w:p><w:r><w:t xml:space=\"preserve\">typed</w:t></w:r>" + box));
+    }
+    /** Typing between two tabs, breaks or pictures of one run goes there, not after the run. */
+    @Test public void typingInsideARunWithoutText() throws IOException {
+        Word w = Word.parse(HEAD + "<w:p><w:r><w:tab/><w:tab/><w:br/></w:r></w:p></w:body></w:document>");
+        for (String e : new String[]{"\tx\t\u21B5", "\t\tx\u21B5", "x\t\t\u21B5", "\t\t\u21B5x"}) assertEquals(e, Word.parse(w.apply(e)).lines());
+    }
     /** Some programs write a byte order mark at the start of the document part: it is read, edited and saved all the same. */
     @Test public void byteOrderMark() throws IOException {
         Word w = Word.parse("\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>one</w:t></w:r></w:p></w:body></w:document>");

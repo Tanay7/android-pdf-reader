@@ -356,7 +356,7 @@ final class Docs {
 
     // ---- Word (.docx) and PowerPoint (.pptx): WordprocessingML and DrawingML
 
-    private static final Pattern OOXML = Pattern.compile("<(/?)((?:w|a):(?:t|p|tab|br|cr|tc|tr|pPr|pPrChange|numId|ilvl|footnoteReference|endnoteReference|noBreakHyphen|moveFrom)|mc:Fallback)\\b([^>]*?)(/?)>|([^<]+)|<[^>]*>");
+    private static final Pattern OOXML = Pattern.compile("<(/?)((?:w|a):(?:t|p|r|tab|br|cr|tc|tr|pPr|pPrChange|rPrChange|numId|ilvl|footnoteReference|endnoteReference|noBreakHyphen|sym|rFonts|latin|moveFrom|del)|mc:Fallback)\\b([^>]*?)(/?)>|([^<]+)|<[^>]*>");
 
     static String docx(Map<String, byte[]> z) throws IOException {
         byte[] d = z.get("word/document.xml");
@@ -375,18 +375,24 @@ final class Docs {
      */
     static String ooxml(String x, Map<String, String[][]> lists, Map<String, String> foot, Map<String, String> end, Look look) {
         StringBuilder o = new StringBuilder(); HashMap<String, int[]> count = new HashMap<>();
-        boolean in = false, change = false; int cell = 0, skip = 0, fn = 0, en = 0, ilvl = 0; String numId = null;
+        boolean in = false, change = false; int cell = 0, skip = 0, fn = 0, en = 0, ilvl = 0; String numId = null, face = null, signs = null; // the run's font, and on a slide the one for its symbols
+        boolean was = false;
         Matcher m = (look == null ? OOXML : LOOK).matcher(x);
         while (m.find()) {
-            if (m.group(5) != null) { if (in && skip == 0) o.append(unescape(m.group(5))); continue; }
+            if (m.group(5) != null) { if (in && skip == 0) o.append(Symbols.text(face, signs, unescape(m.group(5)))); continue; }
             String tag = m.group(2), a = m.group(3);
             if (tag == null) continue;
             boolean close = !m.group(1).isEmpty(), empty = !m.group(4).isEmpty();
-            if (tag.equals("mc:Fallback") || tag.endsWith(":moveFrom")) { if (!empty) skip += close ? -1 : 1; continue; } // second copies of content
+            if (tag.equals("mc:Fallback") || tag.equals("w:moveFrom") || tag.equals("w:del")) { if (!empty) skip += close ? -1 : 1; continue; } // second copies of content, and what a tracked change took out
             if (skip > 0) continue;
             if (look != null) look.tag(tag, a, close, empty, o);
             switch (tag.startsWith("w:") || tag.startsWith("a:") ? tag.substring(2) : tag) {
                 case "t": in = !close && !empty; break;
+                case "r": if (!close) face = signs = null; break;
+                case "rPrChange": was = !close && !empty; break; // a tracked change's earlier look
+                case "rFonts": if (!close && !was) face = Symbols.face(a); break;
+                case "latin": if (!close) face = attr(a, "typeface"); break;
+                case "sym": if (!close) { if (tag.equals("w:sym")) o.append(Symbols.sym(a)); else signs = attr(a, "typeface"); } break;
                 case "p":
                     if (!close) { numId = null; ilvl = 0; }
                     if (close || empty) { if (look != null) look.paraEnd(o.length(), cell > 0); o.append(cell > 0 ? ' ' : '\n'); }
@@ -417,7 +423,7 @@ final class Docs {
         if (look != null) look.done(o, s);
         return s;
     }
-    private static final Pattern LOOK = Pattern.compile("<(/?)((?:w|a):(?:t|p|tab|br|cr|tc|tr|pPr|pPrChange|rPrChange|tcPrChange|trPrChange|tblPrChange|tblGridChange|sectPrChange|numId|ilvl|footnoteReference|endnoteReference|noBreakHyphen|moveFrom"
+    private static final Pattern LOOK = Pattern.compile("<(/?)((?:w|a):(?:t|p|tab|br|cr|tc|tr|pPr|pPrChange|rPrChange|tcPrChange|trPrChange|tblPrChange|tblGridChange|sectPrChange|numId|ilvl|footnoteReference|endnoteReference|noBreakHyphen|sym|rFonts|latin|moveFrom|del"
             + "|r|rPr|pStyle|rStyle|b|i|u|strike|dstrike|color|sz|highlight|shd|vertAlign|jc|ind|tbl|tblPr|tblBorders|top|left|bottom|right|insideH|insideV|gridCol|tcPr|gridSpan|vMerge|drawing|pict|object|blip)"
             + "|mc:Fallback|wp:extent|c:chart|v:imagedata|v:shape)\\b([^>]*?)(/?)>|([^<]+)|<[^>]*>");
 
@@ -735,7 +741,7 @@ final class Docs {
             Matcher l = Pattern.compile("(?s)<w:lvl\\b([^>]*)>(.*?)</w:lvl>").matcher(a.group(2));
             while (l.find()) {
                 int i = toInt(attr(l.group(1), "w:ilvl"), -1);
-                if (i >= 0 && i < 9) lv[i] = new String[]{val(l.group(2), "w:numFmt"), val(l.group(2), "w:lvlText"), val(l.group(2), "w:start")};
+                if (i >= 0 && i < 9) lv[i] = new String[]{val(l.group(2), "w:numFmt"), val(l.group(2), "w:lvlText"), val(l.group(2), "w:start"), font(l.group(2))};
             }
             abs.put(attr(a.group(1), "w:abstractNumId"), lv);
         }
@@ -753,12 +759,23 @@ final class Docs {
         }
         return out;
     }
+    private static final Pattern FONTS = Pattern.compile("<w:rFonts\\b([^>]*)>");
+    /** The typeface the first w:rFonts in x gives plain text, or null. */
+    static String font(String x) { Matcher m = FONTS.matcher(x); return m.find() ? Symbols.face(m.group(1)) : null; }
+    /** A Word list's bullet as it shows: its character in its font (a symbol font's most often); a round one if that isn't known. */
+    static String bullet(String t, String font) {
+        if (t == null || t.isBlank()) return "•";
+        if (t.equals("o") && String.valueOf(font).startsWith("Courier")) return "◦"; // how Word makes its hollow bullet
+        String u = Symbols.text(font, t);
+        for (int i = 0; i < u.length(); i++) if (u.charAt(i) >= '\uE000' && u.charAt(i) <= '\uF8FF') return "•";
+        return u;
+    }
     /** The label of a Word list paragraph at level l ("1.2. ", "• "); counters c advance and deeper levels restart. */
     static String label(String[][] lv, int[] c, int l) {
         if (lv == null || l < 0 || l > 8 || lv[l] == null) return "";
         c[l]++; Arrays.fill(c, l + 1, 9, 0);
         String ind = "  ".repeat(l), t = lv[l][1];
-        if ("bullet".equals(lv[l][0])) return ind + "• ";
+        if ("bullet".equals(lv[l][0])) return ind + bullet(t, lv[l][3]) + " ";
         if (t == null) return ind;
         StringBuilder b = new StringBuilder(ind);
         for (int i = 0; i < t.length(); i++) {
@@ -1216,20 +1233,28 @@ final class Docs {
     static String rtf(String s) {
         StringBuilder o = new StringBuilder(); ByteArrayOutputStream hex = new ByteArrayOutputStream();
         Charset cs = WIN, doc = WIN; HashMap<Integer, Charset> fonts = new HashMap<>(); int font = -1, plain = -1; boolean table = false; // a font's text can be in a code page of its own
-        ArrayDeque<Object[]> outer = new ArrayDeque<>(); // what a group's end brings back: {code page, characters after a \\u}
+        HashMap<Integer, String> names = new HashMap<>(); StringBuilder name = new StringBuilder(); String face = null; // the fonts that are symbol fonts; the one in use
+        int fontsAt = 0; // the font table's own depth
+        ArrayDeque<Object[]> outer = new ArrayDeque<>(); // what a group's end brings back: {code page, characters after a \\u, symbol font}
         int depth = 0, skip = -1, uc = 1, drop = 0, n = s.length(), note = -1, noteAt = 0, fn = 0;
         for (int i = 0; i < n; i++) {
             char c = s.charAt(i);
             if (c == '\r' || c == '\n') continue;
-            if (hex.size() > 0 && !(c == '\\' && i + 1 < n && s.charAt(i + 1) == '\'')) { o.append(new String(hex.toByteArray(), cs)); hex.reset(); } // multi-byte code pages
-            if (c == '{') { depth++; outer.push(new Object[]{cs, uc}); continue; }
+            if (hex.size() > 0 && !(c == '\\' && i + 1 < n && s.charAt(i + 1) == '\'')) { o.append(Symbols.text(face, new String(hex.toByteArray(), cs))); hex.reset(); } // multi-byte code pages
+            if (c == '{') { depth++; outer.push(new Object[]{cs, uc, face}); continue; }
             if (c == '}') {
                 if (depth == skip) { skip = -1; table = false; }
-                if (!outer.isEmpty()) { Object[] u = outer.pop(); cs = (Charset) u[0]; uc = (Integer) u[1]; }
+                if (!outer.isEmpty()) { Object[] u = outer.pop(); cs = (Charset) u[0]; uc = (Integer) u[1]; face = (String) u[2]; }
                 if (depth == note) { String b = o.substring(Math.min(noteAt, o.length())).strip().replaceAll("\\s+", " "); o.setLength(Math.min(noteAt, o.length())); o.append(b).append(']'); note = -1; }
                 depth--; drop = 0; continue;
             }
-            if (c != '\\') { if (skip < 0) { if (drop > 0) drop--; else o.append(c); } continue; }
+            if (c != '\\') {
+                if (skip < 0) { if (drop > 0) drop--; else { String u = face == null ? null : Symbols.of(face, c); if (u != null) o.append(u); else o.append(c); } }
+                else if (table && depth <= fontsAt + 1) { // a font's name, up to its ";"
+                    if (c != ';') name.append(c); else { String f = name.toString().trim(); name.setLength(0); if (Symbols.is(f)) names.put(font, f); }
+                }
+                continue;
+            }
             if (i + 1 >= n) break;
             char d = s.charAt(i + 1);
             if (d == '\\' || d == '{' || d == '}') { if (skip < 0) { if (drop > 0) drop--; else o.append(d); } i++; continue; }
@@ -1251,15 +1276,18 @@ final class Docs {
             if (w.equals("deff") && p != null) plain = p;
             if (skip >= 0) continue;
             switch (w) {
-                case "f": if (p != null) cs = fonts.getOrDefault(p, doc); break;
-                case "plain": cs = fonts.getOrDefault(plain, doc); break;
+                case "f": case "plain": {
+                    int f = w.equals("plain") ? plain : p != null ? p : font; font = f;
+                    face = names.get(f); cs = face != null ? StandardCharsets.ISO_8859_1 : fonts.getOrDefault(f, doc); // a symbol font's codes, as they are
+                    break;
+                }
                 case "par": case "line": case "sect": case "page": o.append(note >= 0 ? ' ' : '\n'); break;
                 case "tab": o.append('\t'); break;
                 case "cell": case "nestcell": trimEnd(o, "\n "); o.append('\t'); break;
                 case "row": case "nestrow": trimEnd(o, "\t "); o.append('\n'); break;
                 case "ansicpg": if (p != null) cs = doc = codePage(p); break;
                 case "uc": if (p != null) uc = Math.max(0, p); break;
-                case "u": if (p != null) { o.append((char) (p < 0 ? p + 65536 : p)); drop = uc; } break;
+                case "u": if (p != null) { char v = (char) (p < 0 ? p + 65536 : p); o.append(face == null && Symbols.coded(v) ? "•" : Symbols.text(face, String.valueOf(v))); drop = uc; } break; // (without its font, as LibreOffice writes them: a list's bullet)
                 case "emdash": o.append('\u2014'); break;
                 case "endash": o.append('\u2013'); break;
                 case "bullet": o.append('\u2022'); break;
@@ -1267,7 +1295,7 @@ final class Docs {
                 case "rquote": o.append('\u2019'); break;
                 case "ldblquote": o.append('\u201c'); break;
                 case "rdblquote": o.append('\u201d'); break;
-                case "fonttbl": table = true; skip = depth; break;
+                case "fonttbl": table = true; fontsAt = skip = depth; break;
                 case "colortbl": case "stylesheet": case "info": case "pict": case "header": case "footer": case "headerl": case "headerr":
                 case "footerl": case "footerr": case "listtable": case "listoverridetable": case "rsidtbl": case "generator": case "xmlnstbl": case "themedata":
                 case "colorschememapping": case "datastore": case "latentstyles": case "object": case "fldinst":
@@ -1275,7 +1303,7 @@ final class Docs {
                 default: break;
             }
         }
-        if (hex.size() > 0) o.append(new String(hex.toByteArray(), cs));
+        if (hex.size() > 0) o.append(Symbols.text(face, new String(hex.toByteArray(), cs)));
         return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
     }
     /** The code page of an RTF font's character set (\fcharsetN); 0 for those that use the document's. */
@@ -1316,27 +1344,71 @@ final class Docs {
         if (i + 5 > end || t[i] != 2) throw bad;
         int lcb = c.getInt(i + 1), p = i + 5, pieces = (lcb - 4) / 12;
         if (pieces <= 0 || (long) p + lcb > t.length) throw bad;
-        StringBuilder raw = new StringBuilder();
+        StringBuilder raw = new StringBuilder(); ArrayList<int[]> from = new ArrayList<>(); // {where a piece is in the file, its end there, bytes per character, where its text starts}
         for (int k = 0; k < pieces; k++) {
             int cp0 = c.getInt(p + 4 * k), n = Math.min(c.getInt(p + 4 * k + 4), ccp + ftn) - cp0, fc = c.getInt(p + 4 * (pieces + 1) + 8 * k + 2);
             n = Math.min(n, ccp + ftn - raw.length());
             if (n <= 0) continue;
             boolean ansi = (fc & 0x40000000) != 0; // one byte per character (windows-1252) instead of UTF-16
             fc &= 0x3FFFFFFF;
-            if (ansi) { fc /= 2; if ((long) fc + n > w.length) throw bad; raw.append(new String(w, fc, n, WIN)); }
-            else { if ((long) fc + 2L * n > w.length) throw bad; raw.append(new String(w, fc, 2 * n, StandardCharsets.UTF_16LE)); }
+            if (ansi) { fc /= 2; if ((long) fc + n > w.length) throw bad; from.add(new int[]{fc, fc + n, 1, raw.length()}); raw.append(new String(w, fc, n, WIN)); }
+            else { if ((long) fc + 2L * n > w.length) throw bad; from.add(new int[]{fc, fc + 2 * n, 2, raw.length()}); raw.append(new String(w, fc, 2 * n, StandardCharsets.UTF_16LE)); }
         }
         // footnotes: where each is cited in the main text (PlcffndRef) and where its text lies in the footnote text (PlcffndTxt)
         int[] refs = plc(t, b.getInt(0xAA), b.getInt(0xAE), 2), txt = plc(t, b.getInt(0xB2), b.getInt(0xB6), 0);
-        HashMap<Integer, String> notes = new HashMap<>();
+        HashMap<Integer, String> notes = new HashMap<>(), signs = new HashMap<>();
+        try { signs(w, t, b, from, raw, signs); } catch (RuntimeException e) { signs.clear(); } // damaged formatting: the text without them
         for (int k = 0; k + 1 < refs.length && k + 1 < txt.length; k++) {
             long a = (long) ccp + txt[k], z = Math.min((long) ccp + txt[k + 1], raw.length());
-            if (a >= ccp && a < z) notes.put(refs[k], (notes.size() + 1) + ": " + docText(raw.subSequence((int) a, (int) z), (int) (z - a), Map.of()).replaceAll("\\s+", " ").trim());
+            if (a >= ccp && a < z) notes.put(refs[k], (notes.size() + 1) + ": " + docText(raw.subSequence((int) a, (int) z), (int) (z - a), Map.of(), Map.of()).replaceAll("\\s+", " ").trim());
         }
-        return docText(raw, Math.min(ccp, raw.length()), notes);
+        return docText(raw, Math.min(ccp, raw.length()), notes, signs);
     }
-    /** The characters of Word's text: fields show their results, cells are tab-separated, cited footnotes come in place. */
-    static String docText(CharSequence raw, int n, Map<Integer, String> notes) {
+    /**
+     * The characters of an old Word file that are signs of a symbol font, by where they are in its text: those put in
+     * with Insert > Symbol (the text has a "(" there; sprmCSymbol names the font and the sign), and those in a run in
+     * such a font. The formatting is in pages of 512 bytes (PlcfBteChpx), the names of the fonts in SttbfFfn.
+     */
+    private static void signs(byte[] w, byte[] t, ByteBuffer b, List<int[]> pieces, CharSequence raw, Map<Integer, String> out) {
+        int f = b.getInt(0x112), fl = b.getInt(0x116), at = b.getInt(0xFA), al = b.getInt(0xFE);
+        if (f < 0 || fl < 4 || (long) f + fl > t.length || at < 0 || al < 8 || (long) at + al > t.length) return;
+        ByteBuffer c = ByteBuffer.wrap(t).order(ByteOrder.LITTLE_ENDIAN);
+        ArrayList<String> fonts = new ArrayList<>();
+        for (int p = f + 4, n = c.getShort(f) & 0xffff; fonts.size() < n && p < f + fl; p += 1 + (t[p] & 255)) {
+            StringBuilder s = new StringBuilder();
+            for (int q = p + 40; q + 1 < Math.min(f + fl, p + 1 + (t[p] & 255)) && c.getShort(q) != 0; q += 2) s.append((char) c.getShort(q));
+            fonts.add(s.toString());
+        }
+        if (fonts.stream().noneMatch(Symbols::is)) return;
+        int pages = (al - 4) / 8;
+        for (int k = 0; k < pages; k++) {
+            long pg = (c.getInt(at + 4 * (pages + 1) + 4 * k) & 0x3FFFFFL) * 512;
+            if (pg + 512 > w.length) continue;
+            int o = (int) pg, runs = w[o + 511] & 255;
+            for (int r = 0; r < runs && 4 * (runs + 1) + r < 511; r++) {
+                int g = (w[o + 4 * (runs + 1) + r] & 255) * 2, end = g + 1 + (w[o + g] & 255); if (g == 0 || end > 511) continue;
+                int font = -1, sign = -1;
+                for (int q = g + 1; q + 2 < end; ) { // its properties that differ from its style's
+                    int op = b.getShort(o + q) & 0xffff, kind = op >> 13; q += 2;
+                    int len = kind < 2 ? 1 : kind == 3 ? 4 : kind == 7 ? 3 : kind == 6 ? 1 + (w[o + q] & 255) : 2;
+                    if (q + len > end) break;
+                    if (op == 0x6A09) { font = b.getShort(o + q) & 0xffff; sign = b.getShort(o + q + 2) & 0xffff; }
+                    else if (op == 0x4A4F && sign < 0) font = b.getShort(o + q) & 0xffff;
+                    q += len;
+                }
+                String face = font >= 0 && font < fonts.size() ? fonts.get(font) : null;
+                if (sign < 0 && !Symbols.is(face)) continue;
+                int a = b.getInt(o + 4 * r), z = b.getInt(o + 4 * r + 4);
+                for (int[] pc : pieces) for (int x = Math.max(a, pc[0]); x < Math.min(z, pc[1]); x += pc[2]) {
+                    int cp = pc[3] + (x - pc[0]) / pc[2]; char ch = raw.charAt(cp);
+                    String u = sign >= 0 ? ch == '(' ? Symbols.of(face, sign) : null : ch >= ' ' ? Symbols.of(face, ch) : null;
+                    if (u != null) out.put(cp, u); else if (sign >= 0 && ch == '(') out.put(cp, sign >= 0xE000 && sign <= 0xF8FF || sign < 0x20 ? "\u25AF" : String.valueOf((char) sign));
+                }
+            }
+        }
+    }
+    /** The characters of Word's text: fields show their results, cells are tab-separated, cited footnotes and symbols come in place. */
+    static String docText(CharSequence raw, int n, Map<Integer, String> notes, Map<Integer, String> signs) {
         StringBuilder o = new StringBuilder(); ArrayDeque<Boolean> field = new ArrayDeque<>(); // true while in a field's code
         int codes = 0; // fields whose code (not result) is being read
         for (int k = 0; k < n; k++) {
@@ -1350,7 +1422,7 @@ final class Docs {
                 case 0x07: if (k > 0 && raw.charAt(k - 1) == 0x07) { trimEnd(o, "\t"); o.append('\n'); } else o.append('\t'); break; // a cell ends; a second mark ends the row
                 case 0x1E: o.append('-'); break; // non-breaking hyphen
                 case 0x02: if (notes.containsKey(k)) o.append('[').append(notes.get(k)).append(']'); break; // a footnote mark
-                default: if (ch >= ' ' || ch == '\t') o.append(ch); // pictures, objects and note marks are control characters
+                default: if (signs.containsKey(k)) o.append(signs.get(k)); else if (ch >= ' ' || ch == '\t') o.append(ch); // pictures, objects and note marks are control characters
             }
         }
         return o.toString().replaceAll("[ \\t]+\\n", "\n").trim();
@@ -2127,6 +2199,21 @@ final class Docs {
         return out;
     }
     private static final Pattern LIST = Pattern.compile("(?i)<(/?)(ol|ul|li)\\b([^>]*)>");
+    private static final Pattern FACED = Pattern.compile("(?i)(<(?:font|span)\\b[^>]*?(?:\\bface\\s*=|font-family\\s*:)\\s*[\"']?\\s*([^\"';,>]+)[^>]*>(?:\\s*<(?!/)(?![^>]*font)[^>]+>)*)([^<]+)");
+    private static final Pattern LETTER = Pattern.compile("&[#\\w]+;|(?s).");
+    /** HTML with the text in a symbol font (an e-mail's smiley: a "J" in Wingdings; the bullets of a page saved by Word) as the signs it shows. */
+    static String symbols(String x) {
+        Matcher m = FACED.matcher(x); StringBuilder o = new StringBuilder(); int last = 0;
+        while (m.find()) {
+            String face = m.group(2).trim(); if (!Symbols.is(face)) continue;
+            o.append(x, last, m.start(3)); last = m.end();
+            for (Matcher c = LETTER.matcher(m.group(3)); c.find(); ) {
+                String s = unescape(c.group()), u = s.length() == 1 ? Symbols.of(face, s.charAt(0)) : null;
+                o.append(u == null ? c.group() : u.equals("<") ? "&lt;" : u.equals("&") ? "&amp;" : u);
+            }
+        }
+        return last == 0 ? x : o.append(x, last, x.length()).toString();
+    }
     /**
      * A chapter's XHTML made ready for Android's HTML reader: no head, styles, scripts or pictures; table rows on their
      * own lines with tab-separated cells; numbered-list items numbered (the reader would give them bullets).
@@ -2135,6 +2222,7 @@ final class Docs {
         x = x.replaceAll("(?is)<head\\b.*?</head>|<style\\b.*?</style>|<script\\b.*?</script>|<svg\\b.*?</svg>|<img\\b[^>]*>", "")
                 .replaceAll("(?i)(<li\\b[^>]*>)\\s*<p\\b[^>]*>", "$1").replaceAll("(?i)</p>\\s*(</li\\s*>)", "$1")
                 .replaceAll("(?i)\\s*(</t[dh]\\s*>)\\s*", "\t$1").replaceAll("(?i)\\s*</tr\\s*>", "<br/>");
+        if (x.contains("ings") || x.contains("ymbol")) x = symbols(x);
         StringBuilder o = new StringBuilder(); ArrayList<Object[]> lists = new ArrayList<>(); ArrayDeque<Boolean> items = new ArrayDeque<>();
         Matcher m = LIST.matcher(x); int last = 0;
         while (m.find()) {

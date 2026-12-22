@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
@@ -33,11 +34,11 @@ final class Word {
     static final String PART = "word/document.xml";
     /** How a line break inside a paragraph (Shift+Enter in Word, a page or column break) shows in a line. */
     static final char BREAK = '\u21B5';
-    /** How a picture, chart or other drawing in a paragraph shows in a line (it can be moved or deleted, not made). */
+    /** How a picture, chart, symbol (Insert > Symbol) or other drawing in a paragraph shows in a line (it can be moved or deleted, not made). */
     static final char PIC = '\uFFFC';
     private static final int TEXT = 0, TAB = 1, BR = 2, OBJ = 3;
     private static final Pattern P = Pattern.compile("<(/?)w:p(?=[\\s/>])[^>]*?(/?)>"),
-            ATOM = Pattern.compile("<(/?)(w:t|w:tab|w:br|w:cr|w:p|w:txbxContent|mc:Fallback|w:moveFrom|w:del|w:drawing|w:pict|w:object|mc:AlternateContent)(?=[\\s/>])([^>]*?)(/?)>"),
+            ATOM = Pattern.compile("<(/?)(w:t|w:tab|w:br|w:cr|w:p|w:txbxContent|mc:Fallback|w:moveFrom|w:del|w:drawing|w:pict|w:object|w:sym|mc:AlternateContent)(?=[\\s/>])([^>]*?)(/?)>"),
             RUN = Pattern.compile("<w:r(?=[\\s>/])"),
             TAG = Pattern.compile("<([\\w.-]+:)?([\\w.-]+)(?=[\\s/>])"),
             HEADING = Pattern.compile("<w:pStyle\\b[^>]*w:val\\s*=\\s*\"(?i:heading|title|subtitle)[^\"]*\"[^>]*>");
@@ -93,7 +94,7 @@ final class Word {
                 m.region(e, p.length());
                 continue;
             }
-            if (tag.equals("w:drawing") || tag.equals("w:pict") || tag.equals("w:object")) { // a picture: one character, its inside skipped
+            if (tag.equals("w:drawing") || tag.equals("w:pict") || tag.equals("w:object") || tag.equals("w:sym")) { // a picture, or a symbol (Insert > Symbol): one character, its inside skipped
                 if (close) continue;
                 int e = empty ? m.end() : end(p, m.start(), tag);
                 if (skip == 0 && depth <= 1) { out.add(new int[]{OBJ, m.start(), e, e, off, 1}); off++; }
@@ -132,7 +133,13 @@ final class Word {
      */
     String apply(String edited) throws IOException { return apply(edited, null); }
     /** What the editor wants of each line: its characters' looks (see looks; null: as they are) and its paragraph style (null: as it is; "": the default). */
-    interface Fmt { int[][] want(int line); String style(int line); }
+    interface Fmt {
+        int[][] want(int line); String style(int line);
+        /** For each picture (PIC) in the edited text, in order: which of the document's pictures it is (counted from 0; -1: not known). Null: none are known. */
+        default int[] pics() { return null; }
+    }
+    /** The pictures taken out of their lines: those whose new place is known, by the character they have there (see name), and the others, in order. */
+    static final class Moved { final Map<Character, String> named = new HashMap<>(); final ArrayDeque<String> rest = new ArrayDeque<>(); }
     /**
      * As apply(edited), then each line's paragraph formatted as fmt says: its style, and each character's bold, italic,
      * underline, colour and size (runs split where those change, only the properties that differ written).
@@ -140,25 +147,29 @@ final class Word {
     String apply(String edited, Fmt fmt) throws IOException {
         if (text.length == 0) throw new IOException("this document has no paragraphs to edit");
         edited = clean(edited);
+        String[] old = text.clone(); BitSet names = new BitSet(); edited = name(old, edited, fmt == null ? null : fmt.pics(), names);
         int had = 0, has = 0; for (String t : text) for (int i = 0; i < t.length(); i++) if (t.charAt(i) == PIC) had++;
-        for (int i = 0; i < edited.length(); i++) if (edited.charAt(i) == PIC) has++;
+        for (int i = 0; i < edited.length(); i++) if (edited.charAt(i) == PIC || names.get(edited.charAt(i))) has++;
         for (int i = edited.length() - 1; i >= 0 && has > had; i--) if (edited.charAt(i) == PIC) { edited = edited.substring(0, i) + edited.substring(i + 1); has--; } // pictures can be moved, not made
         String[] nw = edited.split("\n", -1);
         int n = text.length, m = nw.length;
         String[] put = new String[n]; boolean[] del = new boolean[n];
         @SuppressWarnings({"unchecked", "rawtypes"}) ArrayList<String>[] after = new ArrayList[n + 1]; // after[i + 1]: lines added after paragraph i
         int i0 = 0, j0 = 0;
-        for (int[] q : pairs(text, nw, i -> !removable(i, xml.substring(ps[i], pe[i])))) {
+        for (int[] q : pairs(old, nw, i -> !removable(i, xml.substring(ps[i], pe[i])))) {
             for (int j = j0; j < q[1]; j++) (after[i0] != null ? after[i0] : (after[i0] = new ArrayList<>())).add(nw[j]);
             for (int i = i0; i < q[0]; i++) del[i] = true;
-            if (q[0] < n && !text[q[0]].equals(nw[q[1]])) put[q[0]] = nw[q[1]];
+            if (q[0] < n && !old[q[0]].equals(nw[q[1]])) put[q[0]] = nw[q[1]];
             i0 = q[0] + 1; j0 = q[1] + 1;
         }
-        ArrayDeque<String> moved = new ArrayDeque<>(); // pictures taken out of their lines, in order: a picture typed elsewhere is one of these, moved
+        Moved moved = new Moved(); // a picture typed elsewhere is one of these
         for (int i = 0; i < n; i++) {
             if (!del[i] && put[i] == null) continue;
-            String p = xml.substring(ps[i], pe[i]); int[] d = changed(text[i], del[i] ? "" : put[i]);
-            for (int[] t : atoms(p)) if (t[0] == OBJ && d[0] <= t[4] && t[4] < d[1]) moved.add(p.substring(t[1], t[3]));
+            String p = xml.substring(ps[i], pe[i]); int[] d = changed(old[i], del[i] ? "" : put[i]);
+            for (int[] t : atoms(p)) if (t[0] == OBJ && d[0] <= t[4] && t[4] < d[1]) {
+                char c = old[i].charAt(t[4]);
+                if (names.get(c) && edited.indexOf(c) >= 0) moved.named.put(c, p.substring(t[1], t[3])); else moved.rest.add(p.substring(t[1], t[3]));
+            }
         }
         StringBuilder o = new StringBuilder(xml.length() + 256); int last = 0;
         ArrayList<String> want = new ArrayList<>(); // the lines the result must read back as
@@ -167,19 +178,22 @@ final class Word {
             o.append(xml, last, ps[i]);
             if (i == 0 && after[0] != null) for (String s : after[0]) { o.append(fresh(0, s, moved)); want.add(s); from.add(line++); }
             String p = xml.substring(ps[i], pe[i]);
-            if (!del[i]) { o.append(put[i] != null ? edit(p, text[i], put[i], moved) : p); want.add(put[i] != null ? put[i] : text[i]); from.add(line++); }
-            else if (!removable(i, p)) { o.append(edit(p, text[i], "", moved)); want.add(""); from.add(-1); } // its pictures, fields... stay: an empty line
+            if (!del[i]) { o.append(put[i] != null ? edit(p, old[i], put[i], moved) : p); want.add(put[i] != null ? put[i] : old[i]); from.add(line++); }
+            else if (!removable(i, p)) { o.append(edit(p, old[i], "", moved)); want.add(""); from.add(-1); } // its pictures, fields... stay: an empty line
             if (after[i + 1] != null) for (String s : after[i + 1]) { o.append(fresh(i, s, moved)); want.add(s); from.add(line++); }
             last = pe[i];
         }
         String out = o.append(xml, last, xml.length()).toString(), lines = String.join("\n", want);
+        if (!names.isEmpty()) { StringBuilder b = new StringBuilder(lines); for (int i = 0; i < b.length(); i++) if (names.get(b.charAt(i))) b.setCharAt(i, PIC); lines = b.toString(); }
         Word w = again(out);
         if (!w.lines().equals(lines)) throw new IOException("the changes could not be written exactly");
-        if (fmt != null) { // then the look: styles first, as a character's look depends on its paragraph's style
+        Map<Character, String> fonts = signFonts();
+        if (fmt != null || !fonts.isEmpty()) { // then the look: styles first, as a character's look depends on its paragraph's style
             o.setLength(0); last = 0;
             for (int i = 0; i < w.ps.length; i++) {
                 o.append(out, last, w.ps[i]);
-                String p = out.substring(w.ps[i], w.pe[i]); int k = from.get(i); String st = k < 0 ? null : fmt.style(k);
+                String p = out.substring(w.ps[i], w.pe[i]); int k = fmt == null ? -1 : from.get(i); String st = k < 0 ? null : fmt.style(k);
+                if (!fonts.isEmpty() && coded(w.text[i])) p = refont(p, w.text[i], fonts);
                 if (st != null) p = style(p, st.isEmpty() ? null : st);
                 int[][] f = k < 0 ? null : fmt.want(k);
                 o.append(f != null ? format(p, f) : p); last = w.pe[i];
@@ -190,11 +204,36 @@ final class Word {
         wellFormed(out);
         return out;
     }
+    /**
+     * Gives every picture of the lines old a character of its own while the document is edited, so that two pictures are
+     * never taken for each other, and the pictures of the edited text the character of the picture they are (pics: see
+     * Fmt.pics); a picture that isn't known, or is there twice, stays PIC. The characters (of the private-use area, none
+     * that the text has) are added to names.
+     */
+    private static String name(String[] old, String edited, int[] pics, BitSet names) {
+        if (pics == null) return edited;
+        BitSet used = new BitSet(); for (String s : old) s.chars().forEach(used::set); edited.chars().forEach(used::set);
+        char[] ch = new char[1024]; int k = 0, j = 0; char next = ''; // (pictures after so many stay PIC)
+        for (int i = 0; i < old.length; i++) if (old[i].indexOf(PIC) >= 0) {
+            StringBuilder b = new StringBuilder(old[i]);
+            for (int c = 0; c < b.length(); c++) if (b.charAt(c) == PIC && k < ch.length) {
+                while (next < '' && used.get(next)) next++;
+                if (next == '') break;
+                names.set(next); b.setCharAt(c, ch[k++] = next++);
+            }
+            old[i] = b.toString();
+        }
+        StringBuilder b = new StringBuilder(edited); boolean[] there = new boolean[k];
+        for (int c = 0; c < b.length() && j < pics.length; c++) if (b.charAt(c) == PIC) { int p = pics[j++]; if (p >= 0 && p < k && !there[p]) { there[p] = true; b.setCharAt(c, ch[p]); } }
+        return b.toString();
+    }
     /** Where old and now differ: {first changed character, end of the changed characters in old}. */
     static int[] changed(String old, String now) {
         int pre = 0, max = Math.min(old.length(), now.length());
         while (pre < max && old.charAt(pre) == now.charAt(pre)) pre++;
+        if (pre > 0 && Character.isHighSurrogate(old.charAt(pre - 1))) pre--; // not through a character of two halves (an emoji)
         int suf = 0; while (suf < max - pre && old.charAt(old.length() - 1 - suf) == now.charAt(now.length() - 1 - suf)) suf++;
+        if (suf > 0 && Character.isLowSurrogate(old.charAt(old.length() - suf))) suf--;
         return new int[]{pre, old.length() - suf};
     }
     /** Without characters a Word file can't hold (control characters, U+FFFE and U+FFFF, half of a surrogate pair). */
@@ -284,18 +323,20 @@ final class Word {
     }
 
         /** A paragraph with its text changed from old to now: the characters between what both share at the start and end. */
-    static String edit(String p, String old, String now) { return edit(p, old, now, new ArrayDeque<>()); }
-    /** As edit(p, old, now); a picture in the typed text is the next of moved (the pictures taken out of their lines). */
-    static String edit(String p, String old, String now, ArrayDeque<String> moved) {
+    static String edit(String p, String old, String now) { return edit(p, old, now, new Moved()); }
+    /** As edit(p, old, now); a picture in the typed text is one of moved. */
+    static String edit(String p, String old, String now, Moved moved) {
         if (old.equals(now)) return p;
         if (p.endsWith("/>") && p.indexOf('>') == p.length() - 1) p = p.substring(0, p.length() - 2) + "></w:p>"; // <w:p/>
         ArrayList<int[]> at = atoms(p);
         int[] d = changed(old, now); int d0 = d[0], d1 = d[1]; String ins = now.substring(d0, now.length() - (old.length() - d1));
         int target = -1;
         if (!ins.isEmpty()) { // replaced text: where the old text started; typed text: after the text before it, else before the text after it
-            for (int k = 0; k < at.size() && target < 0 && d1 > d0; k++) { int[] a = at.get(k); if (a[0] == TEXT && a[4] <= d0 && d0 < a[4] + a[5]) target = k; }
-            for (int k = 0; k < at.size() && target < 0; k++) { int[] a = at.get(k); if (a[0] == TEXT && a[4] < d0 && d0 <= a[4] + a[5]) target = k; }
-            for (int k = 0; k < at.size() && target < 0; k++) { int[] a = at.get(k); if (a[0] == TEXT && a[4] == d0) target = k; }
+            boolean[] ok = new boolean[at.size()]; // not beside text in a symbol font: it would show as signs too
+            for (int k = 0; k < ok.length; k++) { int[] a = at.get(k); ok[k] = a[0] == TEXT && (a[4] < d0 && d0 < a[4] + a[5] || symbolFont(p, a[1]) == null); }
+            for (int k = 0; k < at.size() && target < 0 && d1 > d0; k++) { int[] a = at.get(k); if (ok[k] && a[4] <= d0 && d0 < a[4] + a[5]) target = k; }
+            for (int k = 0; k < at.size() && target < 0; k++) { int[] a = at.get(k); if (ok[k] && a[4] < d0 && d0 <= a[4] + a[5]) target = k; }
+            for (int k = 0; k < at.size() && target < 0; k++) { int[] a = at.get(k); if (ok[k] && a[4] == d0) target = k; }
         }
         ArrayList<Object[]> ops = new ArrayList<>(); // {start, end, replacement}
         for (int k = 0; k < at.size(); k++) {
@@ -304,39 +345,83 @@ final class Word {
             if (k != target && !(a[4] < d1 && a[4] + a[5] > d0)) continue;
             String raw = Docs.unescape(p.substring(a[2], a[3]));
             int lo = Math.max(0, Math.min(a[5], d0 - a[4])), hi = Math.max(lo, Math.min(a[5], d1 - a[4]));
-            ops.add(new Object[]{a[1], a[3], "<w:t xml:space=\"preserve\">" + SheetSave.xml(raw.substring(0, lo), false) + (k == target ? runs(ins, moved) : "") + SheetSave.xml(raw.substring(hi), false)});
+            ops.add(new Object[]{a[1], a[3], "<w:t xml:space=\"preserve\">" + SheetSave.xml(raw.substring(0, lo), false) + (k == target ? inside(p, a, runs(ins, moved)) : "") + SheetSave.xml(raw.substring(hi), false)});
         }
-        if (!ins.isEmpty() && target < 0) { // no text to join: a run of its own, after the run before it or at the start
-            int x = -1; String rpr = "";
-            for (int[] a : at) if (a[4] + a[5] == d0 && a[5] > 0) { int r = p.indexOf("</w:r>", a[3]); x = r < 0 ? -1 : r + 6; rpr = runProps(p, a[1]); }
-            if (x < 0) { x = afterProps(p); rpr = cleanProps(child(child(p, "w:pPr"), "w:rPr")); }
-            ops.add(new Object[]{x, x, "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + runs(ins, moved) + "</w:t></w:r>"});
+        if (!ins.isEmpty() && target < 0) { // no text to join: text of its own, right after what is before it or at the start
+            int x = -1; String rpr = "", before = "", after = "";
+            for (int[] a : at) if (a[4] + a[5] == d0 && a[5] > 0) {
+                x = a[0] == TEXT ? a[3] + 6 : a[3]; rpr = runProps(p, a[1]);
+                int end = p.startsWith("</w:r>", x) ? x + 6 : -1; // where its run ends there: a run after it
+                if (end > 0) { x = end; before = "<w:r>" + plain(rpr); after = "</w:r>"; }
+                else if (a[0] == TEXT || symbolFont(p, a[1]) != null) { before = "</w:r><w:r>" + plain(rpr); after = "</w:r><w:r>" + rpr; }
+                else { before = after = ""; } // inside that run
+            }
+            if (x < 0) { x = afterProps(p); before = "<w:r>" + plain(cleanProps(child(child(p, "w:pPr"), "w:rPr"))); after = "</w:r>"; }
+            ops.add(new Object[]{x, x, before + "<w:t xml:space=\"preserve\">" + runs(ins, moved) + "</w:t>" + after});
         }
         ops.sort((u, v) -> Integer.compare((int) u[0], (int) v[0]));
         StringBuilder o = new StringBuilder(p.length() + ins.length() * 2 + 64); int last = 0;
         for (Object[] op : ops) { o.append(p, last, (int) op[0]).append((String) op[2]); last = (int) op[1]; }
         return o.append(p, last, p.length()).toString();
     }
+    /** Text for inside text piece a of p: in a run of its own if that is in a symbol font. */
+    private static String inside(String p, int[] a, String xml) {
+        if (symbolFont(p, a[1]) == null) return xml;
+        String rpr = runProps(p, a[1]), t = "<w:t xml:space=\"preserve\">";
+        return "</w:t></w:r><w:r>" + plain(rpr) + t + xml + "</w:t></w:r><w:r>" + rpr + t;
+    }
+    /** The symbol font of each sign the document has as text (Symbols.coded), for one that is moved: its font has to move with it. */
+    private Map<Character, String> signFonts() {
+        HashMap<Character, String> f = new HashMap<>();
+        for (int i = 0; i < text.length; i++) if (coded(text[i])) {
+            String p = xml.substring(ps[i], pe[i]);
+            for (int[] a : atoms(p)) if (a[0] == TEXT) for (int k = a[4]; k < a[4] + a[5]; k++) {
+                char c = text[i].charAt(k); if (!Symbols.coded(c) || f.containsKey(c)) continue;
+                String s = symbolFont(p, a[1]); if (s != null) f.put(c, s);
+            }
+        }
+        return f;
+    }
+    private static boolean coded(String s) { for (int i = 0; i < s.length(); i++) if (Symbols.coded(s.charAt(i))) return true; return false; }
+    /** Paragraph p (its line: s) with its signs in the fonts they had. */
+    private static String refont(String p, String s, Map<Character, String> fonts) {
+        for (int k = 0; k < s.length(); k++) {
+            String f = Symbols.coded(s.charAt(k)) ? fonts.get(s.charAt(k)) : null; if (f == null) continue;
+            for (int[] a : atoms(p)) if (a[0] == TEXT && a[4] <= k && k < a[4] + a[5]) {
+                if (symbolFont(p, a[1]) != null) break;
+                p = split(split(p, k + 1), k);
+                for (int[] b : atoms(p)) if (b[0] == TEXT && b[4] == k && b[5] > 0) {
+                    int[] r = run(p, b[1]); String n = SheetSave.xml(f, true);
+                    if (r != null) p = p.substring(0, r[0]) + prop(p.substring(r[0], r[1]), "rFonts", "<w:rFonts w:ascii=\"" + n + "\" w:hAnsi=\"" + n + "\"/>") + p.substring(r[1]);
+                    break;
+                }
+                break;
+            }
+        }
+        return p;
+    }
+    /** A run's properties for text beside it: without its font if that is a symbol font. */
+    static String plain(String rpr) { return Symbols.is(Docs.font(rpr)) ? drop(rpr, "w:rFonts") : rpr; }
     /** Text for inside a w:t, with tabs and breaks as their own elements. */
-    static String runs(String s) { return runs(s, new ArrayDeque<>()); }
-    /** As runs(s); a picture is the next of moved (none left: left out). */
-    static String runs(String s, ArrayDeque<String> moved) {
+    static String runs(String s) { return runs(s, new Moved()); }
+    /** As runs(s); a picture is the one of moved it is known to be, else the next of the others (none left: left out). */
+    static String runs(String s, Moved moved) {
         StringBuilder b = new StringBuilder(); int last = 0;
         for (int i = 0; i <= s.length(); i++) {
             char c = i < s.length() ? s.charAt(i) : 0;
-            if (i < s.length() && c != '\t' && c != BREAK && c != PIC) continue;
+            if (i < s.length() && c != '\t' && c != BREAK && c != PIC && !moved.named.containsKey(c)) continue;
             b.append(SheetSave.xml(s.substring(last, i), false)); last = i + 1;
             if (c == '\t') b.append("</w:t><w:tab/><w:t xml:space=\"preserve\">");
             else if (c == BREAK) b.append("</w:t><w:br/><w:t xml:space=\"preserve\">");
-            else if (c == PIC && !moved.isEmpty()) b.append("</w:t>").append(moved.poll()).append("<w:t xml:space=\"preserve\">");
+            else if (c == PIC ? !moved.rest.isEmpty() : moved.named.containsKey(c)) b.append("</w:t>").append(c == PIC ? moved.rest.poll() : moved.named.get(c)).append("<w:t xml:space=\"preserve\">");
         }
         return b.toString();
     }
     /** A new paragraph holding s, formatted as paragraph ref (a heading's next one is plain text, as in Word). */
-    String fresh(int ref, String s) { return fresh(ref, s, new ArrayDeque<>()); }
-    String fresh(int ref, String s, ArrayDeque<String> moved) {
+    String fresh(int ref, String s) { return fresh(ref, s, new Moved()); }
+    String fresh(int ref, String s, Moved moved) {
         String p = xml.substring(ps[ref], pe[ref]), ppr = cleanProps(child(p, "w:pPr")), rpr = "";
-        for (int[] a : atoms(p)) if (a[0] == TEXT) { rpr = runProps(p, a[1]); break; }
+        for (int[] a : atoms(p)) if (a[0] == TEXT) { rpr = runProps(p, a[1]); if (symbolFont(p, a[1]) == null) break; rpr = plain(rpr); }
         if (HEADING.matcher(ppr).find()) { ppr = ppr.replaceAll("<w:pStyle\\b[^>]*/>", ""); rpr = ""; }
         return "<w:p>" + ppr + (s.isEmpty() ? "" : "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + runs(s, moved) + "</w:t></w:r>") + "</w:p>";
     }
@@ -353,11 +438,22 @@ final class Word {
         for (String n : new String[]{"w:sectPr", "w:pPrChange", "w:rPrChange", "w:ins", "w:del", "w:moveFrom", "w:moveTo"}) x = drop(x, n);
         return x;
     }
-    /** The first child element named n of the element x ("" if none). */
+    /**
+     * The properties element n (pPr or rPr) of the element x ("" if none): its first child, or, in a paragraph's
+     * properties, any child. Not one deeper inside, as that of a paragraph in a text box is.
+     */
     static String child(String x, String n) {
-        Matcher m = named(n).matcher(x); int gt = x.indexOf('>');
-        if (gt < 0 || x.charAt(gt - 1) == '/' || !m.find(gt + 1) || !m.group(1).isEmpty()) return "";
-        return x.substring(m.start(), end(x, m.start(), n));
+        int i = x.indexOf('>'); if (i < 0 || x.charAt(i - 1) == '/') return "";
+        boolean any = x.startsWith("<w:pPr");
+        for (i++; ; ) {
+            while (i < x.length() && Character.isWhitespace(x.charAt(i))) i++;
+            Matcher m = TAG.matcher(x);
+            if (i >= x.length() || !m.find(i) || m.start() != i) return "";
+            String t = (m.group(1) == null ? "" : m.group(1)) + m.group(2); int e = end(x, i, t);
+            if (t.equals(n)) return x.substring(i, e);
+            if (!any) return "";
+            i = e;
+        }
     }
     /** Where a paragraph's content starts: after its properties. */
     static int afterProps(String p) {
@@ -380,6 +476,20 @@ final class Word {
         Matcher m = named(n).matcher(x); m.region(gt + 1, x.length()); int d = 1;
         while (m.find()) { if (!m.group(1).isEmpty()) { if (--d == 0) return m.end(); } else if (m.group(2).isEmpty()) d++; }
         return x.length();
+    }
+    /** The symbol font of the run around position i of paragraph p, or null if its font is an ordinary one. */
+    static String symbolFont(String p, int i) { String f = Docs.font(runProps(p, i)); return Symbols.is(f) ? f : null; }
+    /** What the characters of paragraph i's line that are signs of a symbol font look like (null: as they are); null if it has none. */
+    String[] signs(int i) {
+        String p = xml.substring(ps[i], pe[i]);
+        if (!p.contains("<w:sym") && !p.contains("ings") && !p.contains("ymbol")) return null;
+        String[] o = new String[text[i].length()]; boolean any = false;
+        for (int[] a : atoms(p)) {
+            if (a[0] == OBJ && p.startsWith("<w:sym", a[1])) { o[a[4]] = Symbols.sym(p.substring(a[1] + 6, a[3])); any = true; }
+            String f = a[0] == TEXT ? symbolFont(p, a[1]) : null;
+            for (int k = a[4]; f != null && k < a[4] + a[5]; k++) { char c = text[i].charAt(k); o[k] = c == ' ' ? null : Symbols.of(f, c); any |= o[k] != null; }
+        }
+        return any ? o : null;
     }
     /** The drawings of paragraph i, in the order of the pictures of its line. */
     List<String> drawings(int i) {
@@ -564,7 +674,7 @@ final class Word {
         if (!nx.find(j) || nx.start() != j || !nx.group(1).isEmpty()) return false;
         String bare = drop(drop(p, "w:pPr"), "w:rPr");
         for (Matcher m = TAG.matcher(bare); m.find(); )
-            if (!"w:".equals(m.group(1)) || !m.group(2).matches("p|r|t|tab|br|cr|lastRenderedPageBreak|proofErr|softHyphen|noBreakHyphen")) return false;
+            if (!"w:".equals(m.group(1)) || !m.group(2).matches("p|r|t|tab|br|cr|sym|lastRenderedPageBreak|proofErr|softHyphen|noBreakHyphen")) return false;
         return true;
     }
     /** As wellFormed, as an unchecked exception (for tests). */

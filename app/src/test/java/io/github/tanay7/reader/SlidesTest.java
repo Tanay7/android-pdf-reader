@@ -96,7 +96,8 @@ public class SlidesTest {
         assertEquals("▪", Slides.symbol("§", "Wingdings"));
         assertEquals("✔", Slides.symbol("ü", "Wingdings"));
         assertEquals("\u25C6", Slides.symbol("w", "Wingdings")); assertEquals("\u25C6", Slides.symbol("u", "Wingdings")); assertEquals("\u2605", Slides.symbol("\u00AB", "Wingdings"));
-        assertEquals("•", Slides.symbol("·", "Symbol"));
+        assertEquals("•", Slides.symbol("·", "Symbol")); assertEquals("•", Slides.symbol("\uF0B7", "Symbol")); assertEquals("✔", Slides.symbol("\uF0FC", "Wingdings"));
+        assertEquals("◈", Slides.symbol("²", "Wingdings 2")); assertEquals("•", Slides.symbol("\uF0FC", "Arial")); // (each of the fonts its own signs)
         assertEquals("–", Slides.symbol("–", "Arial"));
         assertEquals("•", Slides.symbol(null, null));
         assertTrue(Slides.narrow("Calibri Light")); assertTrue(!Slides.narrow("Arial"));

@@ -1033,7 +1033,9 @@ final class Slides {
                 String t = n.equals("br") ? "\n" : Objects.toString(text(kid(k, "t")), "");
                 if (n.equals("fld") && "slidenum".equals(at(k, "type"))) t = String.valueOf(slide + 1);
                 runs.set(0, kid(k, "rPr"));
-                if ("all".equals(attr(runs, "cap"))) t = t.toUpperCase(Locale.getDefault());
+                String font = font(runs, p, lists);
+                if (!Symbols.is(font) && "all".equals(attr(runs, "cap"))) t = t.toUpperCase(Locale.getDefault());
+                t = Symbols.text(font, pattrEl(runs, "sym", "typeface"), t);
                 if (t.isEmpty()) continue;
                 int s0 = b.length(); b.append(t); int s1 = b.length();
                 float sz = num(attr(runs, "sz"), 1800) / 100f * scale * K;
@@ -1044,7 +1046,6 @@ final class Slides {
                 for (int q = 0; q < runs.size() && fill == null; q++) { if (q == 2 && color != 0) break; fill = fillOf(runs.get(q)); } // a style's colour comes before the defaults
                 int col = fill != null && fill.getLocalName().equals("solidFill") ? color(fill, p, color != 0 ? color : 0xFF000000, 0xFF000000) : color != 0 ? color : scheme("tx1", p, 0);
                 b.setSpan(new ForegroundColorSpan(col), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                String font = font(runs, p, lists);
                 int st = (on(attr(runs, "b")) || bold ? Typeface.BOLD : 0) | (on(attr(runs, "i")) ? Typeface.ITALIC : 0);
                 Typeface face = face(font, st);
                 b.setSpan(new TypefaceSpan(face), s0, s1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1126,7 +1127,7 @@ final class Slides {
         String f = null;
         for (Element e : runs) { Element l = kid(e, "latin"); if (l != null && at(l, "typeface") != null) { f = at(l, "typeface"); break; } }
         Part m = p.master();
-        if (f == null || f.startsWith("+mn")) return f == null ? m.minor : m.minor;
+        if (f == null || f.startsWith("+mn")) return m.minor;
         if (f.startsWith("+mj")) return m.major;
         return f;
     }
@@ -1172,22 +1173,11 @@ final class Slides {
     }
     /** Fonts narrower than Android's sans-serif, drawn a little narrower so lines break about where they did. */
     static boolean narrow(String f) { String s = String.valueOf(f).toLowerCase(Locale.ROOT); return s.startsWith("calibri") || s.startsWith("candara") || s.startsWith("corbel") || s.contains("narrow") || s.contains("condensed"); }
-    /** A bullet character; Wingdings and Symbol characters as the Unicode signs they show. */
+    /** A bullet character; those of Wingdings and Symbol as the Unicode signs they show. */
     static String symbol(String ch, String font) {
         if (ch == null || ch.isEmpty()) return "\u2022";
-        String f = String.valueOf(font).toLowerCase(Locale.ROOT);
-        char c = ch.charAt(0);
-        if (f.startsWith("wingdings")) switch (c) {
-            case '\u00A7': return "\u25AA"; case 'l': return "\u25CF"; case 'n': return "\u25A0"; case 'q': return "\u274F"; case 'v': return "\u2756";
-            case '\u00D8': return "\u27A2"; case '\u00FC': return "\u2714"; case 'o': return "\u25A1"; case '\u00E0': return "\u2794"; case '\u00A8': return "\u25FB";
-            case 'u': case 'w': case 's': case 't': return "\u25C6"; // the diamond, and the medium diamond and lozenges drawn as it
-            case 'm': return "\u274D"; case 'r': return "\u2752"; case '\u00AA': return "\u2726"; case '\u00AB': return "\u2605";
-            case '\u00F0': return "\u21E8"; case '\u00FD': return "\u2612"; case '\u00FE': return "\u2611";
-            default: return "\u25AA";
-        }
-        if (f.startsWith("symbol") && c == '\u00B7') return "\u2022";
-        if (c >= '\uF000' && c <= '\uF0FF') return "\u2022";
-        return ch;
+        char c = ch.charAt(0); String u = Symbols.of(font, c);
+        return u != null ? u : Symbols.is(font) ? "\u25AA" : c >= '\uE000' && c <= '\uF8FF' ? "\u2022" : ch;
     }
     /** An automatic number as PowerPoint writes it: 1. a) (iv) A ... */
     static String autonum(String type, int n) {

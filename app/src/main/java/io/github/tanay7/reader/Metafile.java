@@ -418,6 +418,7 @@ final class Metafile {
         static Charset charset(int k) {
             String n;
             switch (k) {
+                case 2: return StandardCharsets.ISO_8859_1; // a symbol font: its codes, as they are
                 case 128: n = "Shift_JIS"; break; case 129: n = "x-windows-949"; break; case 134: n = "GBK"; break; case 136: n = "Big5"; break;
                 case 161: n = "windows-1253"; break; case 162: n = "windows-1254"; break; case 177: n = "windows-1255"; break; case 178: n = "windows-1256"; break;
                 case 186: n = "windows-1257"; break; case 204: n = "windows-1251"; break; case 238: n = "windows-1250"; break; case 222: n = "x-windows-874"; break;
@@ -638,7 +639,7 @@ final class Metafile {
         }
         /** Text at a point (logical units), as the text alignment says; adv: its width as saved, to keep it from running long in another font. */
         void show(float x, float y, String s, RectF cl, float adv) {
-            s = s.replace("\u0000", "");
+            s = s.replace("\u0000", ""); if (dc.font != null) s = Symbols.text(dc.font.face, s);
             if (s.trim().isEmpty()) return;
             if ((dc.align & 1) != 0) { x = dc.x; y = dc.y; } // from the current position
             Matrix m = m(); Obj f = dc.font;

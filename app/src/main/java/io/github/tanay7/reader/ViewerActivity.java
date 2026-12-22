@@ -1181,7 +1181,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         boolean own = dest.equals(uri);
         if (!own && Ui.sameFile(this, uri, null, dest)) { leaving = false; Ui.toast(this, "That is the file that is open here: use Save"); return; }
         Word w = word; File src = wordSrc; String s = all(); int r = rev, screen = screenPx();
-        Word.Fmt fmt = Rich.fmt(tv.getText(), w); String styles = w.stylesChanged ? w.styles : null; // what the editor shows, read now
+        Rich.Drawn[] pics = Rich.drawn(tv.getText()); Word.Fmt fmt = Rich.fmt(tv.getText(), w); String styles = w.stylesChanged ? w.styles : null; // what the editor shows, read now
         int bold = 0, ital = 0; for (int i = 0; fmt.want(i) != null; i++) { for (int x : fmt.want(i)[Word.B]) bold += x; for (int x : fmt.want(i)[Word.I]) ital += x; }
         android.util.Log.i(PdfView.TAG, "word: saving; characters bold " + bold + ", italic " + ital);
         Runnable job = () -> {
@@ -1205,7 +1205,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
                 if (m != null && own) writable = false; // offer "Save as…" from now on
                 if (!late) Ui.toast(this, m != null ? "Save failed: " + m : "Saved");
                 if (m == null && !late && word == w) {
-                    word = w1;
+                    word = w1; Rich.saved(pics, Rich.drawn(tv.getText()), w1);
                     if (r == rev) { dirty = false; if (t1 != null && !w1.lines().equals(all())) { int c = tv.getSelectionStart(); showWord(t1); tv.setSelection(Math.max(0, Math.min(c, tv.length()))); dirty = false; } }
                     if (!own) become(dest);
                     if ((finish || !own) && !editing && !dirty) endWord();

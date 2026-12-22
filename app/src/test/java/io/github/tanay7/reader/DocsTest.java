@@ -133,7 +133,7 @@ public class DocsTest {
 
     @Test public void realWordProcessorFiles() throws IOException {
         String lists = "• bullet one\n  • nested bullet\n• bullet two\n1. first\n2. second\n  1. second point one\n";
-        assertEquals(BODY + lists + TABLE_NOTES, open("sample.docx"));
+        assertEquals(BODY + lists.replace("• nested", "– nested") + TABLE_NOTES, open("sample.docx"));    // bullets as numbering.xml has them
         assertEquals(BODY + lists.replace("• nested", "◦ nested") + TABLE_NOTES, open("sample.odt"));     // list styles in content.xml
         assertEquals(BODY + lists.replace("• nested", "– nested") + TABLE_NOTES, open("sample-lo.odt"));  // ...and in styles.xml
         assertEquals(BODY + " •\tbullet one\n –\tnested bullet\n •\tbullet two\n 1.\tfirst\n 2.\tsecond\n 1.\tsecond point one\n" + TABLE_NOTES, open("sample.rtf"));
@@ -204,6 +204,41 @@ public class DocsTest {
         String end = "<w:endnotes><w:endnote w:id=\"5\"><w:p><w:r><w:t>End.</w:t></w:r></w:p></w:endnote></w:endnotes>";
         assertEquals("1. one\n  1.a) sub\n  1.b) sub2\nplain\n2. two\n  2.a) again\n4. four\n• dot\n3. three\nSee[1: A note on two lines.] and[i: End.]",
                 Docs.ooxml(doc, Docs.numbering(num), Docs.notes(foot, "footnote"), Docs.notes(end, "endnote")));
+    }
+
+    static final String W = "<w:p><w:r>", E = "</w:r></w:p>";
+    static String faced(String font, String t) { return "<w:rPr><w:rFonts w:ascii=\"" + font + "\" w:hAnsi=\"" + font + "\"/></w:rPr><w:t>" + t + "</w:t>"; }
+    /** Signs of Symbol, Wingdings and Webdings, which Android has no fonts for: the characters that show them. */
+    @Test public void symbolFonts() throws IOException {
+        for (String f : new String[]{"Symbol", "Wingdings", "Wingdings 2", "Wingdings 3", "Webdings"}) {
+            int n = 0; for (int c = 0x21; c <= 0xFF; c++) if (Symbols.of(f, c) != null) n++;
+            assertTrue(f + " " + n, n > 180 && Symbols.is(f)); assertEquals(" ", Symbols.of(f, ' ')); assertNull(Symbols.of(f, 0x1F)); assertNull(Symbols.of(f, 0x100));
+        }
+        assertEquals("★", Symbols.of("Wingdings", 0xAB)); assertEquals("🕊", Symbols.of("Webdings", 0xFF)); assertEquals("⇩", Symbols.of("Wingdings 3", 0xF0)); assertEquals("⁂", Symbols.of("Wingdings 2", 0xF9)); // each table's last ones: nothing is shifted
+        assertEquals("Ω", Symbols.of("symbol", 'W')); assertEquals("⎭", Symbols.of("Symbol", 0xF0FE)); assertNull(Symbols.of("Arial", 'W')); assertNull(Symbols.of(null, 'W'));
+        assertEquals("a✔b", Symbols.text("Arial", "Wingdings", "a\uF0FCb")); assertEquals("a\uF0FC", Symbols.text("Arial", null, "a\uF0FC"));
+
+        String sym = "<w:sym w:font=\"Wingdings\" w:char=\"F0FE\"/>";
+        assertEquals("x ☑ y\nα°\n✔ no\nplain", Docs.docx(W + "<w:t xml:space=\"preserve\">x </w:t>" + sym + "<w:t xml:space=\"preserve\"> y</w:t>" + E
+                + W + "<w:sym w:font=\"Symbol\" w:char=\"F061\"/><w:sym w:font=\"Arial\" w:char=\"00B0\"/>" + E
+                + W + faced("Wingdings", "\uF0FC") + "</w:r><w:r><w:t xml:space=\"preserve\"> no</w:t>" + E
+                + W + "<w:rPr><w:rPrChange w:id=\"1\"><w:rPr><w:rFonts w:ascii=\"Symbol\"/></w:rPr></w:rPrChange></w:rPr><w:t>plain</w:t>" + E)); // the font it had before a tracked change
+        assertEquals("kept", Docs.docx("<w:p><w:r><w:t>kept</w:t></w:r><w:del w:id=\"2\"><w:r>" + sym + "<w:tab/><w:delText>gone</w:delText></w:r></w:del></w:p>")); // deleted with changes tracked
+        assertEquals("✔A→", Docs.docx("<a:p><a:r><a:rPr><a:latin typeface=\"Arial\"/><a:sym typeface=\"Wingdings\"/></a:rPr><a:t>\uF0FCA</a:t></a:r><a:r><a:rPr><a:latin typeface=\"Symbol\"/></a:rPr><a:t>®</a:t></a:r></a:p>")); // on a slide
+
+        String[][] bullets = {{"\uF0B7", "Symbol", "•"}, {"\uF0FC", "Wingdings", "✔"}, {"\uF0D8", "Wingdings", "➢"}, {"o", "Courier New", "◦"}, {"\uF0A7", "Wingdings", "▪"}, {"-", "Arial", "-"}, {"\uF0B7", "Arial", "•"}, {" ", "Arial", "•"}, {null, null, "•"}};
+        for (String[] b : bullets) assertEquals(b[2], Docs.bullet(b[0], b[1]));
+
+        String body = "Tick ✔ box ☑ cross ☒ end\nGreek α and °C\n✔ by hand\nαβ letters\nFace ☺ phone ☏ arrow →\n◻ to tick\nplain (brackets) stay\n";
+        byte[] d; try (InputStream in = new java.util.zip.GZIPInputStream(DocsTest.class.getResourceAsStream("/docs/symbols.doc.gz"))) { d = in.readAllBytes(); }
+        assertEquals(body + "round\nticked\narrowed\nhollow\nsquare", open("symbols.doc", d)); // written by LibreOffice
+
+        String rtf = "{\\rtf1\\ansi\\ansicpg1252{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}{\\f1\\froman\\fcharset2{\\*\\panose 05050102010706020507}Symbol;}{\\f2\\fnil\\fcharset2 Wingdings;}}"
+                + "\\f0 a\\f1 a\\'b0\\f0 C {\\f2\\'fc} {\\f2 J}J\\par{\\listtext\\f2\\'a7\\tab}item\\par{\\listtext\\plain\\u61623\\'3f\\tab}x\\par{\\f1\\u-3999?}\\'e9}";
+        assertEquals("aα°C ✔ ☺J\n▪\titem\n•\tx\nαé", Docs.rtf(rtf));
+
+        assertEquals("<p>Hi <span style='font-family:Wingdings'>☺</span> J <font face=\"Symbol\">α&nbsp;&lt;</font></p>",
+                Docs.html("<p>Hi <span style='font-family:Wingdings'>J</span> J <font face=\"Symbol\">a&nbsp;&#60;</font></p>")); // an Outlook smiley
     }
 
     @Test public void openDocumentSpacesTabsBreaksAndHeadings() {

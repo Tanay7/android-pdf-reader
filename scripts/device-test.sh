@@ -65,6 +65,11 @@ LOGPID=$!
 # ---- scripted screenshots ----
 mkdir -p shots; N=0
 shot() { sleep "${2:-2}"; N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png" 2>/dev/null || true; }
+# a failure, with what is on the screen and the app's last log lines: the logs and screenshots can't always be kept
+fail() {
+  echo "FAIL: $1"; echo "on the screen: $(ui | grep -oE '(text|content-desc)="[^"]+"' | cut -d'"' -f2 | tr '\n' '|' | cut -c1-1500)"
+  grep -E "LeanReader|AndroidRuntime|$PKG" logcat.txt | tail -25 | cut -c1-300; exit 1
+}
 ui() { timeout 60 adb shell "rm -f /data/local/tmp/ui.xml; uiautomator dump --windows /data/local/tmp/ui.xml >/dev/null 2>&1; [ -s /data/local/tmp/ui.xml ] || uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml" 2>/dev/null; }
 tap_text() { local xy; xy=$(ui | python3 scripts/uinode.py "$1"); if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; else echo "shots: \"$1\" not on screen"; fi; }
 # exact text only; scrolls an open menu or list (up to 4 times) when the item is further down
@@ -87,7 +92,7 @@ if [ -n "${Y1:-}" ]; then
   P=$(pt 135 74); adb shell input swipe $P $P 900; shot select-word 2                            # long-press "Reader" in the title
   # the floating toolbar's second label; Android 17 leaves the toolbar out of what uiautomator lists: then found on the screenshots
   P=$(ui | python3 scripts/uinode.py --exact Highlight); [ -n "$P" ] || P=$(python3 scripts/toolbar.py shots/*-pdf.png shots/*-select-word.png 2)
-  if [ -n "$P" ]; then adb shell input tap $P; else echo "FAIL: the toolbar for selected text did not come up"; exit 1; fi
+  if [ -n "$P" ]; then adb shell input tap $P; else fail "the toolbar for selected text did not come up"; fi
   shot highlighted 1
   tap_text "✋"; tap_text Pen
   adb shell input swipe $(pt 100 300) $(pt 450 420) 400; shot pen-stroke 1
@@ -97,11 +102,13 @@ if [ -n "${Y1:-}" ]; then
   tap_menu Replace; shot edit-text 3
   tap_text "More options"; tap_menu Insert; tap_menu "Stamp…"; tap_menu APPROVED; shot stamp-select 2
   # check: a copy saved with editable annotations holds every edit (highlight, pen, stamp, the replaced text), read with PyMuPDF
-  tap_text "More options"; tap_menu "Save copy with annotations…"; sleep 1; tap_text "Editable annotations"; sleep 3; shot save-annotated 0; tap_menu Save; sleep 5
-  SA=$(adb shell "ls -t /sdcard/Download/sample-annotated*.pdf '$DL'/sample-annotated*.pdf 2>/dev/null" | tr -d '\r' | head -1)
+  tap_text "More options"; tap_menu "Save copy with annotations…"; sleep 1; tap_text "Editable annotations"; sleep 3; shot save-annotated 0; tap_menu Save
+  for i in $(seq 1 12); do # the first save of all, on an emulator just started, can take a while
+    sleep 3; SA=$(adb shell "find /sdcard/Download '$DL' -name 'sample-annotated*.pdf' -size +0 2>/dev/null" | tr -d '\r' | head -1); [ -n "$SA" ] && { sleep 3; break; }
+  done
   rm -f saved-annotated.pdf; [ -n "$SA" ] && adb pull "$SA" saved-annotated.pdf >/dev/null 2>&1
-  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf 'E+d+i+t+e*d' "Highlight,Ink,FreeText=APPROVED")" # the typed "Edited" (the emulator's typing has doubled letters: Editted, Eddited), not in the page before # a stamp is a framed text box (FreeText) | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || { echo "FAIL: the PDF saved with annotations lacks an edit"; exit 1; }
-  else echo "FAIL: the PDF saved with annotations was not found where the save screen put it"; exit 1; fi
+  if [ -s saved-annotated.pdf ]; then echo "edit check (pdf): $(python3 scripts/check-edits.py pdf saved-annotated.pdf 'E+d+i+t+e*d' "Highlight,Ink,FreeText=APPROVED")" # the typed "Edited" (the emulator's typing has doubled letters: Editted, Eddited), not in the page before # a stamp is a framed text box (FreeText) | tee pdf-check.txt; grep -q "^edit check (pdf): ok" pdf-check.txt || fail "the PDF saved with annotations lacks an edit"
+  else fail "the PDF saved with annotations was not found where the save screen put it"; fi
 else echo "shots: PDF view not found"; fi
 tap_text "More options"; tap_menu "Pen & highlighter…"; shot pen-dialog 1; tap_menu OK
 tap_text "More options"; tap_menu "Pages (thumbnails, rotate, delete, merge…)"; shot pages-grid 4
@@ -137,13 +144,13 @@ for f in wrap.txt latin1.txt; do
   adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }
   tap_text "More options"; tap_menu Save; sleep 2; tap_text "More options"; tap_menu "Done editing"; sleep 1; shot "edit-$f" 0
   rm -f "saved-$f"; adb pull "$DL/edit-$f" "saved-$f" >/dev/null 2>&1
-  if [ -s "saved-$f" ]; then echo "edit check (txt $f): $(python3 scripts/check-edits.py txt "saved-$f" "testdata/$f" "Typed ")" | tee txt-check.txt; grep -q ": ok" txt-check.txt || { echo "FAIL: edit-$f was not saved as typed"; exit 1; }
-  else echo "FAIL: edit-$f could not be copied from the device"; exit 1; fi
+  if [ -s "saved-$f" ]; then echo "edit check (txt $f): $(python3 scripts/check-edits.py txt "saved-$f" "testdata/$f" "Typed ")" | tee txt-check.txt; grep -q ": ok" txt-check.txt || fail "edit-$f was not saved as typed"
+  else fail "edit-$f could not be copied from the device"; fi
 done
 for f in sample.docx look.docx sample.epub; do view $f 5; shot "$f" 0; done                # office files and e-books open as text; a Word file with its look (v3.13)
 # the screenshots can't be kept: count the colours of look.docx's picture (blue, yellow), table header shading and chart instead
 c=$(python3 scripts/colours.py "$(ls shots/*-look.docx.png | tail -1)" 285AA0 FAC828 1F4E79 4F81BD C0504D 9BBB59 2>&1); echo "look.docx colours: $c"
-python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['FAC828']) > 100 and int(d['1F4E79']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: look.docx's picture or table shading was not drawn"; exit 1; }
+python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['FAC828']) > 100 and int(d['1F4E79']) > 100 else 1)" "$c" 2>/dev/null || fail "look.docx's picture or table shading was not drawn"
 # v3.13: a tap on a document's picture opens it in the picture viewer (where two fingers zoom into it); the picture is about 7-56% across and 37-48% down the screen
 view look.docx 5; WH=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${WH%x*}; H=${WH#*x}
 if [ -n "$W" ] && [ -n "$H" ]; then
@@ -154,12 +161,12 @@ fi
 # PowerPoint (v3.13): the slides screen (slides drawn as they come into view; charts of every kind; old .ppt files too), notes, a slide show, all slides; View as text and back.
 for f in slides.pptx shapes.pptx show.pptx charts.pptx show.ppt shapes.ppt bullets.ppt charts.ppt; do view $f 6; shot "$f" 0; done
 echo "slides: $(grep -o "slides: [0-9]* slides opened in [0-9]* ms\|slides: slide [0-9]* drawn in [0-9]* ms, [0-9]* ms after opening" logcat.txt | tr '\n' ' ')"
-for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || { echo "FAIL: a $n-slide presentation was not opened as slides"; exit 1; }; done
-[ "$(grep -c "slides: slide [0-9]* drawn in" logcat.txt)" -ge 3 ] || { echo "FAIL: the slides were not drawn"; exit 1; }
-[ "$(grep -c "slides: [0-9]* slides opened" logcat.txt)" -ge 8 ] || { echo "FAIL: an old PowerPoint file (.ppt) was not opened as slides"; exit 1; }
-grep "LeanReader: chart: " logcat.txt && { echo "FAIL: a chart could not be drawn"; exit 1; }
+for n in 2 6 4; do grep -q "slides: $n slides opened" logcat.txt || fail "a $n-slide presentation was not opened as slides"; done
+[ "$(grep -c "slides: slide [0-9]* drawn in" logcat.txt)" -ge 3 ] || fail "the slides were not drawn"
+[ "$(grep -c "slides: [0-9]* slides opened" logcat.txt)" -ge 8 ] || fail "an old PowerPoint file (.ppt) was not opened as slides"
+grep "LeanReader: chart: " logcat.txt && fail "a chart could not be drawn"
 c=$(python3 scripts/colours.py "$(ls shots/*-charts.ppt.png | tail -1)" 4F81BD C0504D 9BBB59 2>&1); echo "charts.ppt colours: $c" # its charts are EMF pictures
-python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['C0504D']) > 100 and int(d['9BBB59']) > 100 else 1)" "$c" 2>/dev/null || { echo "FAIL: charts.ppt's charts (EMF pictures) were not drawn"; exit 1; }
+python3 -c "import sys; d=dict(x.split('=') for x in sys.argv[1].split()); sys.exit(0 if int(d['C0504D']) > 100 and int(d['9BBB59']) > 100 else 1)" "$c" 2>/dev/null || fail "charts.ppt's charts (EMF pictures) were not drawn"
 # v3.13: slide text editing: a copy of slides.pptx and one of the old show.ppt; the first slide's title tapped, " edited" typed, saved; the saved file checked
 # slide_tap SLIDES HEIGHT/WIDTH FRACTION_DOWN: a tap in the middle of the first slide, so far down it (the slides view's layout: 10 dp margins and gaps)
 slide_tap() {
@@ -183,8 +190,8 @@ slide_edit() { # FILE COPY SLIDES HEIGHT/WIDTH FRACTION_DOWN TITLE PART_TEXT
   tap_text "More options"; tap_menu Save; sleep 5; shot "edit-$2-saved" 0
   rm -f "saved-$2"; adb pull "$DL/$2" "saved-$2" >/dev/null 2>&1
   if [ -s "saved-$2" ]; then
-    python3 scripts/slidetext.py "saved-$2" "$6 edited" && echo "slide-edit: $2 saved with \"$6 edited\"" || { echo "FAIL: $2's edited title was not in the saved file"; exit 1; }
-  else echo "FAIL: $2 could not be copied from the device"; exit 1; fi
+    python3 scripts/slidetext.py "saved-$2" "$6 edited" && echo "slide-edit: $2 saved with \"$6 edited\"" || fail "$2's edited title was not in the saved file"
+  else fail "$2 could not be copied from the device"; fi
 }
 slide_edit slides.pptx edit.pptx 2 0.5625 0.12 "First slide"
 slide_edit show.ppt edit.ppt 4 0.75 0.42 "Welcome"
@@ -195,7 +202,7 @@ adb shell input keyevent KEYCODE_PAGE_DOWN; shot show-next 3                    
 adb shell input keyevent KEYCODE_PAGE_DOWN; shot show-next 2
 adb shell input keyevent KEYCODE_PAGE_DOWN; shot show-end 2
 adb shell input keyevent KEYCODE_BACK; sleep 2
-grep -q "slides: show from slide 1" logcat.txt && echo "slides: the slide show ran" || { echo "FAIL: the slide show did not start"; exit 1; }
+grep -q "slides: show from slide 1" logcat.txt && echo "slides: the slide show ran" || fail "the slide show did not start"
 [ -n "$(ui | python3 scripts/uinode.py --exact "All slides")" ] || tap_text "More options" # (in the menu where the bar has no room for it)
 tap_menu "All slides"; shot slides-grid 3; adb shell input keyevent KEYCODE_BACK; sleep 1
 view slides.pptx 4; tap_text "More options"; tap_menu "View as text"; sleep 3
@@ -208,14 +215,14 @@ tap_text "More options"; tap_menu "Save"; shot sheet-saved 3
 echo "sheet edit: first row now: $(adb shell head -1 "$DL/edit.csv" 2>/dev/null | tr -d '\r')"; adb shell input keyevent KEYCODE_BACK; sleep 2
 # check: the CSV file as saved (the cell editor starts with the cell's value: "Edited" goes after "Item"), then an Excel file the same way, read with openpyxl
 rm -f saved-edit.csv; adb pull "$DL/edit.csv" saved-edit.csv >/dev/null 2>&1
-if [ -s saved-edit.csv ]; then echo "edit check (csv): $(python3 scripts/check-edits.py csv saved-edit.csv testdata/prices.csv ItemEdited)" | tee csv-check.txt; grep -q ": ok" csv-check.txt || { echo "FAIL: the CSV cell was not saved as changed"; exit 1; }
-else echo "FAIL: edit.csv could not be copied from the device"; exit 1; fi
+if [ -s saved-edit.csv ]; then echo "edit check (csv): $(python3 scripts/check-edits.py csv saved-edit.csv testdata/prices.csv ItemEdited)" | tee csv-check.txt; grep -q ": ok" csv-check.txt || fail "the CSV cell was not saved as changed"
+else fail "edit.csv could not be copied from the device"; fi
 adb shell cp "$DL/sheet.xlsx" "$DL/edit.xlsx" >/dev/null 2>&1
 view edit.xlsx 5; tap_text "More options"; tap_menu "Change cell…"; adb shell input text "Edited"; shot xlsx-edit 1; tap_text OK
 tap_text "More options"; tap_menu "Save"; sleep 4; shot xlsx-saved 0
 rm -f saved-edit.xlsx; adb pull "$DL/edit.xlsx" saved-edit.xlsx >/dev/null 2>&1
-if [ -s saved-edit.xlsx ]; then echo "edit check (xlsx): $(python3 scripts/check-edits.py xlsx saved-edit.xlsx testdata/sheet.xlsx ItemEdited 2>&1 | tail -1)" | tee xlsx-check.txt; grep -q ": ok" xlsx-check.txt || { echo "FAIL: the Excel cell was not saved as changed"; exit 1; }
-else echo "FAIL: edit.xlsx could not be copied from the device"; exit 1; fi
+if [ -s saved-edit.xlsx ]; then echo "edit check (xlsx): $(python3 scripts/check-edits.py xlsx saved-edit.xlsx testdata/sheet.xlsx ItemEdited 2>&1 | tail -1)" | tee xlsx-check.txt; grep -q ": ok" xlsx-check.txt || fail "the Excel cell was not saved as changed"
+else fail "edit.xlsx could not be copied from the device"; fi
 adb shell input keyevent KEYCODE_BACK; sleep 2
 pic picture.png image/png 5; shot picture 0; pic animated.gif image/gif 5; shot animated-gif 0
 for f in letter.eml book.xls book.mobi README; do view $f 5; shot "$f" 0; done                # e-mail, old Excel (grid), Kindle, a file without an extension
@@ -235,7 +242,7 @@ if adb shell ls "$DL/big1700.pdf" >/dev/null 2>&1; then
   view big1700.pdf 8; shot big-pdf 0
   ms=$(grep -o "opened 1700 pages in [0-9]* ms" logcat.txt | tail -1 | grep -o "[0-9]* ms" | grep -o "[0-9]*")
   echo "big PDF: $(grep -o "opened 1700 pages in [0-9]* ms" logcat.txt | tail -1); $(grep -o "measured all 1700 pages in [0-9]* ms" logcat.txt | tail -1)"
-  if [ -z "$ms" ] || [ "$ms" -gt 10000 ]; then echo "FAIL: the 1,700-page PDF took ${ms:-?} ms to open"; exit 1; fi
+  if [ -z "$ms" ] || [ "$ms" -gt 10000 ]; then fail "the 1,700-page PDF took ${ms:-?} ms to open"; fi
   if [ -n "${Y1:-}" ]; then adb shell "input swipe $(((X0+X1)/2)) $((Y0+300)) $(((X0+X1)/2)) $((Y0+260)) 150; input swipe $((X1-8)) $((Y0+24)) $((X1-8)) $((Y1-10)) 700"; shot big-pdf-end 3; fi
 fi
 # ---- a 38 MB log (made by CI): read in place, its start must show within 5 s ----
@@ -243,7 +250,7 @@ if adb shell ls "$DL/big.log" >/dev/null 2>&1; then
   view big.log 8; shot big-log 0
   echo "big log: $(grep -o "big text: .*" logcat.txt | tail -2 | tr '\n' ' ')"
   ms=$(grep -o "big text: first part shown [0-9]* ms" logcat.txt | tail -1 | grep -o "[0-9]* ms" | grep -o "[0-9]*")
-  if [ -z "$ms" ] || [ "$ms" -gt 5000 ]; then echo "FAIL: the 38 MB log took ${ms:-?} ms to show its start"; exit 1; fi
+  if [ -z "$ms" ] || [ "$ms" -gt 5000 ]; then fail "the 38 MB log took ${ms:-?} ms to show its start"; fi
   adb shell input keyevent KEYCODE_BACK; sleep 2
 fi
 grep -oE "LeanReader: (edit|edge touch|thumb).*" logcat.txt | tail -12 # (the save-as result is printed above)   # which text-edit path ran; scroll-thumb grabs
@@ -264,15 +271,15 @@ tap_text "More options"; tap_menu "Paragraph style…"; tap_text "Heading 1"; sh
 tap_text "More options"; tap_menu Save; sleep 3; tap_text "More options"; tap_menu "Done editing"; shot word-saved 4
 ui | grep -q "Typed in Lean Reader" && echo "word-edit: saved text shown again" || echo "word-edit: saved text NOT found on screen"
 rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1
-[ -s edit-saved.docx ] || { echo "FAIL: edit.docx could not be copied from the device"; exit 1; }
+[ -s edit-saved.docx ] || fail "edit.docx could not be copied from the device"
 grep -o "LeanReader: word: .*" logcat.txt | tail -4
-echo "edit check (docx): $(python3 scripts/check-edits.py docx edit-saved.docx "Typed in Lean Reader" "${IT:-0}")" | tee docx-check.txt; grep -q ": ok" docx-check.txt || { echo "FAIL: the Word file was not saved as edited (text, Heading 1, italic)"; exit 1; }
+echo "edit check (docx): $(python3 scripts/check-edits.py docx edit-saved.docx "Typed in Lean Reader" "${IT:-0}")" | tee docx-check.txt; grep -q ": ok" docx-check.txt || fail "the Word file was not saved as edited (text, Heading 1, italic)"
 # Changes not saved are kept while the app is away: typed into copies of a text file, a Word file, an Excel file and a
 # presentation; Home; Android stops the app; each file opened again has its changes back (its own bytes are untouched), and Save writes them
 stopped() { # COPY ORIGINAL: away, stopped; the file is still as it was; opened again
   adb shell input keyevent KEYCODE_HOME; sleep 3; adb shell am kill $PKG; sleep 2
   [ -z "$(adb shell pidof $PKG | tr -d '\r')" ] || { echo "kept: Android did not stop the app: stopped by force"; adb shell am force-stop $PKG; sleep 2; }
-  [ "$(adb shell md5sum "$DL/$1" | cut -d' ' -f1)" = "$(md5sum < "testdata/$2" | cut -d' ' -f1)" ] || { echo "FAIL: $1 was written before it was saved"; exit 1; }
+  [ "$(adb shell md5sum "$DL/$1" | cut -d' ' -f1)" = "$(md5sum < "testdata/$2" | cut -d' ' -f1)" ] || fail "$1 was written before it was saved"
   view "$1" 6; shot "kept-$1" 0
 }
 save_kept() { # COPY CHECK...: saved from the menu, checked
@@ -280,7 +287,7 @@ save_kept() { # COPY CHECK...: saved from the menu, checked
   tap_text "More options"; tap_menu Save; sleep 4
   rm -f "saved-$f"; adb pull "$DL/$f" "saved-$f" >/dev/null 2>&1
   out=$(python3 "$@" 2>&1 | tail -1); echo "kept ($f): ${out:-holds the text typed}"
-  python3 "$@" >/dev/null 2>&1 || { echo "FAIL: the changes to $f were not kept while Android had stopped the app"; exit 1; }
+  python3 "$@" >/dev/null 2>&1 || fail "the changes to $f were not kept while Android had stopped the app"
 }
 hide_keys() { adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }; }
 for f in wrap.txt sample.docx sheet.xlsx slides.pptx; do adb shell cp "$DL/$f" "$DL/kept-$f"; done
@@ -296,7 +303,7 @@ stopped kept-slides.pptx slides.pptx; save_kept kept-slides.pptx scripts/slidete
 view kept-slides.pptx 5; tap_text "More options"; tap_menu "Edit text"; sleep 1; slide_tap 2 0.5625 0.12; sleep 2; adb shell input keyevent KEYCODE_MOVE_END; adb shell input text "%stwice"; tap_menu OK; sleep 2
 adb shell input keyevent KEYCODE_BACK; sleep 2; shot leave-asks 0; tap_menu Save; sleep 5
 rm -f saved-kept-slides.pptx; adb pull "$DL/kept-slides.pptx" saved-kept-slides.pptx >/dev/null 2>&1
-python3 scripts/slidetext.py saved-kept-slides.pptx "First slide kept twice" && echo "leaving: the change was asked about and saved" || { echo "FAIL: leaving a presentation with changes did not save them when asked to"; exit 1; }
+python3 scripts/slidetext.py saved-kept-slides.pptx "First slide kept twice" && echo "leaving: the change was asked about and saved" || fail "leaving a presentation with changes did not save them when asked to"
 # Photo Studio (v3.11): the editor from the picture viewer, then its gallery
 pic picture.png image/png; ui | grep -q 'Edit (Photo Studio)' || tap_text "More options"; tap_text "Edit (Photo Studio)"; shot photostudio-editor 5
 adb shell input keyevent KEYCODE_BACK; sleep 2

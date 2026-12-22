@@ -114,11 +114,11 @@ final class Ppt implements Slides.Src {
     }
     /** Character looks (TextCFException), by mask bit: 0 bold, 1 italic, 2 underline (0-15: style bits), 16 font, 17 size, 18 colour, 19 raised or lowered. */
     static final class Cf {
-        int set; final int[] v = new int[20];
+        int set; final int[] v = new int[21];
         boolean has(int k) { return (set >>> k & 1) != 0; }
         int get(int k, int def) { return has(k) ? v[k] : def; }
         void put(int k, int x) { v[k] = x; set |= 1 << k; }
-        void under(Cf o) { if (o != null) for (int k = 0; k < 20; k++) if (o.has(k) && !has(k)) put(k, o.v[k]); }
+        void under(Cf o) { if (o != null) for (int k = 0; k < 21; k++) if (o.has(k) && !has(k)) put(k, o.v[k]); }
     }
     /** A level of a master's text style. */
     static final class Lv { final Pf pf = new Pf(); final Cf cf = new Cf(); }
@@ -407,7 +407,7 @@ final class Ppt implements Slides.Src {
         if ((m & 0x10000) != 0) { f.put(16, u16(q, e)); q += 2; }
         if ((m & 0x200000) != 0) q += 2;
         if ((m & 0x400000) != 0) q += 2;
-        if ((m & 0x800000) != 0) q += 2;
+        if ((m & 0x800000) != 0) { f.put(20, u16(q, e)); q += 2; } // the font of its symbols
         if ((m & 0x20000) != 0) { f.put(17, u16(q, e)); q += 2; }
         if ((m & 0x40000) != 0) { f.put(18, i32(q, e)); q += 4; }
         if ((m & 0x80000) != 0) { f.put(19, (short) u16(q, e)); q += 2; }
@@ -1183,7 +1183,10 @@ final class Ppt implements Slides.Src {
         if (pos != 0) o.append(" baseline=\"").append(Math.max(-100, Math.min(100, pos)) * 1000).append('"');
         o.append('>');
         solid(o, tcolor(c.get(18, 0x01000000), cx.scheme), -1);
-        o.append("<a:latin typeface=\""); esc(o, font(c.get(16, 0))); o.append("\"/></").append(tag).append('>');
+        o.append("<a:latin typeface=\""); esc(o, font(c.get(16, 0))); o.append("\"/>");
+        String signs = c.has(20) ? fonts.get(c.v[20]) : null;
+        if (Symbols.is(signs)) { o.append("<a:sym typeface=\""); esc(o, signs); o.append("\"/>"); }
+        o.append("</").append(tag).append('>');
     }
     private String font(int i) { String f = fonts.get(i); return f == null || f.isEmpty() ? "Arial" : f; }
     /** WordArt's text (gtextUNICODE), or null. */
