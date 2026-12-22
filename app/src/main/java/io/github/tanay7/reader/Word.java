@@ -56,7 +56,7 @@ final class Word {
     /** x (this document's XML after a change) as a Word with this one's styles. */
     Word again(String x) { Word w = parse(x); w.styles = styles; w.rels = rels; w.look = look; w.stylesChanged = stylesChanged; return w; }
     static String part(ZipFile z, String name) throws IOException {
-        ZipEntry e = z.getEntry(name); if (e == null) return null;
+        ZipEntry e = Docs.find(z, name); if (e == null) return null;
         try (InputStream in = z.getInputStream(e)) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }
     }
 
@@ -528,20 +528,21 @@ final class Word {
 
     /** The document part of the Word file z. */
     static String read(ZipFile z) throws IOException {
-        ZipEntry e = z.getEntry(PART); if (e == null) throw new IOException("not a valid Word file");
-        try (InputStream in = z.getInputStream(e)) { return new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+        String x = part(z, PART); if (x == null) throw new IOException("not a valid Word file");
+        return x;
     }
     /** The Word file z to out with its document part replaced by doc; every other part copied as it is. */
     static void write(ZipFile z, OutputStream out, String doc) throws IOException { write(z, out, doc, null); }
     /** As write(z, out, doc), with the styles part replaced by styles too (unless null). */
     static void write(ZipFile z, OutputStream out, String doc, String styles) throws IOException {
+        ZipEntry main = Docs.find(z, PART), look = Docs.find(z, "word/styles.xml"); // (their names in this file)
         ZipOutputStream zo = new ZipOutputStream(out);
         for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
             ZipEntry e = en.nextElement(); ZipEntry o = new ZipEntry(e.getName());
             if (e.getTime() != -1) o.setTime(e.getTime());
             zo.putNextEntry(o);
-            if (e.getName().equals(PART)) zo.write(doc.getBytes(StandardCharsets.UTF_8));
-            else if (styles != null && e.getName().equals("word/styles.xml")) zo.write(styles.getBytes(StandardCharsets.UTF_8));
+            if (main != null && e.getName().equals(main.getName())) zo.write(doc.getBytes(StandardCharsets.UTF_8));
+            else if (styles != null && look != null && e.getName().equals(look.getName())) zo.write(styles.getBytes(StandardCharsets.UTF_8));
             else try (InputStream in = z.getInputStream(e)) { in.transferTo(zo); }
             zo.closeEntry();
         }

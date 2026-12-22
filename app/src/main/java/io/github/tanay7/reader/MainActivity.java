@@ -6,12 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.Typeface;
-import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -43,7 +40,6 @@ import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Comparator;
@@ -195,12 +191,23 @@ public class MainActivity extends Activity {
         grid.setOnItemLongClickListener((a, v, i, id) -> { actions(rows.get(i)); return true; });
         root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
         Ui.content(this, root);
-        if (Environment.isExternalStorageManager()) { // land straight in the file browser
+        if (b != null && b.containsKey("crumbs")) { // started again after Android stopped the app: the same place
+            dir = b.getString("dir") == null ? null : new File(b.getString("dir")); tree = b.getParcelable("tree", Uri.class);
+            for (String c : b.getStringArray("crumbs")) crumbs.add(c.split("\n", 2));
+            ArrayList<Uri> l = b.getParcelableArrayList("imgs", Uri.class); if (l != null) imgs = l;
+            asked = b.getBoolean("asked");
+        } else if (Environment.isExternalStorageManager()) { // land straight in the file browser
             String last = Ui.prefs(this).getString("dir", null);
             dir = last != null && new File(last).isDirectory() ? new File(last) : downloads();
         }
     }
 
+    @Override protected void onSaveInstanceState(Bundle o) {
+        super.onSaveInstanceState(o);
+        o.putString("dir", dir == null ? null : dir.getPath()); o.putParcelable("tree", tree); o.putBoolean("asked", asked);
+        o.putStringArray("crumbs", crumbs.stream().map(c -> c[0] + "\n" + c[1]).toArray(String[]::new));
+        int[] all = around(imgs, 0); if (all[1] == imgs.size()) o.putParcelableArrayList("imgs", imgs); // (thousands: more than Android keeps)
+    }
     @Override protected void onPause() { super.onPause(); Thumbs.pause(); }
     @Override protected void onResume() {
         super.onResume();
@@ -407,9 +414,9 @@ public class MainActivity extends Activity {
             if (!f.isDirectory()) { labels.add("Open in new window"); acts.add(() -> open(Uri.fromFile(f), f.getName(), true)); }
             labels.add("Rename…"); acts.add(() -> rename(f.getName(), n -> {
                 File to = new File(f.getParentFile(), n);
-                if (to.exists()) return "There is already a file called " + n;
-                if (!f.renameTo(to)) return "Can't rename this file";
-                moved(Uri.fromFile(f).toString(), Uri.fromFile(to).toString(), n); return null;
+                String err = renamed(f, to);
+                if (err == null) moved(Uri.fromFile(f), Uri.fromFile(to), n, f.isDirectory() ? to : null);
+                return err;
             }));
             labels.add("Delete…"); acts.add(() -> delete(f.getName(), f.isDirectory(), () -> {
                 String[] in = f.isDirectory() ? f.list() : null;
@@ -421,7 +428,7 @@ public class MainActivity extends Activity {
             Doc d = (Doc) o; Uri u = docUri(d.id);
             if (!d.dir()) { labels.add("Open in new window"); acts.add(() -> open(u, d.name, true)); }
             labels.add("Rename…"); acts.add(() -> rename(d.name, n -> {
-                try { Uri to = DocumentsContract.renameDocument(getContentResolver(), u, n); moved(u.toString(), to == null ? u.toString() : to.toString(), n); return null; }
+                try { Uri to = DocumentsContract.renameDocument(getContentResolver(), u, n); moved(u, to == null ? u : to, n, null); return null; }
                 catch (Exception e) { return "Can't rename it here"; }
             }));
             labels.add("Delete…"); acts.add(() -> delete(d.name, d.dir(), () -> {
@@ -450,27 +457,70 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Delete", (x, w) -> { String err = doIt.get(); Ui.toast(this, err != null ? err : "Deleted"); refresh(); })
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
+    /** f renamed to to: null, or what went wrong. */
+    static String renamed(File f, File to) {
+        String a = f.getName(), b = to.getName(), none = f.isDirectory() ? "Can't rename this folder" : "Can't rename this file";
+        if (to.exists() && sameFile(a, b, f.getParentFile().list())) {
+            File t = new File(f.getParentFile(), b + "." + Long.toHexString(System.nanoTime())); // by way of another name: going straight to it would change nothing
+            if (!f.renameTo(t)) return none;
+            if (t.renameTo(to)) return null;
+            t.renameTo(f); return none;
+        }
+        return to.exists() ? "There is already a file called " + b : f.renameTo(to) ? null : none;
+    }
+    /** Whether b is only another way to write a's name: Android's storage takes A and a for the same letter, and lists one of them. */
+    static boolean sameFile(String a, String b, String[] listed) { return listed != null && a.equalsIgnoreCase(b) && !java.util.Arrays.asList(listed).contains(b); }
+    /** What the app keeps about a document besides its place in the recent files is in files named by its address with one of these added: the document itself, its converted view, a spreadsheet, slides. */
+    static final String[] KEPT = {"", "#converted", "#grid", "#slides"};
+    /** Those files (.json: notes, bookmarks, position; .draft: changes not saved) of the document at key, there or not: two for each of KEPT. */
+    static File[] kept(File dir, String key) {
+        File[] out = new File[KEPT.length * 2];
+        for (int i = 0; i < out.length; i++) out[i] = new File(dir, Integer.toHexString((key + KEPT[i / 2]).hashCode()) + (i % 2 == 0 ? ".json" : ".draft"));
+        return out;
+    }
+    /** What is kept about the document at from, now for the one at to (what was left of an earlier file there goes): false if something could not be moved. */
+    static boolean carry(File dir, String from, String to) {
+        File[] a = kept(dir, from), b = kept(dir, to); boolean ok = true;
+        if (!from.equals(to)) for (int i = 0; i < a.length; i++) if (a[i].exists() ? !a[i].renameTo(b[i]) : !b[i].delete() && b[i].exists()) ok = false;
+        return ok;
+    }
     /** Drops a deleted file from the recent files, with its notes, so a new file of the same name starts clean. */
     void forget(String key) {
-        for (String k : new String[]{key, key + "#converted", key + "#grid"}) if (!side(k).delete() && side(k).exists()) Ui.toast(this, "Its notes could not be removed");
+        boolean ok = true;
+        for (File f : kept(getFilesDir(), key)) if (!f.delete() && f.exists()) ok = false;
+        if (!ok) Ui.toast(this, "Its notes could not be removed");
         JSONArray rec = Ui.recents(this), keep = new JSONArray();
         for (int k = 0; k < rec.length(); k++) if (rec.optJSONArray(k) != null && !key.equals(rec.optJSONArray(k).optString(0))) keep.put(rec.optJSONArray(k));
         Ui.saveRecents(this, keep);
     }
-    /** Notes, bookmarks and position of a document (ViewerActivity's sidecar file, named by the document's address; "#converted" added for a converted view, "#grid" for SheetActivity's place). */
-    File side(String key) { return new File(getFilesDir(), Integer.toHexString(key.hashCode()) + ".json"); }
-    /** A renamed file keeps its place in the recent files and its notes. */
-    void moved(String from, String to, String name) {
-        for (String x : new String[]{"", "#converted", "#grid"}) {
-            File a = side(from + x), b = side(to + x);
-            if (a.exists() && !b.exists() && !a.renameTo(b)) Ui.toast(this, "Its notes could not be moved to the new name");
-        }
+    /** key, the address of a file, after what is at from (this file, or a folder it is in) went to to; null if it is somewhere else. (A picked folder's app may write the path after it with %2F.) */
+    static String follow(String key, String from, String to) {
+        if (!key.startsWith(from)) return null;
+        String rest = key.substring(from.length());
+        return rest.isEmpty() || rest.startsWith("/") || rest.startsWith("%2F") ? to + rest : null;
+    }
+    /** A renamed file keeps its place in the recent files and its notes; the files in a renamed folder too (in: where that folder is now, if it is on storage). */
+    void moved(Uri a, Uri b, String name, File in) {
+        String from = a.toString(), to = b.toString(); File dir = getFilesDir(); boolean ok = carry(dir, from, to);
         JSONArray rec = Ui.recents(this);
         for (int k = 0; k < rec.length(); k++) {
-            JSONArray e = rec.optJSONArray(k);
-            if (e != null && from.equals(e.optString(0))) try { e.put(0, to); e.put(1, name); } catch (Exception ignored) { }
+            JSONArray e = rec.optJSONArray(k); String was = e == null ? "" : e.optString(0), now = follow(was, from, to);
+            if (now == null) continue;
+            if (!was.equals(from)) ok &= carry(dir, was, now);
+            try { e.put(0, now); if (was.equals(from)) e.put(1, name); } catch (Exception ignored) { }
         }
         Ui.saveRecents(this, rec);
+        if (!ok) Ui.toast(this, "Its notes could not be moved to the new name");
+        if (in != null) new Thread(() -> { // the notes of the files in the folder that are not among the recent ones
+            String[] l = dir.list(); if (l == null) return;
+            java.util.Set<String> have = new java.util.HashSet<>(java.util.Arrays.asList(l));
+            try (java.util.stream.Stream<java.nio.file.Path> all = java.nio.file.Files.walk(in.toPath())) {
+                all.forEach(x -> {
+                    String now = Uri.fromFile(x.toFile()).toString(), was = follow(now, to, from);
+                    if (was != null) for (File f : kept(dir, was)) if (have.contains(f.getName())) { carry(dir, was, now); break; }
+                });
+            } catch (Exception ignored) { } // a folder that can't be read
+        }, "notes").start();
     }
 
     // ---------- menu ----------
@@ -538,6 +588,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (u == null) return;
+        if (rq == RQ_IMGPDF && imgs.isEmpty()) { new Thread(() -> Ui.dropEmpty(getContentResolver(), u)).start(); Ui.toast(this, "Pick the pictures again, please"); return; } // (the app was stopped meanwhile)
         if (rq == RQ_IMGPDF) { picturesPdf(new ArrayList<>(imgs), u); return; }
         if (rq == RQ_TREE) {
             try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
@@ -569,13 +620,24 @@ public class MainActivity extends Activity {
                 if (o instanceof File && PICS.matcher(((File) o).getName()).matches()) l.add(Uri.fromFile((File) o));
                 else if (o instanceof Doc && !((Doc) o).dir() && PICS.matcher(((Doc) o).name).matches()) l.add(docUri(((Doc) o).id));
             int k = l.indexOf(u);
-            if (k >= 0) { int a = Math.max(0, k - 500), b = Math.min(l.size(), a + 1000); i.putParcelableArrayListExtra("pics", new ArrayList<>(l.subList(a, b))).putExtra("at", k - a); }
+            if (k >= 0) { int[] r = around(l, k); i.putParcelableArrayListExtra("pics", new ArrayList<>(l.subList(r[0], r[1]))).putExtra("at", k - r[0]); }
         }
         if (newWindow) { // its own task and window; side by side only when the screen is already split
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
             if (isInMultiWindowMode()) i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
         }
         startActivity(i);
+    }
+
+    /** {from, to} in l, around the one at k: as many addresses as Android hands to another screen at once (1 MB in all, and some scripts make them long): at most 1,000, of 300,000 characters. */
+    static int[] around(List<?> l, int k) {
+        int a = k, b = k; long room = 300_000;
+        for (boolean on = true; on && b - a < 1000; ) {
+            on = false;
+            if (b < l.size() && (room -= l.get(b).toString().length()) >= 0) { b++; on = true; }
+            if (a > 0 && b - a < 1000 && (room -= l.get(a - 1).toString().length()) >= 0) { a--; on = true; }
+        }
+        return new int[]{a, b};
     }
 
     // ---------- pictures to PDF ----------
@@ -604,24 +666,8 @@ public class MainActivity extends Activity {
     /** {JPEG bytes, width, height} of a picture, or null if it can't be read. */
     static Object[] jpeg(android.content.Context cx, Uri u) {
         try {
-            BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
-            try (InputStream in = cx.getContentResolver().openInputStream(u)) { BitmapFactory.decodeStream(in, null, o); }
-            if (o.outWidth <= 0) return null;
-            int ss = 1; while (Math.max(o.outWidth, o.outHeight) / ss > 2500) ss *= 2;
-            BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = ss;
-            Bitmap b;
-            try (InputStream in = cx.getContentResolver().openInputStream(u)) { b = BitmapFactory.decodeStream(in, null, o2); }
-            if (b == null) return null;
-            int deg = 0;
-            try (InputStream in = cx.getContentResolver().openInputStream(u)) {
-                int r = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
-                deg = r == ExifInterface.ORIENTATION_ROTATE_90 ? 90 : r == ExifInterface.ORIENTATION_ROTATE_180 ? 180 : r == ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0;
-            } catch (Exception ignored) { }
-            Bitmap w = Bitmap.createBitmap(deg % 180 == 0 ? b.getWidth() : b.getHeight(), deg % 180 == 0 ? b.getHeight() : b.getWidth(), Bitmap.Config.ARGB_8888);
-            Canvas c = new Canvas(w); c.drawColor(Color.WHITE);
-            Matrix m = new Matrix(); m.postRotate(deg); // then back into view: (x,y) turned 90 lands at (-y,x), 180 at (-x,-y), 270 at (y,-x)
-            m.postTranslate(deg == 90 ? b.getHeight() : deg == 180 ? b.getWidth() : 0, deg == 180 ? b.getHeight() : deg == 270 ? b.getWidth() : 0);
-            c.drawBitmap(b, m, null); b.recycle();
+            Bitmap b = Ui.picture(cx, u, 2500), w = b;
+            if (b.hasAlpha()) { w = Bitmap.createBitmap(b.getWidth(), b.getHeight(), Bitmap.Config.ARGB_8888); Canvas c = new Canvas(w); c.drawColor(Color.WHITE); c.drawBitmap(b, 0, 0, null); b.recycle(); }
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             w.compress(Bitmap.CompressFormat.JPEG, 88, bo);
             Object[] r = {bo.toByteArray(), w.getWidth(), w.getHeight()};

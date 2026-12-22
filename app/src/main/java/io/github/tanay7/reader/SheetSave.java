@@ -300,10 +300,10 @@ final class SheetSave {
                 try (Reader in = new InputStreamReader(z.getInputStream(e), StandardCharsets.UTF_8)) { sheet(in, w, ed, st, d1904, progress); }
                 w.close();
             }
-            else if (n.equals("xl/workbook.xml")) zo.write(fullCalc(wb).getBytes(StandardCharsets.UTF_8));
+            else if (Docs.usual(n).equals("xl/workbook.xml")) zo.write(fullCalc(wb).getBytes(StandardCharsets.UTF_8));
             else if (calc != null && n.equals("[Content_Types].xml"))
                 zo.write(Docs.utf8(Docs.entry(z, n)).replaceAll("<(?:\\w+:)?Override\\b[^>]*PartName\\s*=\\s*[\"']/" + Pattern.quote(calc) + "[\"'][^>]*>", "").getBytes(StandardCharsets.UTF_8));
-            else if (calcRel != null && n.equals("xl/_rels/workbook.xml.rels")) zo.write(rels.replace(calcRel, "").getBytes(StandardCharsets.UTF_8));
+            else if (calcRel != null && Docs.usual(n).equals("xl/_rels/workbook.xml.rels")) zo.write(rels.replace(calcRel, "").getBytes(StandardCharsets.UTF_8));
             else try (InputStream in = z.getInputStream(e)) { in.transferTo(zo); }
             zo.closeEntry();
         }

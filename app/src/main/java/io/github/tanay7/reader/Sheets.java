@@ -186,7 +186,7 @@ final class Sheets {
         ArrayList<Sheet> out = new ArrayList<>(); long seen = 0;
         Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
         while (sh.find()) {
-            String a = sh.group(1), state = Docs.attr(a, "state"), path = rel.get(Docs.attr(a, "r:id"));
+            String a = sh.group(1), state = Docs.attr(a, "state"), path = rel.get(Docs.rel(a, "id"));
             ZipEntry e = path == null ? null : z.getEntry(path);
             if (e == null || state != null && !state.equals("visible")) continue;
             File f = new File(dir, "sheet" + out.size() + ".cells");

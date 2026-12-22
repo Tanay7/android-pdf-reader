@@ -1,5 +1,6 @@
 package io.github.tanay7.reader;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -178,5 +179,47 @@ public class ArchivesTest {
         assertEquals("SLIDES", MainActivity.kind("old.pps"));
         assertEquals("WEB PAGE", MainActivity.kind("page.mhtml"));
         assertEquals("FILE", MainActivity.kind("LICENSE"));
+    }
+    /** Renaming in the browser: the notes go along (what was left of an earlier file of the new name goes), and those of the files in a renamed folder. */
+    @Test public void renamedFilesKeepWhatIsKeptAboutThem() throws java.io.IOException {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("kept").toFile();
+        try {
+            String a = "file:///sdcard/a.pptx", b = "file:///sdcard/b.pptx";
+            java.io.File[] ka = MainActivity.kept(dir, a), kb = MainActivity.kept(dir, b);
+            assertEquals(8, new java.util.HashSet<>(java.util.Arrays.asList(ka)).size());
+            assertEquals(Integer.toHexString((a + "#slides").hashCode()) + ".draft", ka[7].getName());
+            for (int i = 0; i < 8; i += 3) java.nio.file.Files.writeString(ka[i].toPath(), "a" + i);
+            for (int i = 0; i < 8; i++) java.nio.file.Files.writeString(kb[i].toPath(), "old");
+            assertTrue(MainActivity.carry(dir, a, b));
+            for (int i = 0; i < 8; i++) { assertTrue(!ka[i].exists()); assertEquals(i % 3 == 0, kb[i].exists()); if (i % 3 == 0) assertEquals("a" + i, java.nio.file.Files.readString(kb[i].toPath())); }
+            assertTrue(MainActivity.carry(dir, b, b)); assertTrue(kb[0].exists()); // the same name: nothing goes
+        } finally { ArchiveActivity.delete(dir); }
+        assertEquals("file:///s/new/x/y.pdf", MainActivity.follow("file:///s/old/x/y.pdf", "file:///s/old", "file:///s/new"));
+        assertEquals("file:///s/new", MainActivity.follow("file:///s/old", "file:///s/old", "file:///s/new"));
+        assertNull(MainActivity.follow("file:///s/older/y.pdf", "file:///s/old", "file:///s/new"));
+        assertEquals("content://a/tree/p%3A/document/p%3Anew%2Fy.pdf", MainActivity.follow("content://a/tree/p%3A/document/p%3Aold%2Fy.pdf", "content://a/tree/p%3A/document/p%3Aold", "content://a/tree/p%3A/document/p%3Anew"));
+    }
+    @Test public void renaming() throws java.io.IOException {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("ren").toFile();
+        try {
+            java.io.File a = new java.io.File(dir, "a.txt"), up = new java.io.File(dir, "A.txt"), c = new java.io.File(dir, "c.txt");
+            java.nio.file.Files.writeString(a.toPath(), "a"); java.nio.file.Files.writeString(c.toPath(), "c");
+            assertEquals("There is already a file called c.txt", MainActivity.renamed(a, c)); assertEquals("c", java.nio.file.Files.readString(c.toPath()));
+            assertNull(MainActivity.renamed(a, up)); assertTrue(up.exists());
+            java.nio.file.Files.writeString(a.toPath(), "another"); // where a and A are two files
+            assertEquals("There is already a file called a.txt", MainActivity.renamed(up, a));
+            // storage that takes them for one says "A.txt" is there, but lists only "a.txt"
+            assertTrue(MainActivity.sameFile("a.txt", "A.txt", new String[]{"z", "a.txt"}));
+            assertTrue(!MainActivity.sameFile("a.txt", "A.txt", new String[]{"a.txt", "A.txt"})); assertTrue(!MainActivity.sameFile("a.txt", "z", new String[]{"a.txt", "z"}));
+            assertTrue(!MainActivity.sameFile("a.txt", "A.txt", null)); // a folder that can't be listed
+        } finally { ArchiveActivity.delete(dir); }
+    }
+    @Test public void addressesForAnotherScreen() {
+        java.util.List<String> l = new java.util.ArrayList<>(); for (int i = 0; i < 5000; i++) l.add("x");
+        assertArrayEquals(new int[]{0, 1000}, MainActivity.around(l, 0)); assertArrayEquals(new int[]{4000, 5000}, MainActivity.around(l, 4999));
+        int[] r = MainActivity.around(l, 2500); assertEquals(1000, r[1] - r[0]); assertTrue(r[0] <= 2500 && r[1] > 2500 && r[0] > 1900);
+        java.util.List<String> big = java.util.Collections.nCopies(900, "y".repeat(1000)); r = MainActivity.around(big, 450);
+        assertTrue(r[1] - r[0] + "", r[1] - r[0] >= 298 && r[1] - r[0] <= 300); assertTrue(r[0] <= 450 && r[1] > 450);
+        assertArrayEquals(new int[]{0, 3}, MainActivity.around(java.util.List.of("a", "b", "c"), 1)); assertArrayEquals(new int[]{0, 0}, MainActivity.around(java.util.List.of(), 0));
     }
 }

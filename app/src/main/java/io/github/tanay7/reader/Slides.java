@@ -78,8 +78,8 @@ final class Slides {
     interface Src { long size(String part); InputStream open(String part) throws IOException; }
     static Src zip(ZipFile z) {
         return new Src() {
-            public long size(String part) { ZipEntry e = z.getEntry(part); return e == null ? -1 : e.getSize(); }
-            public InputStream open(String part) throws IOException { ZipEntry e = z.getEntry(part); if (e == null) throw new IOException("no " + part); return z.getInputStream(e); }
+            public long size(String part) { ZipEntry e = Docs.find(z, part); return e == null ? -1 : e.getSize(); }
+            public InputStream open(String part) throws IOException { ZipEntry e = Docs.find(z, part); if (e == null) throw new IOException("no " + part); return z.getInputStream(e); }
         };
     }
     static Src parts(Map<String, byte[]> m) {

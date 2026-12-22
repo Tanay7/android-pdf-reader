@@ -85,7 +85,7 @@ final class Docs {
                 return null;
             }
             if (p == 0 && name.toLowerCase(Locale.ROOT).endsWith(".fb2")) return "fbz";
-            switch (name) { case "word/document.xml": return "docx"; case "xl/workbook.xml": return "xlsx"; case "ppt/presentation.xml": return "pptx"; default: }
+            switch (usual(name)) { case "word/document.xml": return "docx"; case "xl/workbook.xml": return "xlsx"; case "ppt/presentation.xml": return "pptx"; default: }
             p += 29 + len; // on past this header's name
         }
         return null;
@@ -208,7 +208,8 @@ final class Docs {
         try (ZipInputStream z = new ZipInputStream(in)) {
             for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
                 if (e.isDirectory()) continue;
-                boolean w = want.test(e.getName()), x = !w && extra != null && extra.test(e.getName());
+                String name = usual(e.getName());
+                boolean w = want.test(name), x = !w && extra != null && extra.test(name);
                 if (!w && !x) continue;
                 ByteArrayOutputStream o = new ByteArrayOutputStream();
                 boolean keep = true;
@@ -217,13 +218,28 @@ final class Docs {
                     if ((total += k) > cap) throw new IOException("the file is too large to open here");
                     o.write(buf, 0, k);
                 }
-                if (keep) out.put(e.getName(), o.toByteArray());
+                if (keep) { if (name.equals(e.getName())) out.put(name, o.toByteArray()); else out.putIfAbsent(name, o.toByteArray()); }
             }
         } catch (IllegalArgumentException e) { // an entry name that isn't valid UTF-8
             throw new IOException("the file is damaged");
         }
         if (out.isEmpty() && total == 0) throw new IOException("not a valid file of this type");
         return out;
+    }
+    /** The parts of an Office file every reader looks for by name. Office on the web numbers them (word/document2.xml, word/styles2.xml): group 2. */
+    private static final Pattern USUAL = Pattern.compile("(word/(?:_rels/)?(?:document|numbering|footnotes|endnotes|styles)|xl/(?:_rels/)?(?:workbook|sharedStrings|styles)|ppt/(?:_rels/)?(?:presentation|tableStyles))(\\d*)(\\.xml(?:\\.rels)?)");
+    /** A part's name without that number; any other name as it is. */
+    static String usual(String n) {
+        if (n.isEmpty() || "wxp".indexOf(n.charAt(0)) < 0) return n;
+        Matcher m = USUAL.matcher(n);
+        return m.matches() && !m.group(2).isEmpty() ? m.group(1) + m.group(3) : n;
+    }
+    /** The part called name in z, under its usual name or a numbered one (see USUAL); null if there is none. */
+    static ZipEntry find(java.util.zip.ZipFile z, String name) {
+        ZipEntry e = z.getEntry(name);
+        if (e != null || !USUAL.matcher(name).matches()) return e;
+        for (java.util.Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements(); ) if (usual((e = en.nextElement()).getName()).equals(name)) return e;
+        return null;
     }
     static boolean markup(String n) { return n.matches("(?i).+\\.(xml|opf|xhtml|html?|xht|ncx)$"); }
     static String utf8(byte[] b) { return b == null ? "" : new String(b, StandardCharsets.UTF_8); }
@@ -295,6 +311,13 @@ final class Docs {
             if (z >= 0) return unescape(tag.substring(j + 1, z));
         }
         return null;
+    }
+    private static final Pattern OTHER = Pattern.compile("\\s([\\w.-]+):(id|embed)\\s*=");
+    /** A tag's relationship id (r:id, r:embed): a name with the prefix r, as nearly every program writes it, or with another one (d3p1:id: some .NET programs). */
+    static String rel(String tag, String a) {
+        String v = attr(tag, "r:" + a);
+        if (v == null && tag.indexOf(':') >= 0) for (Matcher m = OTHER.matcher(tag); v == null && m.find(); ) if (m.group(2).equals(a) && !m.group(1).equals("xmlns")) v = attr(tag, m.group(1) + ":" + a);
+        return v;
     }
     /** The w:val of the first tag named t in x. */
     static String val(String x, String t) { Matcher m = Pattern.compile("<" + Pattern.quote(t) + "\\b([^>]*)>").matcher(x); return m.find() ? attr(m.group(1), "w:val") : null; }
@@ -452,9 +475,9 @@ final class Docs {
                 String a = m.group(2);
                 switch (m.group(1)) {
                     case "wp:extent": if (p.w == 0) { p.w = toLong(attr(a, "cx")) / 12700f; p.h = toLong(attr(a, "cy")) / 12700f; } break;
-                    case "a:blip": if (p.part == null) p.part = rels.get(attr(a, "r:embed")); break;
-                    case "c:chart": if (p.part == null) { p.part = rels.get(attr(a, "r:id")); p.chart = p.part != null; } break;
-                    case "v:imagedata": if (p.part == null) p.part = rels.get(attr(a, "r:id")); break;
+                    case "a:blip": if (p.part == null) p.part = rels.get(rel(a, "embed")); break;
+                    case "c:chart": if (p.part == null) { p.part = rels.get(rel(a, "id")); p.chart = p.part != null; } break;
+                    case "v:imagedata": if (p.part == null) p.part = rels.get(rel(a, "id")); break;
                     default: if (p.w == 0) { String st = String.valueOf(attr(a, "style")); p.w = length(st, "width"); p.h = length(st, "height"); } // v:shape
                 }
             }
@@ -571,9 +594,9 @@ final class Docs {
                     }
                     return;
                 case "wp:extent": if (pic != null && pic.w == 0 && !close) { pic.w = toLong(attr(a, "cx")) / 12700f; pic.h = toLong(attr(a, "cy")) / 12700f; } return;
-                case "a:blip": if (pic != null && pic.part == null && !close) pic.part = rels.get(attr(a, "r:embed")); return;
-                case "c:chart": if (pic != null && pic.part == null && !close) { pic.part = rels.get(attr(a, "r:id")); pic.chart = pic.part != null; } return;
-                case "v:imagedata": if (pic != null && pic.part == null && !close) pic.part = rels.get(attr(a, "r:id")); return;
+                case "a:blip": if (pic != null && pic.part == null && !close) pic.part = rels.get(rel(a, "embed")); return;
+                case "c:chart": if (pic != null && pic.part == null && !close) { pic.part = rels.get(rel(a, "id")); pic.chart = pic.part != null; } return;
+                case "v:imagedata": if (pic != null && pic.part == null && !close) pic.part = rels.get(rel(a, "id")); return;
                 case "v:shape":
                     if (pic != null && pic.w == 0 && !close) {
                         String st = String.valueOf(attr(a, "style"));
@@ -758,7 +781,7 @@ final class Docs {
         StringBuilder o = new StringBuilder(); int n = 0;
         Matcher s = Pattern.compile("<(?:\\w+:)?sldId\\b([^>]*)>").matcher(p);
         while (s.find()) {
-            byte[] b = z.get(rel.get(attr(s.group(1), "r:id")));
+            byte[] b = z.get(rel.get(rel(s.group(1), "id")));
             if (b != null) o.append(o.length() > 0 ? "\n\n" : "").append("— Slide ").append(++n).append(" —\n").append(ooxml(utf8(b), Map.of(), Map.of(), Map.of()));
         }
         return o.toString().replaceAll("\\n{3,}", "\n\n").trim();
@@ -785,7 +808,7 @@ final class Docs {
         Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
         while (sh.find()) {
             String a = sh.group(1), state = attr(a, "state");
-            byte[] b = z.get(rel.get(attr(a, "r:id")));
+            byte[] b = z.get(rel.get(rel(a, "id")));
             if (b == null || state != null && !state.equals("visible")) continue;
             o.append(o.length() > 0 ? "\n" : "").append("— ").append(attr(a, "name")).append(" —\n"); // rows end their lines
             o.append(rows(utf8(b), new int[1], ss, kinds, d1904));
@@ -835,7 +858,7 @@ final class Docs {
         Matcher sh = Pattern.compile("<(?:\\w+:)?sheet\\b([^>]*)>").matcher(wb);
         long seen = 0;
         while (sh.find()) {
-            String a = sh.group(1), state = attr(a, "state"), path = rel.get(attr(a, "r:id"));
+            String a = sh.group(1), state = attr(a, "state"), path = rel.get(rel(a, "id"));
             ZipEntry e = path == null ? null : z.getEntry(path);
             if (e == null || state != null && !state.equals("visible")) continue;
             out.write((first ? "" : "\n") + "— " + attr(a, "name") + " —\n"); first = false;
@@ -864,7 +887,7 @@ final class Docs {
     }
     /** A ZIP entry's bytes (at most CAP); null if it isn't there. */
     static byte[] entry(java.util.zip.ZipFile z, String name) throws IOException {
-        ZipEntry e = z.getEntry(name);
+        ZipEntry e = find(z, name);
         if (e == null) return null;
         try (InputStream in = z.getInputStream(e)) { byte[] b = in.readNBytes(CAP + 1); if (b.length > CAP) throw new IOException("the file is too large to open here"); return b; }
     }

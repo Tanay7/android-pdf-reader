@@ -423,6 +423,17 @@ final class Ui {
         if (t.renameTo(f)) return true;
         t.delete(); return false;
     }
+    /** The picture at u, upright (as its EXIF data says, mirrored ones too), its longer side at most most pixels; a damaged one as far as it can be read. */
+    static android.graphics.Bitmap picture(Context c, Uri u, int most) throws java.io.IOException {
+        android.graphics.Bitmap b = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(c.getContentResolver(), u), (d, info, x) -> {
+            d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE); d.setOnPartialImageListener(e -> true);
+            int w = info.getSize().getWidth(), h = info.getSize().getHeight(), l = Math.max(w, h);
+            if (l > most) d.setTargetSize(Math.max(1, (int) ((long) w * most / l)), Math.max(1, (int) ((long) h * most / l)));
+        });
+        if (b.getConfig() == android.graphics.Bitmap.Config.ARGB_8888) return b;
+        android.graphics.Bitmap r = b.copy(android.graphics.Bitmap.Config.ARGB_8888, false); b.recycle(); // (more than 8 bits a colour: no file made here keeps them)
+        return r;
+    }
     private static final java.util.Set<String> TEMPS = new java.util.HashSet<>();
     /**
      * A new file in the cache for something the app works on (a copy of a document another app only streams, a save

@@ -8,12 +8,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Matrix;
 import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
-import android.media.ExifInterface;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.pdf.PdfDocument;
@@ -1464,16 +1461,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         new Thread(() -> {
             String err = null, file = null; int w = 0, h = 0;
             try {
-                BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
-                try (InputStream in = getContentResolver().openInputStream(u)) { BitmapFactory.decodeStream(in, null, o); }
-                int ss = 1; while (Math.max(o.outWidth, o.outHeight) / ss > 2048) ss *= 2;
-                BitmapFactory.Options o2 = new BitmapFactory.Options(); o2.inSampleSize = ss;
-                Bitmap b;
-                try (InputStream in = getContentResolver().openInputStream(u)) { b = BitmapFactory.decodeStream(in, null, o2); }
-                if (b == null) throw new IOException("not a picture this device can read");
-                int deg = 0;
-                try (InputStream in = getContentResolver().openInputStream(u)) { int o3 = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL); deg = o3 == ExifInterface.ORIENTATION_ROTATE_90 ? 90 : o3 == ExifInterface.ORIENTATION_ROTATE_180 ? 180 : o3 == ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0; } catch (Exception ignored) { }
-                if (deg != 0) { Matrix m = new Matrix(); m.postRotate(deg); Bitmap r = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true); if (r != b) b.recycle(); b = r; }
+                Bitmap b = Ui.picture(this, u, 2048);
                 boolean png = b.hasAlpha();
                 file = UUID.randomUUID() + (png ? ".png" : ".jpg");
                 try (OutputStream os = new FileOutputStream(new File(PdfView.imgDir(this), file))) { b.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, png ? 100 : 90, os); }

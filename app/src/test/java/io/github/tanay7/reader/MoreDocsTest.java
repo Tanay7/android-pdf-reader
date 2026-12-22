@@ -455,4 +455,55 @@ public class MoreDocsTest {
             Docs.mime(s.toString().getBytes(StandardCharsets.ISO_8859_1), new Docs.Out(), true);
         }
     }
+    /** f with the parts readers look for by name numbered, and other prefixes for relationship ids, as some programs write them. */
+    static java.io.File numbered(java.io.File f) throws IOException {
+        java.io.File out = java.io.File.createTempFile("numbered", f.getName().substring(f.getName().lastIndexOf('.'))); out.deleteOnExit();
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(f); java.util.zip.ZipOutputStream o = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out))) {
+            for (java.util.Enumeration<? extends java.util.zip.ZipEntry> e = z.entries(); e.hasMoreElements(); ) {
+                java.util.zip.ZipEntry x = e.nextElement(); byte[] b = z.getInputStream(x).readAllBytes(); String n = x.getName(), num = "(document|styles|numbering|workbook|sharedStrings|presentation|tableStyles)\\.xml";
+                if (n.endsWith(".xml") || n.endsWith(".rels")) {
+                    String t = new String(b, StandardCharsets.UTF_8).replaceAll("(?<=[/\"])" + num + "(?=\")", "$122.xml");
+                    if (n.equals("xl/workbook.xml")) t = t.replace(" r:id=", " d3p1:id=").replace("xmlns:r=", "xmlns:d3p1=");
+                    b = t.getBytes(StandardCharsets.UTF_8);
+                }
+                o.putNextEntry(new java.util.zip.ZipEntry(n.matches("(word|xl|ppt)/(_rels/)?" + num + "(\\.rels)?") ? n.replace(".xml", "22.xml") : n)); o.write(b); o.closeEntry();
+            }
+        }
+        return out;
+    }
+    /** Office on the web writes word/document2.xml, word/styles2.xml...: such files open, are edited and saved as the others. */
+    @Test public void numberedParts() throws IOException {
+        assertEquals("word/document.xml", Docs.usual("word/document2.xml")); assertEquals("xl/_rels/workbook.xml.rels", Docs.usual("xl/_rels/workbook10.xml.rels"));
+        for (String n : new String[]{"word/glossary/document2.xml", "xl/worksheets/sheet2.xml", "word/header2.xml", "word/document.xml", "x", "", "word/document2.xml.bak"}) assertEquals(n, Docs.usual(n));
+        java.io.File w = SlidesTest.testdata("sample.docx"), w2 = numbered(w);
+        for (java.io.File f : new java.io.File[]{w, SlidesTest.testdata("sheet.xlsx"), SlidesTest.testdata("slides.pptx")}) {
+            java.io.File g = numbered(f); byte[] a = java.nio.file.Files.readAllBytes(f.toPath()), b = java.nio.file.Files.readAllBytes(g.toPath());
+            assertEquals(read(f.getName(), a).text, read(f.getName(), b).text);
+            assertEquals(kind("x.bin", new String(a, StandardCharsets.ISO_8859_1)), kind("x.bin", new String(b, StandardCharsets.ISO_8859_1)));
+        }
+        java.io.File out = java.io.File.createTempFile("saved", ".x"); out.deleteOnExit();
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(w2); java.io.FileOutputStream o = new java.io.FileOutputStream(out)) {
+            Word d = Word.open(z); assertTrue(d.styles != null && !d.rels.isEmpty());
+            Word.write(z, o, d.apply("First\n" + d.lines()), d.styles.replace("</w:styles>", "<!-- changed --></w:styles>"));
+        }
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(out)) {
+            assertTrue(Word.open(z).lines().startsWith("First\n")); assertTrue(Word.open(z).styles.contains("<!-- changed -->"));
+            assertTrue(z.getEntry("word/document22.xml") != null && z.getEntry("word/document.xml") == null);
+        }
+        java.io.File dir = java.nio.file.Files.createTempDirectory("numbered").toFile();
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(numbered(SlidesTest.testdata("sheet.xlsx")))) {
+            List<Sheets.Sheet> sh = Sheets.xlsx(z, dir, null); java.util.TreeMap<Long, String> ed = new java.util.TreeMap<>(); ed.put(0L, "typed");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(out)) { SheetSave.xlsx(z, o, Map.of(sh.get(0).part, ed), null); }
+        }
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(out)) {
+            List<Sheets.Sheet> sh = Sheets.xlsx(z, dir, null); SheetSave.verifyXlsx(z, Map.of(sh.get(0).part, new java.util.TreeMap<>(Map.of(0L, "typed"))), dir);
+            assertTrue(Docs.utf8(Docs.entry(z, "xl/workbook.xml")).contains("fullCalcOnLoad=\"1\""));
+        } finally { ArchiveActivity.delete(dir); }
+        java.io.File p = numbered(SlidesTest.testdata("slides.pptx"));
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(p)) {
+            Slides s = Slides.open(z); assertEquals(2, s.count()); String part = s.slides.get(0), x = s.raw(part), tx = Ppt.txBodies(x).get(0);
+            s.edits.put(part, x.replace(tx, SlideText.apply(tx, "typed")).getBytes(StandardCharsets.UTF_8));
+            s.save(z, p, out); // (reads it back itself)
+        }
+    }
 }

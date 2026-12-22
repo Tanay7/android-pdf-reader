@@ -231,7 +231,7 @@ final class Thumbs {
     /** Decodes a picture no larger than needed to cover w x h, in memory the app can draw (orientation applied by the decoder). */
     static Bitmap decode(ImageDecoder.Source src, int w, int h) throws IOException {
         return ImageDecoder.decodeBitmap(src, (d, info, x) -> {
-            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE); d.setOnPartialImageListener(e -> true); // a damaged file shows what could be read
             Size z = info.getSize();
             float k = Math.max((float) w / Math.max(1, z.getWidth()), (float) h / Math.max(1, z.getHeight()));
             if (k < 1) d.setTargetSize(Math.max(1, Math.round(z.getWidth() * k)), Math.max(1, Math.round(z.getHeight() * k)));
