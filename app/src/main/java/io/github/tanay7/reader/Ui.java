@@ -439,17 +439,19 @@ final class Ui {
      * A new file in the cache for something the app works on (a copy of a document another app only streams, a save
      * being made): each use its own. Those left behind when the app was stopped go when the next one is made.
      */
-    static java.io.File temp(Context c, String end) throws java.io.IOException {
+    static java.io.File temp(Context c, String end) throws java.io.IOException { return temp(c.getCacheDir(), end); }
+    static java.io.File temp(java.io.File cache, String end) throws java.io.IOException {
         synchronized (TEMPS) {
-            java.io.File dir = new java.io.File(c.getCacheDir(), "work");
+            java.io.File dir = new java.io.File(cache, "work");
             if (!dir.isDirectory()) { // the first time: what earlier versions left in places of their own goes too
-                for (String n : new String[]{"streamed", "slides"}) ArchiveActivity.delete(new java.io.File(c.getCacheDir(), n));
-                java.io.File[] l = c.getCacheDir().listFiles((d, n) -> n.matches("(base|save|merge|edit).*\\.(pdf|docx)|save-[0-9a-f]+"));
+                for (String n : new String[]{"streamed", "slides"}) ArchiveActivity.delete(new java.io.File(cache, n));
+                java.io.File[] l = cache.listFiles((d, n) -> n.matches("(base|save|merge|edit).*\\.(pdf|docx)|save-[0-9a-f]+"));
                 if (l != null) for (java.io.File f : l) f.delete();
                 if (!dir.mkdirs() && !dir.isDirectory()) throw new java.io.IOException("no space left");
             }
             java.io.File[] old = dir.listFiles(); if (old != null) for (java.io.File f : old) if (!TEMPS.contains(f.getName())) f.delete();
-            java.io.File f = java.io.File.createTempFile("t", end, dir); TEMPS.add(f.getName());
+            java.io.File f = java.io.File.createTempFile("work", end, dir); // (Java wants 3 letters or more)
+            TEMPS.add(f.getName());
             return f;
         }
     }

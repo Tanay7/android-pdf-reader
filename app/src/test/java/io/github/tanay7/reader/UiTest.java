@@ -70,4 +70,18 @@ public class UiTest {
         assertEquals("ipe", b.toString("UTF-8")); assertTrue(removed.isEmpty());
         assertEquals("java.lang.IllegalStateException", Ui.why(new IllegalStateException())); assertEquals("why", Ui.why(new IOException("why")));
     }
+
+    /** The files every save and page tool works in: each its own; those of a stopped app, and earlier versions' ones, go. */
+    @Test public void workingFiles() throws java.io.IOException {
+        java.io.File cache = java.nio.file.Files.createTempDirectory("cache").toFile();
+        java.io.File old = new java.io.File(cache, "slides/x.pptx"), save = new java.io.File(cache, "save123.pdf"), other = new java.io.File(cache, "thumbs.bin");
+        assertTrue(old.getParentFile().mkdir() && old.createNewFile() && save.createNewFile() && other.createNewFile());
+        java.io.File a = Ui.temp(cache, ".pdf"), b = Ui.temp(cache, ".docx");
+        assertTrue(a.isFile() && b.isFile() && !a.equals(b) && a.getName().endsWith(".pdf") && b.getName().endsWith(".docx"));
+        assertTrue(!old.exists() && !save.exists() && other.exists());
+        java.io.File left = new java.io.File(a.getParentFile(), "work0.pdf"); assertTrue(left.createNewFile());
+        java.io.File d = Ui.temp(cache, ".txt");
+        assertTrue(!left.exists() && a.exists() && b.exists() && d.exists()); // what is in use stays
+        for (java.io.File f : new java.io.File[]{a, b, d, a.getParentFile(), other, cache}) assertTrue(f.delete());
+    }
 }

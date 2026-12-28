@@ -7,7 +7,7 @@ Lean Reader is a reader, viewer and annotator for PDFs, office documents, e-book
 ---
 
 ## Install & update
-1. Download **[the latest APK](../release/LeanReader.apk?raw=true)**. Sign in to GitHub in your browser first, because the repo is private.
+1. Download **[the latest APK](../release/LeanReader.apk?raw=true)**.
 2. Open the downloaded file and allow *Install unknown apps* for your browser or Files app if Android asks.
 3. If Play Protect warns about an unknown app, tap **Install anyway**. The app is signed with the project's own key, not a Play Store key.
 
