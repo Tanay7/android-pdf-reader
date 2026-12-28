@@ -32,11 +32,11 @@ Every feature, gesture and menu is described in the **[guide](docs/GUIDE.md)**.
 ## Build
 JDK 17+ and Android SDK 37: `./gradlew assembleRelease`. The **Build APK** workflow is set up to run on every code push: the tests below, the APK build, a commit of the APK to `release/`, then the on-device tests.
 
-**Where that stands:** the last run that passed completely is run 83 (2026-12-17). On Android 16 and Android 17 emulators the test edited and saved text files (UTF-8 and Windows-1252), CSV, Excel, Word, .pptx, .ppt and PDF files, and scripts/check-edits.py found the typed text in each saved file and the rest as it was; no crashes or ANRs in 8 × 2,500 monkey events. (The PDF's highlight was checked on Android 16 only: on Android 17 the test's tap on the floating toolbar missed.)
+**Where that stands:** run 90 (2026-12-28) passed completely: unit tests, lint, the release build, and the device test on Android 16 and Android 17 emulators. There the test edited and saved text files (UTF-8 and Windows-1252), CSV, Excel, Word, .pptx, .ppt and PDF files (highlight, pen, stamp, replaced text), and each saved file held the change; text and Word files were saved when the app was left, and unsaved changes to an Excel file and a presentation came back after Android had stopped the app. No crashes or ANRs in 8 × 2,500 monkey events on each.
 
-The builds of 2026-12-22 to 2026-12-28 (up to run 88) could not save Word files, presentations or annotated PDFs, nor use the PDF page tools: the working file of every such save could not be made. The device test found it (runs 85 and 88), the unit tests had not; it is fixed, with a unit test. What was changed after run 83 has not passed a complete device test yet.
+The builds of 2026-12-22 to run 88 (2026-12-28) could not save Word files, presentations or annotated PDFs, nor use the PDF page tools: the working file of every such save could not be made. The device test found it; it is fixed since run 89, with a unit test. The page tools themselves are not part of the device test.
 
-Not tried on a device: two-finger zoom (the test can send only one finger at a time) and a double tap on a video. Saved Excel files are checked with LibreOffice and openpyxl, not in Excel; Word files with LibreOffice, not in Word; drawn slides against LibreOffice's rendering, not PowerPoint's.
+Not confirmed on a device: two-finger zoom (the test can send only one finger at a time), and a double tap on a video or in Photo Studio (the test's two taps can come too far apart to be one). Saved Excel files are checked with LibreOffice and openpyxl, not in Excel; Word files with LibreOffice, not in Word; drawn slides against LibreOffice's rendering, not PowerPoint's.
 All builds are signed with `app/lean-reader.keystore`, so updates install over each other. That's fine for personal sideloading; use a private key for any store release.
 
 ## Tests
