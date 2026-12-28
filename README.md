@@ -5,7 +5,7 @@
 📖 **[Full feature guide & how to use](docs/GUIDE.md)**
 
 Direct link: https://github.com/Tanay7/android-pdf-reader/raw/claude/practical-goodall-uzzjik/release/LeanReader.apk
-Every release replaces this file, so the link always points to the newest build. The repo is private, so sign in to GitHub in your browser first.
+Every release replaces this file, so the link always points to the newest build.
 
 Developed by **Tanay C**. A lightweight reader, viewer and annotator for PDFs, office documents, e-books, e-mail, web pages, pictures, comics, audio, video, archives and text files on **Android 16 and 17** (minSdk 36, targetSdk 37).
 It works **fully offline**. The manifest removes the internet permission, so Android blocks every connection from the app. Everything it needs, including the OCR engine and its English model, is inside the APK.
