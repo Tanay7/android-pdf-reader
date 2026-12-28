@@ -274,11 +274,21 @@ rm -f edit-saved.docx; adb pull "$DL/edit.docx" edit-saved.docx >/dev/null 2>&1
 [ -s edit-saved.docx ] || fail "edit.docx could not be copied from the device"
 grep -o "LeanReader: word: .*" logcat.txt | tail -4
 echo "edit check (docx): $(python3 scripts/check-edits.py docx edit-saved.docx "Typed in Lean Reader" "${IT:-0}")" | tee docx-check.txt; grep -q ": ok" docx-check.txt || fail "the Word file was not saved as edited (text, Heading 1, italic)"
-# Changes not saved are kept while the app is away: typed into copies of a text file, a Word file, an Excel file and a
-# presentation; Home; Android stops the app; each file opened again has its changes back (its own bytes are untouched), and Save writes them
-stopped() { # COPY ORIGINAL: away, stopped; the file is still as it was; opened again
+# Changes not saved when the app is left (typed into copies; Home; Android stops the app): a text file and a Word file are
+# saved by then; an Excel file and a presentation are untouched, have their changes back when opened again, and Save writes them
+away() { # Home; Android stops the app
   adb shell input keyevent KEYCODE_HOME; sleep 3; adb shell am kill $PKG; sleep 2
   [ -z "$(adb shell pidof $PKG | tr -d '\r')" ] || { echo "kept: Android did not stop the app: stopped by force"; adb shell am force-stop $PKG; sleep 2; }
+}
+saved_leaving() { # COPY CHECK...: away, stopped; the changes are in the file by then, and nothing else changed; opened again
+  local f="$1" out; shift; away
+  rm -f "saved-$f"; adb pull "$DL/$f" "saved-$f" >/dev/null 2>&1
+  out=$(python3 "$@" 2>&1 | tail -1); echo "saved on leaving ($f): $out"
+  grep -q "^ok" <<< "$out" || fail "the changes to $f were not saved when the app was left"
+  view "$f" 6; shot "kept-$f" 0
+}
+stopped() { # COPY ORIGINAL: away, stopped; the file is still as it was; opened again
+  away
   [ "$(adb shell md5sum "$DL/$1" | cut -d' ' -f1)" = "$(md5sum < "testdata/$2" | cut -d' ' -f1)" ] || fail "$1 was written before it was saved"
   view "$1" 6; shot "kept-$1" 0
 }
@@ -292,9 +302,9 @@ save_kept() { # COPY CHECK...: saved from the menu, checked
 hide_keys() { adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent KEYCODE_BACK; sleep 1; }; }
 for f in wrap.txt sample.docx sheet.xlsx slides.pptx; do adb shell cp "$DL/$f" "$DL/kept-$f"; done
 view kept-wrap.txt 4; tap_text "More options"; tap_menu "Edit text"; sleep 2; adb shell input keycombination CTRL_LEFT MOVE_HOME; adb shell input text "Kept%s"; sleep 1; hide_keys
-stopped kept-wrap.txt wrap.txt; save_kept kept-wrap.txt scripts/check-edits.py txt saved-kept-wrap.txt testdata/wrap.txt "Kept "
+saved_leaving kept-wrap.txt scripts/check-edits.py txt saved-kept-wrap.txt testdata/wrap.txt "Kept "
 view kept-sample.docx 4; tap_text "More options"; tap_menu "Edit text"; sleep 4; adb shell input keyevent KEYCODE_MOVE_HOME; adb shell input text "Kept%s"; sleep 1; hide_keys
-stopped kept-sample.docx sample.docx; save_kept kept-sample.docx scripts/check-edits.py word saved-kept-sample.docx testdata/sample.docx "Kept "
+saved_leaving kept-sample.docx scripts/check-edits.py word saved-kept-sample.docx testdata/sample.docx "Kept "
 view kept-sheet.xlsx 5; tap_text "More options"; tap_menu "Change cell…"; adb shell input text "Kept"; sleep 1; tap_text OK
 stopped kept-sheet.xlsx sheet.xlsx; save_kept kept-sheet.xlsx scripts/check-edits.py xlsx saved-kept-sheet.xlsx testdata/sheet.xlsx ItemKept
 view kept-slides.pptx 6; tap_text "More options"; tap_menu "Edit text"; sleep 1; slide_tap 2 0.5625 0.12; sleep 2; adb shell input keyevent KEYCODE_MOVE_END; adb shell input text "%skept"; tap_menu OK; sleep 2
