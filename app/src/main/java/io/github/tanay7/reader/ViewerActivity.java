@@ -261,7 +261,7 @@ public class ViewerActivity extends Activity implements PdfView.Host {
         }
         if (uri == null && sharedText == null) { finish(); return; }
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::leave);
-        th = Ui.colors(this);
+        th = Ui.colors(this); Rich.page = th[1];
         String sub = in.getStringExtra(Intent.EXTRA_SUBJECT);
         name = uri != null ? Ui.name(this, uri) : sub != null ? sub : "Shared text";
         setTitle(name);

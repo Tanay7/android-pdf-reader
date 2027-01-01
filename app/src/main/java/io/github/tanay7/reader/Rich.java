@@ -135,7 +135,7 @@ final class Rich {
 
     // ---- colours that can be read
     static double lum(int c) {
-        double[] v = {Color.red(c) / 255.0, Color.green(c) / 255.0, Color.blue(c) / 255.0};
+        double[] v = {(c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0};
         for (int i = 0; i < 3; i++) v[i] = v[i] <= .03928 ? v[i] / 12.92 : Math.pow((v[i] + .055) / 1.055, 2.4);
         return .2126 * v[0] + .7152 * v[1] + .0722 * v[2];
     }
@@ -143,13 +143,35 @@ final class Rich {
     /** Black or white, whichever reads better on bg. */
     static int on(int bg) { return contrast(0xFF000000, bg) >= contrast(0xFFFFFFFF, bg) ? 0xFF000000 : 0xFFFFFFFF; }
 
-    /** A text colour, unless it can't be read on what it is drawn on (the shading under it, or the page: dark when the view's text is light). */
+    /** The colour of the page documents are shown on (the theme's); 0 before one was. */
+    static volatile int page;
+    /** What text in the view's colour text is drawn on, when nothing is shaded under it. */
+    static int under(int text) { int p = page; return p != 0 && contrast(text, p) >= 3 ? p : lum(text) > .4 ? 0xFF121212 : 0xFFFFFFFF; }
+    /**
+     * A document's text colour c as it can be read on under: itself when its contrast is least or more, else mixed
+     * with white or black until it is easy to read (4.5, as the web's accessibility rules ask for text). So a dark
+     * grey or blue, chosen for white paper, stays a grey or a blue on a dark page.
+     */
+    static int readable(int c, int under, double least) {
+        if (contrast(c, under) >= least) return c;
+        int to = on(under);
+        for (int k = 1; k < 20; k++) {
+            int m = 0xFF000000;
+            for (int s = 0; s <= 16; s += 8) m |= Math.round(((c >> s & 255) * (20 - k) + (to >> s & 255) * k) / 20f) << s;
+            if (contrast(m, under) >= 4.5) return m;
+        }
+        return to;
+    }
+
+    /** A text colour, changed only as far as it can't be read on what it is drawn on: the shading under it, or the page. (The document keeps it as it is.) */
     static final class Ink extends CharacterStyle implements UpdateAppearance {
-        final int color;
+        final int color; private int on, shown; private boolean dark, known; // the last answer: it is asked for at every drawing
         Ink(int color) { this.color = color; }
         @Override public void updateDrawState(TextPaint tp) {
-            int under = tp.bgColor != 0 ? tp.bgColor : lum(tp.getColor()) > .4 ? 0xFF121212 : 0xFFFFFFFF;
-            if (contrast(color, under) >= 2.2) tp.setColor(color);
+            int u = tp.bgColor != 0 ? tp.bgColor : under(tp.getColor());
+            boolean d = tp.bgColor == 0 && lum(u) < .18; // colours are chosen for white paper, or for the shading under them
+            if (!known || on != u || dark != d) { shown = readable(color, u, d ? 4.5 : 2.2); on = u; dark = d; known = true; }
+            tp.setColor(shown);
         }
     }
     /** Shading or highlighting; text on it in a colour that can be read there (as Word's automatic colour does). */
@@ -282,7 +304,7 @@ final class Rich {
                 }
                 for (int b : c.breaks) { int k = b - c.start; if (k >= 0 && k < t.length()) t.replace(k, k + 1, "\n"); }
                 TextPaint tp = new TextPaint(paint);
-                if (c.fill != 0 && contrast(tp.getColor(), c.fill) < 3) tp.setColor(on(c.fill));
+                if (c.fill != 0) { tp.bgColor = c.fill; if (contrast(tp.getColor(), c.fill) < 3) tp.setColor(on(c.fill)); }
                 int lw = Math.max(1, Math.round(cw - 2 * pad));
                 for (Pic q : t.getSpans(0, t.length(), Pic.class)) q.max = lw;
                 lay[i] = StaticLayout.Builder.obtain(t, 0, t.length(), tp, lw).setIncludePad(false).build();

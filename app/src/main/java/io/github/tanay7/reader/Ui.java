@@ -213,7 +213,10 @@ final class Ui {
     /** About dialog: version, developer credit, offline promise, open-source notice. */
     static void about(Activity a) {
         String v = "";
-        try { v = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName; } catch (Exception ignored) { }
+        try { // the build is the CI run that made it (see app/build.gradle.kts): builds of one version can be told apart
+            android.content.pm.PackageInfo p = a.getPackageManager().getPackageInfo(a.getPackageName(), 0);
+            v = p.versionName + " (build " + p.getLongVersionCode() % 10000 + ")";
+        } catch (Exception ignored) { }
         int[] t = colors(a);
         SpannableStringBuilder s = new SpannableStringBuilder();
         span(s, "Lean Reader", new StyleSpan(Typeface.BOLD), new RelativeSizeSpan(1.4f));

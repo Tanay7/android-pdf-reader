@@ -247,4 +247,27 @@ public class CoreTest {
         String big = "ab".repeat(40);
         assertEquals(40, Core.all(big, "B").length);                                               // grows past its first buffer
     }
+
+    /** A document's text colours on the theme's page: what reads well stays, what doesn't keeps its tint. */
+    @Test public void textColoursCanBeRead() {
+        int page = 0xFF2D3132, grey = 0xFF475569, blue = 0xFF2563EB; // a dark grey theme with a document made for white paper
+        assertTrue(Rich.contrast(grey, page) < 2);
+        try {
+            Rich.page = page;
+            assertEquals(page, Rich.under(0xFFEFF1F0)); assertEquals(0xFFFFFFFF, Rich.under(0xFF000000)); // (text that isn't the view's own)
+            Rich.page = 0; assertEquals(0xFF121212, Rich.under(0xFFEFF1F0));
+        } finally { Rich.page = 0; }
+        for (String t : Ui.THEMES) {
+            int bg = Ui.hex(t.split(",")[2]);
+            for (int c : new int[]{grey, blue, 0xFF000000, 0xFFFFFFFF, 0xFFFF0000, 0xFF00FF00, 0xFFFFFF00, 0xFF808080, bg}) {
+                int r = Rich.readable(c, bg, 4.5);
+                assertTrue(t + " " + Integer.toHexString(c) + " as " + Integer.toHexString(r), Rich.contrast(r, bg) >= 4.5 && r >>> 24 == 255);
+                if (Rich.contrast(c, bg) >= 4.5) assertEquals(c, r);
+            }
+        }
+        int g = Rich.readable(grey, page, 4.5), b = Rich.readable(blue, page, 4.5);
+        assertTrue("still a grey, not white", Rich.contrast(g, page) < 6 && (g & 255) > (g >> 16 & 255));
+        assertTrue("still blue", (b & 255) > (b >> 16 & 255) + 60);
+        assertEquals(0xFFFF0000, Rich.readable(0xFFFF0000, 0xFFFFFFFF, 2.2)); // on paper the document's own colours
+    }
 }
